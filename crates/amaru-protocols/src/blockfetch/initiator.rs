@@ -23,19 +23,19 @@ use std::{
     time::Duration,
 };
 
-use amaru_kernel::{NetworkPoint, Peer, Point, RawBlock, cardano::network_block::NetworkBlock, utils::debug_bytes};
+use amaru_kernel::{cardano::network_block::NetworkBlock, utils::debug_bytes, NetworkPoint, Peer, Point, RawBlock};
 use amaru_observability::{error, warn};
 use amaru_pure_stage::{
-    DeserializerGuards, Effects, StageRef, define_role, define_role_tag, make_states, on_receive, typestate::prelude::*,
+    define_role, define_role_tag, make_states, on_receive, typestate::prelude::*, DeserializerGuards, Effects, StageRef,
 };
 
-use super::{BatchDone, Block, ClientDone, Message, NoBlocks, RequestRange, StartBatch, responder::MAX_FETCHED_BLOCKS};
+use super::{BatchDone, Block, ClientDone, Message, NoBlocks, RequestRange, StartBatch};
 use crate::{
     blockfetch::BLOCKFETCH_AGENCY_TIMEOUT,
     mux::{Frame, HandlerMessage, MuxMessage, Sent},
     protocol::{
-        Inputs, Internal, MuxClient, NETWORK_SEND_TIMEOUT, PROTO_N2N_BLOCK_FETCH, Pipelined, Pull, ToMux, WantNext,
-        drive, from_wire, ingress_limit, pipelined,
+        drive, from_wire, ingress_limit, pipelined, Inputs, Internal, MuxClient, Pipelined, Pull, ToMux, WantNext,
+        NETWORK_SEND_TIMEOUT, PROTO_N2N_BLOCK_FETCH,
     },
 };
 
@@ -43,6 +43,12 @@ pub const BLOCKFETCH_PIPELINE_N: NonZeroU8 = match NonZeroU8::new(2) {
     Some(n) => n,
     None => unreachable!(),
 };
+
+/// Maximum number of blocks that the initiator accepts in one batch. A peer that sends more blocks
+/// ends the session. The constant also sizes the network buffer for the requests in flight.
+///
+/// It does not limit the requests: the `fetch_blocks` stage chooses the length of each range.
+pub const MAX_FETCHED_BLOCKS: usize = 1000;
 
 // TODO: make configurable
 pub const BLOCKFETCH_MAX_BLOCK_WIRE_BYTES: usize = 96 * 1024;
@@ -481,10 +487,10 @@ pub async fn register_blockfetch_initiator<M: amaru_pure_stage::SendData>(
 mod tests {
     use std::sync::OnceLock;
 
-    use amaru_kernel::{NonEmptyBytes, Point, cbor};
+    use amaru_kernel::{cbor, NonEmptyBytes, Point};
     use amaru_pure_stage::{
-        Effect, StageGraph,
         simulation::{Run, SimulationBuilder},
+        Effect, StageGraph,
     };
     use tokio::runtime::{Builder, Runtime};
 

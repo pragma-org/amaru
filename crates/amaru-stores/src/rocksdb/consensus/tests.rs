@@ -1808,6 +1808,117 @@ fn iterator_over_chain() {
     assert_eq!(*(iter.next().unwrap().unwrap().0), [&CHAIN_PREFIX[..], &slot9].concat());
 }
 
+/// The points of a range are read along the best chain up to the anchor, then by walking back from the end point.
+/// This table covers the ranges that start or end on the best chain, or on a fork that leaves the best chain
+/// before, at, or after the anchor.
+///
+/// ```text
+///  slot    10   20   30   40   50   60   70
+///  best    b0 - b1 - b2 - b3 - b4 - b5 - b6      anchor: b3
+///                 \         \    \
+///                  \         \    x1 - x2
+///                   \         fa1 - fa2
+///                    fb1 - fb2 - fb3 - fb4
+///                    25    55    58    59
+/// ```
+mod block_points_in_range {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    /// A row of the table: what the range is about, its two ends, and the names of the points that are expected.
+    type Row = (&'static str, &'static str, &'static str, &'static [&'static str]);
+
+    #[rustfmt::skip]
+    const ROWS: &[Row] = &[
+        // On the best chain
+        ("a single point before the anchor",              "b0", "b0", &["b0"]),
+        ("the anchor alone",                              "b3", "b3", &["b3"]),
+        ("a single point after the anchor",               "b6", "b6", &["b6"]),
+        ("up to the anchor",                              "b1", "b3", &["b1", "b2", "b3"]),
+        ("across the anchor",                             "b2", "b5", &["b2", "b3", "b4", "b5"]),
+        ("after the anchor",                              "b4", "b6", &["b4", "b5", "b6"]),
+        ("the whole chain",                               "b0", "b6", &["b0", "b1", "b2", "b3", "b4", "b5", "b6"]),
+        ("from after to",                                 "b4", "b2", &[]),
+        // A fork that leaves the best chain at the anchor
+        ("from the anchor to the tip of the fork",        "b3", "fa2", &["b3", "fa1", "fa2"]),
+        ("from before the anchor to the tip of the fork", "b2", "fa2", &["b2", "b3", "fa1", "fa2"]),
+        ("from the start of the chain to the fork",       "b0", "fa1", &["b0", "b1", "b2", "b3", "fa1"]),
+        ("inside the fork",                               "fa1", "fa2", &["fa1", "fa2"]),
+        ("the tip of the fork alone",                     "fa2", "fa2", &["fa2"]),
+        ("from the best chain after the anchor to the fork", "b4", "fa2", &[]),
+        // A fork that leaves the best chain after the anchor
+        ("from the fork point to the tip of the fork",    "b4", "x2", &["b4", "x1", "x2"]),
+        ("from the anchor to the tip of the fork",        "b3", "x2", &["b3", "b4", "x1", "x2"]),
+        ("inside the fork after the anchor",              "x1", "x2", &["x1", "x2"]),
+        ("the tip of the fork alone",                     "x2", "x2", &["x2"]),
+        ("from past the fork point to the fork",          "b5", "x2", &[]),
+        // A fork that leaves the best chain before the anchor
+        ("from the start of the chain to the tip",        "b0", "fb2", &[]),
+        ("from the fork point to the tip",                "b1", "fb2", &[]),
+        ("from a point past the fork point to the tip",   "b2", "fb2", &[]),
+        ("from before the anchor on the fork to its tip", "fb1", "fb2", &[]),
+        ("to a point before the anchor on the fork",      "b0", "fb1", &[]),
+        ("a point before the anchor on the fork alone",   "fb1", "fb1", &[]),
+        ("a point after the anchor on the fork alone",    "fb2", "fb2", &[]),
+        ("the tip of the fork alone",                     "fb4", "fb4", &[]),
+        ("the end of the fork, past its first point after the anchor", "fb3", "fb4", &[]),
+        ("the whole fork after the anchor",               "fb2", "fb4", &[]),
+        // Headers that are not stored
+        ("an unknown end point",                          "b0", "unknown", &[]),
+        ("an unknown starting point",                     "unknown", "b2", &[]),
+    ];
+
+    #[test]
+    fn get_points_in_a_range() {
+        with_db(|store| {
+            let blocks = range_blocks();
+            for (name, block) in &blocks {
+                if *name != "unknown" {
+                    store.store_block(&block.header.hash(), &block.raw).unwrap();
+                    store.store_header(&block.header).unwrap();
+                }
+            }
+            for name in ["b0", "b1", "b2", "b3", "b4", "b5", "b6"] {
+                store.roll_forward_chain(&blocks[name].header.point()).unwrap();
+            }
+            store.set_anchor_point(&blocks["b3"].header.point()).unwrap();
+
+            for (description, from, to, expected) in ROWS {
+                let expected: Vec<Point> = expected.iter().map(|name| blocks[name].header.point()).collect();
+                let actual = points_in_range(&store, &blocks[from].header, &blocks[to].header);
+                assert_eq!(actual, expected, "{description}: {from} -> {to}");
+            }
+        });
+    }
+
+    /// The blocks of the diagram above, by name. The block named `unknown` must not be stored.
+    fn range_blocks() -> BTreeMap<&'static str, EncodedTestBlock> {
+        let mut blocks: BTreeMap<&'static str, EncodedTestBlock> = BTreeMap::new();
+        let mut add = |name: &'static str, parent: Option<&str>, height: u64, slot: u64| {
+            let parent_hash = parent.map(|parent| blocks[parent].header.hash());
+            blocks.insert(name, encoded(&make_header(height, slot, parent_hash)));
+        };
+        add("b0", None, 1, 10);
+        add("b1", Some("b0"), 2, 20);
+        add("b2", Some("b1"), 3, 30);
+        add("b3", Some("b2"), 4, 40);
+        add("b4", Some("b3"), 5, 50);
+        add("b5", Some("b4"), 6, 60);
+        add("b6", Some("b5"), 7, 70);
+        add("fb1", Some("b1"), 3, 25);
+        add("fb2", Some("fb1"), 4, 55);
+        add("fb3", Some("fb2"), 5, 58);
+        add("fb4", Some("fb3"), 6, 59);
+        add("fa1", Some("b3"), 5, 45);
+        add("fa2", Some("fa1"), 6, 65);
+        add("x1", Some("b4"), 6, 57);
+        add("x2", Some("x1"), 7, 67);
+        add("unknown", Some("b6"), 8, 80);
+        blocks
+    }
+}
+
 // HELPERS
 
 #[cfg(not(target_os = "windows"))]
@@ -2020,4 +2131,8 @@ pub fn copy_recursively(source: impl AsRef<Path>, destination: impl AsRef<Path>)
         }
     }
     Ok(())
+}
+
+fn points_in_range(store: &Arc<dyn FullChainStore>, from: &Header, through: &Header) -> Vec<Point> {
+    store.get_block_points_in_range_and_anchor(&from.point(), &through.point()).1.collect()
 }
