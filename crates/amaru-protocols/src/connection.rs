@@ -26,7 +26,7 @@ use crate::{
     },
     handshake,
     keepalive::{self, register_keepalive},
-    manager::{ManagerConfig, ManagerMessage},
+    manager::{HandshakeAdmission, ManagerConfig, ManagerMessage},
     mempool_effects::SerializableMempoolState,
     mux::{self, MuxMessage},
     network_effects::{Network, NetworkOps},
@@ -63,6 +63,7 @@ impl<MempoolState> Connection<MempoolState> {
         peer: Peer,
         conn_id: ConnectionId,
         role: Role,
+        initiator_only: bool,
         config: ManagerConfig,
         magic: NetworkMagic,
         pipeline: StageRef<ChainSyncInitiatorMsg>,
@@ -76,6 +77,7 @@ impl<MempoolState> Connection<MempoolState> {
                 peer,
                 conn_id,
                 role,
+                initiator_only,
                 config,
                 magic,
                 pipeline,
@@ -95,6 +97,7 @@ struct Params<MempoolState = ()> {
     peer: Peer,
     conn_id: ConnectionId,
     role: Role,
+    initiator_only: bool,
     magic: NetworkMagic,
     config: ManagerConfig,
     pipeline: StageRef<ChainSyncInitiatorMsg>,
@@ -127,6 +130,10 @@ enum State<MempoolState = ()> {
 struct Established<MempoolState = ()> {
     desired_use: MiniProtocolUse,
     actual_use: MiniProtocolUse,
+    /// Admitted above the soft inbound limit.
+    ///
+    /// Peer tracking was never told about this bearer, so applied local use is not written.
+    transient: bool,
     duplex: bool,
     version_number: VersionNumber,
     version_data: VersionData,
@@ -365,16 +372,16 @@ async fn notify_chainsync_terminated<MempoolState>(params: &Params<MempoolState>
 }
 
 async fn do_initialize<MempoolState>(
-    Params { conn_id, role, magic, peer, config, .. }: &Params<MempoolState>,
+    Params { conn_id, role, magic, peer, config, initiator_only, .. }: &Params<MempoolState>,
     eff: Effects<ConnectionMessage>,
 ) -> State<MempoolState>
 where
     MempoolState: SerializableMempoolState,
 {
     let peer = *peer;
-    // Same flags as the version table below. A responder always serves; an initiator serves
-    // when it advertises full duplex. The mux holds opening requests until `Register`.
-    let initiator_only = false;
+    // A responder always serves; an initiator serves when it advertises full duplex.
+    // The mux holds opening requests until `Register`. Peer sharing follows this node's offer.
+    let initiator_only = *initiator_only;
     let advertisable = config.peer_sharing;
     let muxer = eff.stage_with_mailbox_size("mux", mux::stage, mux::MUX_MAILBOX_SIZE).await;
     let muxer = eff.supervise(muxer, ConnectionMessage::ChildDied(ChildId::Mux));
@@ -476,7 +483,7 @@ where
 
     // Responders stay unregistered until the worker has the bearer row, so the first
     // remote opener is not dropped as an unknown connection.
-    let recorded = eff
+    let admission = eff
         .call(manager, HANDSHAKE_RECORD_TIMEOUT, move |caller| ManagerMessage::HandshakeComplete {
             peer,
             stage,
@@ -490,19 +497,21 @@ where
             caller,
         })
         .await;
-    // `None` is the call timing out. `Some(false)` is the manager refusing the bearer
-    // (unknown id, mismatch, inbound cap, or a duplicate). Either way this stage will not
-    // get another handshake result, so the socket must close.
-    if recorded != Some(true) {
-        eff.terminate().await;
-    }
+    let transient = match admission {
+        Some(HandshakeAdmission::Accepted) => false,
+        Some(HandshakeAdmission::Transient) => true,
+        Some(HandshakeAdmission::Refused) | None => eff.terminate().await,
+    };
 
     let local_use = local_use_for_role(role);
-    let run_initiators = role == Role::Initiator || full_duplex;
+    // A transient inbound already offered initiator-only mode. Do not open initiators
+    // even when the peer's own version data was full duplex: the agreed record ORs the flag.
+    let run_initiators = !transient && (role == Role::Initiator || full_duplex);
     let run_responders = role == Role::Responder || full_duplex;
     let mut established = Established {
         desired_use: local_use,
         actual_use: MiniProtocolUse::None,
+        transient,
         duplex: full_duplex,
         version_number,
         version_data,
@@ -901,6 +910,9 @@ async fn notify_local_use<MempoolState>(
     params: &Params<MempoolState>,
     eff: &Effects<ConnectionMessage>,
 ) {
+    if s.transient {
+        return;
+    }
     let at = eff.clock().await;
     info!(
         protocols::manager::peer::LOCAL_USE_APPLIED,
@@ -929,6 +941,7 @@ where
         register_data_deserializer::<(ConnectionId, StageRef<mux::MuxMessage>, Role)>().boxed(),
         register_data_deserializer::<Connection<MempoolState>>().boxed(),
         register_data_deserializer::<ConnectionMessage>().boxed(),
+        register_data_deserializer::<HandshakeAdmission>().boxed(),
     ]
 }
 
@@ -1043,6 +1056,43 @@ mod tests {
         assert_eq!(*mailbox_size, mux::MUX_MAILBOX_SIZE);
     }
 
+    #[test]
+    fn transient_inbound_offers_initiator_only() {
+        let mut network = SimulationBuilder::default();
+        let connection = network.stage("connection", stage::<()>);
+        let connection = network.wire_up(
+            connection,
+            Connection::new(
+                Peer::for_test(3009),
+                ConnectionId::initial(),
+                Role::Responder,
+                true,
+                ManagerConfig::default(),
+                NetworkMagic::PREPROD,
+                StageRef::blackhole(),
+                Arc::new(PREPROD_ERA_HISTORY.clone()),
+                StageRef::blackhole(),
+                StageRef::blackhole(),
+                None,
+            ),
+        );
+        let rt = Runtime::new().unwrap();
+        let mut running = network.run(rt.handle());
+        running.breakpoint(
+            "handshake-wire",
+            |eff| matches!(eff, Effect::WireStage { name, .. } if name.as_str().starts_with("handshake")),
+        );
+        running.enqueue_msg(&connection, [ConnectionMessage::Initialize]);
+        running.run(Run::default()).assert_breakpoint("handshake-wire");
+        let hit = running.breakpoint_effect();
+        let Effect::WireStage { initial_state, .. } = hit.effect() else {
+            panic!("expected the handshake stage to be wired");
+        };
+        let responder =
+            initial_state.cast_ref::<crate::handshake::HandshakeResponder>().expect("handshake responder state");
+        assert!(responder.offers_initiator_only());
+    }
+
     /// An established duplex bearer promoted to maintenance starts keep-alive and, when the
     /// peer is advertisable, the peer-sharing initiator. That holds for an inbound bearer as
     /// well as an outbound one. Block-fetch and tx-submission stay off until diffusion.
@@ -1146,6 +1196,41 @@ mod tests {
         rt.block_on(recorder.record_remote_use(peer, conn_id, amaru_ouroboros::RemoteProtocol::ChainSync, active, at));
     }
 
+    /// A bearer above the soft limit still moves its own use, and does not write that use
+    /// to peer tracking. A bearer below the limit does.
+    #[test]
+    fn applied_local_use_is_recorded_only_below_the_soft_limit() {
+        assert_eq!(applied_local_use(false), vec![MiniProtocolUse::Maintenance]);
+        assert!(applied_local_use(true).is_empty());
+    }
+
+    fn applied_local_use(transient: bool) -> Vec<MiniProtocolUse> {
+        let tracking = std::sync::Arc::new(crate::peer_tracking::InMemoryPeerTracking::new());
+        let mut network = SimulationBuilder::default();
+        network.resources().put::<amaru_ouroboros::PeerTrackingResource>(tracking.clone());
+        let connection = network.stage("connection", stage);
+        let connection = network.wire_up(connection, bearer(Role::Responder, false, false, transient));
+        network.preload(&connection, [ConnectionMessage::SetLocalUse(MiniProtocolUse::Maintenance)]).unwrap();
+        let rt = Runtime::new().unwrap();
+        let mut running = network.run(rt.handle());
+        match running.run(Run::default()) {
+            Blocked::Idle | Blocked::Sleeping { .. } => {}
+            blocked @ (Blocked::Deadlock(_)
+            | Blocked::Breakpoint(_)
+            | Blocked::Busy { .. }
+            | Blocked::Terminated(_)) => {
+                panic!("local use did not settle: {blocked:?}");
+            }
+        }
+        let state = running.get_state(&connection).expect("connection still running").state.clone();
+        let State::Established(established) = state else {
+            panic!("connection left the established state");
+        };
+        assert_eq!(established.actual_use, MiniProtocolUse::Maintenance);
+        assert_eq!(established.transient, transient);
+        tracking.local_uses().into_iter().map(|(_, _, local_use, _)| local_use).collect()
+    }
+
     fn promote(role: Role, advertisable: bool, desired: MiniProtocolUse) -> Established {
         let mut network = SimulationBuilder::default();
         network.resources().put::<amaru_ouroboros::PeerTrackingResource>(std::sync::Arc::new(
@@ -1173,6 +1258,10 @@ mod tests {
     }
 
     fn established_connection(role: Role, advertisable: bool) -> Connection {
+        bearer(role, advertisable, true, false)
+    }
+
+    fn bearer(role: Role, advertisable: bool, duplex: bool, transient: bool) -> Connection {
         let version_data = VersionData::new(
             NetworkMagic::PREPROD,
             false,
@@ -1184,6 +1273,7 @@ mod tests {
                 peer: Peer::for_test(3009),
                 conn_id: ConnectionId::initial(),
                 role,
+                initiator_only: false,
                 config: ManagerConfig::default(),
                 magic: NetworkMagic::PREPROD,
                 pipeline: StageRef::blackhole(),
@@ -1196,7 +1286,8 @@ mod tests {
             state: State::Established(Established {
                 desired_use: MiniProtocolUse::None,
                 actual_use: MiniProtocolUse::None,
-                duplex: true,
+                transient,
+                duplex,
                 version_number: VersionNumber::new(14),
                 version_data,
                 muxer: StageRef::blackhole(),
@@ -1223,6 +1314,7 @@ mod tests {
                 peer: Peer::for_test(3009),
                 conn_id: ConnectionId::initial(),
                 role: Role::Initiator,
+                initiator_only: false,
                 config: ManagerConfig::default(),
                 magic: NetworkMagic::PREPROD,
                 pipeline: StageRef::blackhole(),

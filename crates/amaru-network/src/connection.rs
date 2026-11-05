@@ -50,11 +50,17 @@ pub struct Connection {
     /// Duplicate of the TCP socket, used to set `SO_LINGER` 0 on reset. The option applies to
     /// the underlying connection, including the split halves.
     linger: Mutex<Option<socket2::Socket>>,
+    /// Tripped by close and reset. In-flight send and recv select on it and drop their socket lock.
+    cancel: CancellationToken,
 }
 
 impl Connection {
     pub fn new(tcp_stream: TcpStream, read_buf_size: usize) -> std::io::Result<Self> {
         tcp_stream.set_nodelay(true)?;
+        // Windows loopback accepts many megabytes into the default send buffer, so a peer that
+        // stops reading never stalls `write_all`. Tests cap the buffer so that case can be reached.
+        #[cfg(test)]
+        socket2::SockRef::from(&tcp_stream).set_send_buffer_size(8 * 1024)?;
         let peer_addr = tcp_stream.peer_addr()?;
         let local_addr = tcp_stream.local_addr()?;
         let linger = socket2::SockRef::from(&tcp_stream).try_clone().ok();
@@ -67,6 +73,7 @@ impl Connection {
             bytes_sent: 0,
             bytes_recv: 0,
             linger: Mutex::new(linger),
+            cancel: CancellationToken::new(),
         })
     }
 
@@ -348,14 +355,22 @@ impl ConnectionProvider for TokioConnections {
         Box::pin(
             async move {
                 let len = data.len().get() as u64;
-                let writer = resource
-                    .connections
-                    .lock()
-                    .get(&conn)
-                    .ok_or_else(|| std::io::Error::other(format!("connection {conn} not found for send")))?
-                    .writer
-                    .clone();
-                tokio::time::timeout(Duration::from_secs(100), writer.lock().await.write_all(&data)).await??;
+                let (writer, cancel) = {
+                    let connections = resource.connections.lock();
+                    let connection = connections
+                        .get(&conn)
+                        .ok_or_else(|| std::io::Error::other(format!("connection {conn} not found for send")))?;
+                    (connection.writer.clone(), connection.cancel.clone())
+                };
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => Err(connection_closed()),
+                    result = tokio::time::timeout(Duration::from_secs(100), async {
+                        let mut guard = writer.lock().await;
+                        guard.write_all(&data).await?;
+                        Ok::<(), std::io::Error>(())
+                    }) => result?,
+                }?;
                 if let Some(connection) = resource.connections.lock().get_mut(&conn) {
                     connection.bytes_sent += len;
                 }
@@ -369,24 +384,32 @@ impl ConnectionProvider for TokioConnections {
         let resource = self.inner.clone();
         Box::pin(
             async move {
-                let connection = resource
-                    .connections
-                    .lock()
-                    .get(&conn)
-                    .ok_or_else(|| std::io::Error::other(format!("connection {conn} not found for recv")))?
-                    .reader
-                    .clone();
-                let mut guard = connection.lock().await;
-                let (reader, buf) = &mut *guard;
-                buf.reserve(bytes.get() - buf.remaining().min(bytes.get()));
-                while buf.remaining() < bytes.get() {
-                    if reader.read_buf(buf).await? == 0 {
-                        return Err(std::io::ErrorKind::UnexpectedEof.into());
-                    };
-                }
-                #[expect(clippy::expect_used)]
-                let out: NonEmptyBytes = buf.copy_to_bytes(bytes.get()).try_into().expect("guaranteed by NonZeroUsize");
-                drop(guard);
+                let (reader, cancel) = {
+                    let connections = resource.connections.lock();
+                    let connection = connections
+                        .get(&conn)
+                        .ok_or_else(|| std::io::Error::other(format!("connection {conn} not found for recv")))?;
+                    (connection.reader.clone(), connection.cancel.clone())
+                };
+                let out = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => Err(connection_closed()),
+                    result = async {
+                        let mut guard = reader.lock().await;
+                        let (socket, buf) = &mut *guard;
+                        buf.reserve(bytes.get() - buf.remaining().min(bytes.get()));
+                        while buf.remaining() < bytes.get() {
+                            if socket.read_buf(buf).await? == 0 {
+                                return Err(std::io::ErrorKind::UnexpectedEof.into());
+                            };
+                        }
+                        #[expect(clippy::expect_used)]
+                        let out: NonEmptyBytes =
+                            buf.copy_to_bytes(bytes.get()).try_into().expect("guaranteed by NonZeroUsize");
+                        drop(guard);
+                        Ok(out)
+                    } => result,
+                }?;
                 if let Some(connection) = resource.connections.lock().get_mut(&conn) {
                     connection.bytes_recv += out.len().get() as u64;
                 }
@@ -416,7 +439,13 @@ impl ConnectionProvider for TokioConnections {
                     // TODO: figure out how to not raise an error for a connection that has simply been closed already
                     std::io::Error::other(format!("connection {conn} not found for close"))
                 })?;
-                connection.writer.lock().await.shutdown().await?;
+                connection.cancel.cancel();
+                {
+                    // Send or recv drops its guard when it observes the cancel.
+                    let mut writer = connection.writer.lock().await;
+                    writer.shutdown().await?;
+                    let _reader = connection.reader.lock().await;
+                }
                 Ok(())
             }
             .instrument(debug_span!(network::connection::CLOSE,).into()),
@@ -432,8 +461,13 @@ impl ConnectionProvider for TokioConnections {
                     .lock()
                     .remove(&conn)
                     .ok_or_else(|| std::io::Error::other(format!("connection {conn} not found for reset")))?;
+                connection.cancel.cancel();
                 if let Some(sock) = connection.linger.lock().take() {
                     sock.set_linger(Some(Duration::ZERO))?;
+                }
+                {
+                    let _writer = connection.writer.lock().await;
+                    let _reader = connection.reader.lock().await;
                 }
                 drop(connection);
                 Ok(())
@@ -461,7 +495,23 @@ async fn connect_stream(resource: &Inner, addr: SocketAddr) -> std::io::Result<T
             Err(err) => return Err(err),
         }
     }
+    dial(addr).await
+}
+
+#[cfg(not(test))]
+async fn dial(addr: SocketAddr) -> std::io::Result<TcpStream> {
     TcpStream::connect(addr).await
+}
+
+/// Dial `addr` with a small `SO_SNDBUF`, set before connect so Windows honors it.
+#[cfg(test)]
+async fn dial(addr: SocketAddr) -> std::io::Result<TcpStream> {
+    let socket = match addr {
+        SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
+        SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6()?,
+    };
+    socket2::SockRef::from(&socket).set_send_buffer_size(8 * 1024)?;
+    socket.connect(addr).await
 }
 
 fn local_bind_rejected(err: &std::io::Error) -> bool {
@@ -483,8 +533,14 @@ async fn connect_bound(local: SocketAddr, remote: SocketAddr) -> std::io::Result
     socket.set_reuseaddr(true)?;
     #[cfg(unix)]
     socket.set_reuseport(true)?;
+    #[cfg(test)]
+    socket2::SockRef::from(&socket).set_send_buffer_size(8 * 1024)?;
     socket.bind(local)?;
     socket.connect(remote).await
+}
+
+fn connection_closed() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::BrokenPipe, "connection closed")
 }
 
 /// Binds a TCP listener to the specified address with
@@ -545,6 +601,79 @@ mod tests {
         connections.close(connection_id).await?;
         server.await.expect("server task panicked")?;
 
+        Ok(())
+    }
+
+    /// A peer that stops reading must not keep `close` behind `write_all` for the send budget.
+    ///
+    /// Windows overlapped loopback completes the write without `SO_SNDBUF` backpressure, so
+    /// `write_all` does not block there. `close_interrupts_a_blocked_recv` covers that case.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn close_interrupts_a_blocked_send() -> anyhow::Result<()> {
+        // The receive window is fixed at listen time. Setting it on the accepted socket is too
+        // late: Windows has already advertised the default window and will take the whole write.
+        let listener = listener_with_small_recv_window()?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await?;
+            let _held = stream;
+            std::future::pending::<std::io::Result<()>>().await
+        });
+
+        let connections = TokioConnections::new(1024);
+        let id = connections.connect(Peer::try_from(addr)?, Duration::from_secs(1)).await?;
+        let sending = connections.clone();
+        let payload: NonEmptyBytes = Bytes::from(vec![0u8; 1024 * 1024]).try_into().expect("non-empty");
+        let send = tokio::spawn(async move { sending.send(id, payload).await });
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!send.is_finished(), "send should block once the peer stops reading");
+
+        timeout(Duration::from_secs(1), connections.close(id)).await??;
+        let send_result = timeout(Duration::from_secs(1), send).await??;
+        assert_eq!(send_result.unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
+
+        server.abort();
+        Ok(())
+    }
+
+    /// A peer that sends nothing must not keep `close` behind a blocked read.
+    ///
+    /// This is the Windows stand-in for `close_interrupts_a_blocked_send`: a loopback read with
+    /// no payload does block, and `close` must still return.
+    #[tokio::test]
+    async fn close_interrupts_a_blocked_recv() -> anyhow::Result<()> {
+        let (connections, id, server) = peer_that_sends_nothing().await?;
+        let reading = connections.clone();
+        let recv = tokio::spawn(async move { reading.recv(id, const { NonZeroUsize::new(1).unwrap() }).await });
+
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!recv.is_finished(), "recv should wait for a byte that never arrives");
+
+        timeout(Duration::from_secs(1), connections.close(id)).await??;
+        let recv_result = timeout(Duration::from_secs(1), recv).await??;
+        assert_eq!(recv_result.unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
+
+        server.abort();
+        Ok(())
+    }
+
+    /// A peer that sends nothing must not keep `reset` behind a blocked read.
+    #[tokio::test]
+    async fn reset_interrupts_a_blocked_recv() -> anyhow::Result<()> {
+        let (connections, id, server) = peer_that_sends_nothing().await?;
+        let reading = connections.clone();
+        let recv = tokio::spawn(async move { reading.recv(id, const { NonZeroUsize::new(1).unwrap() }).await });
+
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!recv.is_finished(), "recv should wait for a byte that never arrives");
+
+        timeout(Duration::from_secs(1), connections.reset(id)).await??;
+        let recv_result = timeout(Duration::from_secs(1), recv).await??;
+        assert_eq!(recv_result.unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
+
+        server.abort();
         Ok(())
     }
 
@@ -709,6 +838,32 @@ mod tests {
     }
 
     // HELPERS
+
+    /// A connected peer that accepts and then sends no bytes.
+    async fn peer_that_sends_nothing()
+    -> anyhow::Result<(TokioConnections, ConnectionId, JoinHandle<std::io::Result<()>>)> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await?;
+            let _held = stream;
+            std::future::pending::<std::io::Result<()>>().await
+        });
+        let connections = TokioConnections::new(1024);
+        let id = connections.connect(Peer::try_from(addr)?, Duration::from_secs(1)).await?;
+        Ok((connections, id, server))
+    }
+
+    /// Listening socket whose accepted connections advertise an 8KiB receive window.
+    #[cfg(not(windows))]
+    fn listener_with_small_recv_window() -> std::io::Result<TcpListener> {
+        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
+        socket.set_recv_buffer_size(8 * 1024)?;
+        socket.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into())?;
+        socket.listen(16)?;
+        socket.set_nonblocking(true)?;
+        TcpListener::from_std(socket.into())
+    }
 
     fn non_empty(data: &'static [u8]) -> NonEmptyBytes {
         Bytes::from_static(data).try_into().expect("test data must be non-empty")
