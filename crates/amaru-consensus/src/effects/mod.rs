@@ -21,9 +21,10 @@ mod resolve;
 
 pub use amaru_protocols::metrics_effects::{Metrics, MetricsOps, RecordMetricsEffect, ResourceMeter};
 pub use ledger_effects::{
-    Ledger, LedgerOps, RegisteredRelayCandidatesEffect, ResourceBlockBuilderConstraints, ResourceBlockValidation,
-    ResourceConsensusParameters, ResourceEraHistory, ResourceHasStakePools, ResourceTxValidation, SwitchToForkEffect,
-    TipEffect, ValidateBlockEffect, ValidateHeaderEffect, ValidateTxEffect, VolatileTipEffect,
+    Ledger, LedgerOps, RegisteredRelayCandidatesEffect, RequestStakeDistributionEffect,
+    ResourceBlockBuilderConstraints, ResourceBlockValidation, ResourceConsensusParameters, ResourceEraHistory,
+    ResourceHasStakePools, ResourceTxValidation, SwitchToForkEffect, TipEffect, ValidateBlockEffect,
+    ValidateHeaderEffect, ValidateTxEffect, VolatileTipEffect,
 };
 pub use random_effects::GenerateRandomSeed;
 pub use resolve::{ResolvePeerCandidate, ResolvePeerCandidateResult};
