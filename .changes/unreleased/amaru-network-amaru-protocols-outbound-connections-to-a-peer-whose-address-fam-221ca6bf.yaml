@@ -1,0 +1,5 @@
+kind: Fixed
+body: outbound connections to a peer whose address family differs from the listen address (e.g. an IPv6 peer while listening on `0.0.0.0`, the default) now use an ephemeral port instead of failing with "Address family not supported by protocol". Peer-sharing replies only advertise a local IP of the listen address's family.
+time: 2026-12-15T19:31:10.197296+01:00
+custom:
+    Area: amaru-network, amaru-protocols

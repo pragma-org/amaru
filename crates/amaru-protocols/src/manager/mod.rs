@@ -191,8 +191,8 @@ pub struct Manager<MempoolState = ()> {
     era_history: Arc<EraHistory>,
     chain_sync: StageRef<ChainSyncInitiatorMsg>,
     mempool: StageRef<MempoolMsg>,
-    /// Port from the bound listener. The wildcard IP is not kept.
-    listen_port: Option<u16>,
+    /// Bound listener address; its port is advertised, its family decides which local IPs are.
+    listen_addr: Option<SocketAddr>,
     /// Configured peers admitted as durable inbounds above the soft downstream limit.
     static_peers: BTreeSet<Peer>,
     mempool_state: std::marker::PhantomData<fn() -> MempoolState>,
@@ -277,7 +277,7 @@ where
             era_history,
             chain_sync,
             mempool,
-            listen_port: None,
+            listen_addr: None,
             static_peers: BTreeSet::new(),
             mempool_state: std::marker::PhantomData,
         }
@@ -526,7 +526,7 @@ where
         match network.listen(listen_addr).await {
             Ok(listen_addr) => {
                 info!(protocols::manager::listen::STARTED, listen_addr = listen_addr.to_string());
-                self.listen_port = Some(listen_addr.port());
+                self.listen_addr = Some(listen_addr);
                 // `Listen` is the manager's first message, so the gauges exist (at zero) before any connection does.
                 self.record_connection_counts(eff).await;
                 let accept_stage = eff.stage("accept", accept::stage).await;
@@ -653,7 +653,7 @@ where
                     self.era_history.clone(),
                     self.mempool.clone(),
                     eff.me(), // manager itself to receive HandshakeComplete
-                    self.listen_port,
+                    self.listen_addr,
                 ),
             )
             .await;
