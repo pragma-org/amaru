@@ -22,7 +22,8 @@ use std::{
 };
 
 use amaru_kernel::{
-    EraName, Hasher, HeaderHash, NetworkName, NetworkPoint, Point, Slot, cbor, extract_block_header_cbor, size,
+    EraName, Hasher, HeaderHash, NetworkName, NetworkPoint, Point, Slot,
+    cardano::header_content::decode_shelley_header_block_height, cbor, extract_block_header_cbor, size,
 };
 use anyhow::{Context, Result as ImmutableResult};
 
@@ -180,16 +181,15 @@ fn verify_historical_header(bytes: &[u8], hash: HeaderHash, previous: Option<Hea
     decoder.skip()?;
     let header = &bytes[start..decoder.position()];
     let mut decoder = cbor::Decoder::new(header);
-    decoder.array()?;
     match era {
         BYRON_EBB_TAG | BYRON_BLOCK_TAG => {
             // Byron headers start with protocol magic, then the parent hash.
+            decoder.array()?;
             decoder.u32()?;
         }
         SHELLEY_BLOCK_TAG..=DIJKSTRA_BLOCK_TAG => {
             // Shelley onwards: header body starts with block number, slot, parent hash.
-            decoder.array()?;
-            decoder.u64()?;
+            decode_shelley_header_block_height(&mut decoder)?;
             decoder.u64()?;
         }
         _ => anyhow::bail!("unsupported historical block era"),
@@ -479,11 +479,9 @@ fn parse_secondary_entries(secondary: &[u8], chunk_len: u64) -> io::Result<Vec<S
 fn parse_block_point(input: &[u8]) -> Result<Point, cbor::decode::Error> {
     let header = extract_block_header_cbor(input)?;
     let mut decoder = cbor::Decoder::new(header);
-    decoder.array()?;
-    decoder.array()?;
-    let height = decoder.u64()?;
+    let height = decode_shelley_header_block_height(&mut decoder)?;
     let slot = decoder.u64()?;
-    Ok(Point::Specific(slot.into(), Hasher::<256>::hash(header), height.into()))
+    Ok(Point::Specific(slot.into(), Hasher::<256>::hash(header), height))
 }
 
 #[cfg(test)]
