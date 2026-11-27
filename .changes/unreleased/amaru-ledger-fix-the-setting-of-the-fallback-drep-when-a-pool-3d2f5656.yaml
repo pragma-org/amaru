@@ -1,0 +1,6 @@
+kind: Fixed
+body: fix the setting of the fallback DRep when a pool is retiring or changes it rewards account.
+time: 2026-12-01T10:04:25+01:00
+custom:
+    Area: amaru-ledger
+    Issues: "1344"
