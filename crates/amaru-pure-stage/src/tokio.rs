@@ -147,7 +147,7 @@ const DEADLOCK_GRACE: Duration = Duration::from_secs(1);
 struct SendMark {
     to: Name,
     generation: u64,
-    msg: String,
+    msg: &'static str,
 }
 
 /// Blocked sends, indexed by the name of the sending stage.
@@ -173,7 +173,7 @@ fn mark_blocked_send(inner: &TokioInner, from: &Name, to: &Name, msg: &dyn SendD
     let mut registry = inner.sending.lock();
     registry.generation += 1;
     let generation = registry.generation;
-    registry.marks.insert(from.clone(), SendMark { to: to.clone(), generation, msg: format!("{msg:?}") });
+    registry.marks.insert(from.clone(), SendMark { to: to.clone(), generation, msg: std::any::type_name_of_val(msg) });
 
     let marks = &registry.marks;
     let mut edges: SmallVec<[(&Name, &SendMark); 4]> = SmallVec::new();
@@ -181,17 +181,17 @@ fn mark_blocked_send(inner: &TokioInner, from: &Name, to: &Name, msg: &dyn SendD
     loop {
         if let Some(at) = edges.iter().position(|(sender, _)| *sender == current) {
             return Some(
-                edges[at..]
-                    .iter()
+                edges.into_iter()
+                    .skip(at)
                     .map(|(sender, mark)| SendEdge {
-                        from: (*sender).clone(),
+                        from: sender.clone(),
                         to: mark.to.clone(),
                         generation: mark.generation,
                     })
                     .collect(),
             );
         }
-        let mark = marks.get(current)?;
+        let Some(mark) = marks.get(current) else { break None; };
         edges.push((current, mark));
         current = &mark.to;
     }
