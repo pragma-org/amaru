@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
-use amaru_kernel::ProtocolVersion;
+use amaru_kernel::{PROTOCOL_VERSION_12, ProtocolVersion};
 
 use crate::{
     AcknowledgedFailures, Corpus, TestKey, corpus_root, normalize_rule_name, read_corpus_root, read_directory,
@@ -51,7 +51,7 @@ impl TestConfiguration {
     /// Create a new test configuration for the given protocol version.
     pub fn create(protocol_version: ProtocolVersion) -> anyhow::Result<Option<Self>> {
         // only one corpus is supported for now
-        let corpus = Corpus::Conway;
+        let corpus = if protocol_version == PROTOCOL_VERSION_12 { Corpus::Dijkstra } else { Corpus::Conway };
         let report_directory =
             std::env::var(TEST_REPORT_DIRECTORY).ok().map(|d| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(d));
         let acknowledged_failures_file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(ACKNOWLEDGED_FAILURES_FILE);

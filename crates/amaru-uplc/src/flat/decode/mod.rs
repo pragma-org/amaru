@@ -519,11 +519,16 @@ mod tests {
         }
     }
 
-    #[test_case::test_case(PlutusVersion::V1, PROTOCOL_VERSION_10 => matches Ok(_) ; "V1 1.1 before protocol 11")]
-    #[test_case::test_case(PlutusVersion::V2, PROTOCOL_VERSION_10 => matches Ok(_) ; "V2 1.1 before protocol 11")]
-    #[test_case::test_case(PlutusVersion::V1, PROTOCOL_VERSION_11 => matches Ok(_) ; "V1 1.1 at protocol 11")]
-    #[test_case::test_case(PlutusVersion::V2, PROTOCOL_VERSION_11 => matches Ok(_) ; "V2 1.1 at protocol 11")]
-    #[test_case::test_case(PlutusVersion::V3, PROTOCOL_VERSION_10 => matches Ok(_) ; "V3 1.1 at protocol 10")]
+    #[test_case::test_case(PlutusVersion::V1, PROTOCOL_VERSION_10 => matches Ok(_) ; "V1 1.1 before protocol 11"
+    )]
+    #[test_case::test_case(PlutusVersion::V2, PROTOCOL_VERSION_10 => matches Ok(_) ; "V2 1.1 before protocol 11"
+    )]
+    #[test_case::test_case(PlutusVersion::V1, PROTOCOL_VERSION_11 => matches Ok(_) ; "V1 1.1 at protocol 11"
+    )]
+    #[test_case::test_case(PlutusVersion::V2, PROTOCOL_VERSION_11 => matches Ok(_) ; "V2 1.1 at protocol 11"
+    )]
+    #[test_case::test_case(PlutusVersion::V3, PROTOCOL_VERSION_10 => matches Ok(_) ; "V3 1.1 at protocol 10"
+    )]
     fn unavailable_program_versions_can_be_decoded(
         plutus_version: PlutusVersion,
         protocol_version: amaru_kernel::ProtocolVersion,
@@ -563,13 +568,20 @@ mod tests {
     /// `serialiseData` is batch 2: it shipped with Plutus V2 at Vasil and with V3 at Chang, but
     /// reaches V1 only at van Rossem. `expModInteger` is batch 6, which no language has before
     /// van Rossem.
-    #[test_case::test_case(DefaultFunction::SerialiseData,  PlutusVersion::V1, PROTOCOL_VERSION_10 => matches Err(_) ; "serialiseData in V1 before v11")]
-    #[test_case::test_case(DefaultFunction::SerialiseData,  PlutusVersion::V1, PROTOCOL_VERSION_11 => matches Ok(_)  ; "serialiseData in V1 at v11")]
-    #[test_case::test_case(DefaultFunction::SerialiseData,  PlutusVersion::V2, PROTOCOL_VERSION_10 => matches Ok(_)  ; "serialiseData in V2 before v11")]
-    #[test_case::test_case(DefaultFunction::SerialiseData,  PlutusVersion::V3, PROTOCOL_VERSION_10 => matches Ok(_)  ; "serialiseData in V3 before v11")]
-    #[test_case::test_case(DefaultFunction::ExpModInteger,  PlutusVersion::V3, PROTOCOL_VERSION_10 => matches Err(_) ; "expModInteger in V3 before v11")]
-    #[test_case::test_case(DefaultFunction::ExpModInteger,  PlutusVersion::V3, PROTOCOL_VERSION_11 => matches Ok(_)  ; "expModInteger in V3 at v11")]
-    #[test_case::test_case(DefaultFunction::AddInteger,     PlutusVersion::V1, PROTOCOL_VERSION_10 => matches Ok(_)  ; "batch 1 is available everywhere")]
+    #[test_case::test_case(DefaultFunction::SerialiseData,  PlutusVersion::V1, PROTOCOL_VERSION_10 => matches Err(_) ; "serialiseData in V1 before v11"
+    )]
+    #[test_case::test_case(DefaultFunction::SerialiseData,  PlutusVersion::V1, PROTOCOL_VERSION_11 => matches Ok(_)  ; "serialiseData in V1 at v11"
+    )]
+    #[test_case::test_case(DefaultFunction::SerialiseData,  PlutusVersion::V2, PROTOCOL_VERSION_10 => matches Ok(_)  ; "serialiseData in V2 before v11"
+    )]
+    #[test_case::test_case(DefaultFunction::SerialiseData,  PlutusVersion::V3, PROTOCOL_VERSION_10 => matches Ok(_)  ; "serialiseData in V3 before v11"
+    )]
+    #[test_case::test_case(DefaultFunction::ExpModInteger,  PlutusVersion::V3, PROTOCOL_VERSION_10 => matches Err(_) ; "expModInteger in V3 before v11"
+    )]
+    #[test_case::test_case(DefaultFunction::ExpModInteger,  PlutusVersion::V3, PROTOCOL_VERSION_11 => matches Ok(_)  ; "expModInteger in V3 at v11"
+    )]
+    #[test_case::test_case(DefaultFunction::AddInteger,     PlutusVersion::V1, PROTOCOL_VERSION_10 => matches Ok(_)  ; "batch 1 is available everywhere"
+    )]
     fn builtin_availability_depends_on_the_language(
         builtin: DefaultFunction,
         plutus_version: PlutusVersion,
@@ -592,12 +604,18 @@ mod tests {
         decode::<DeBruijn>(&decoded, &bytes, plutus_version, protocol_version).map(|_| ())
     }
 
-    #[test_case::test_case("010100480281"         => matches Ok(_)                                    ; "integer")]
-    #[test_case::test_case("010100484015"         => matches Err(FlatDecodeError::UnknownTypeTags(_)) ; "integer with a trailing tag")]
-    #[test_case::test_case("0101004bded0800811"   => matches Ok(_)                                    ; "pair")]
-    #[test_case::test_case("0101004bded084004081" => matches Err(FlatDecodeError::UnknownTypeTags(_)) ; "pair with a trailing tag")]
-    #[test_case::test_case("0101004bd601"         => matches Ok(_)                                    ; "list")]
-    #[test_case::test_case("0101004bd61101"       => matches Err(FlatDecodeError::UnknownTypeTags(_)) ; "list with a trailing tag")]
+    #[test_case::test_case("010100480281"         => matches Ok(_)                                    ; "integer"
+    )]
+    #[test_case::test_case("010100484015"         => matches Err(FlatDecodeError::UnknownTypeTags(_)) ; "integer with a trailing tag"
+    )]
+    #[test_case::test_case("0101004bded0800811"   => matches Ok(_)                                    ; "pair"
+    )]
+    #[test_case::test_case("0101004bded084004081" => matches Err(FlatDecodeError::UnknownTypeTags(_)) ; "pair with a trailing tag"
+    )]
+    #[test_case::test_case("0101004bd601"         => matches Ok(_)                                    ; "list"
+    )]
+    #[test_case::test_case("0101004bd61101"       => matches Err(FlatDecodeError::UnknownTypeTags(_)) ; "list with a trailing tag"
+    )]
     fn constant_type_tags_must_be_fully_consumed(flat: &str) -> Result<(), FlatDecodeError> {
         let bytes = hex::decode(flat).unwrap();
         let arena = Arena::new();

@@ -20,7 +20,7 @@ pub fn block_header_version_valid(
     block: &Block,
     protocol_params: &ProtocolParameters,
 ) -> Result<(), InvalidBlockDetails> {
-    let header_major = block.header.body().protocol_version.major();
+    let header_major = block.header().body().protocol_version.major();
     let max_major = protocol_params.protocol_version.major() + 1;
     if header_major > max_major {
         return Err(InvalidBlockDetails::HeaderProtVerTooHigh { header_major, max_major });
@@ -52,7 +52,8 @@ mod tests {
     #[test_case(fixture!("2667657", ProtocolParameters {
         protocol_version: ProtocolVersion::new(0, 0),
         ..amaru_kernel::PREPROD_DEFAULT_PROTOCOL_PARAMETERS.clone()
-    }) => matches Err(InvalidBlockDetails::HeaderProtVerTooHigh { header_major: 9, max_major: 1 }); "header version too high")]
+    }) => matches Err(InvalidBlockDetails::HeaderProtVerTooHigh { header_major: 9, max_major: 1 }); "header version too high"
+    )]
     fn test_header_version((block, pp): (Block, ProtocolParameters)) -> Result<(), InvalidBlockDetails> {
         super::block_header_version_valid(&block, &pp)
     }

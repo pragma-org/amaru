@@ -208,7 +208,7 @@ fn header_for(
     protocol_version: amaru_kernel::ProtocolVersion,
     slots_per_kes_period: u64,
 ) -> Header {
-    let commitment = BlockBodyBuilder::default().finalize().expect("empty body").0.commitment();
+    let commitment = BlockBodyBuilder::new(protocol_version).finalize().expect("empty body").0.commitment();
     let kes_period = KesPeriod::from(u64::from(slot) / slots_per_kes_period);
     let draft = HeaderDraft {
         block_number,
@@ -228,7 +228,7 @@ fn header_for(
 }
 
 fn store_block(chain: &RocksDBStore, header: &Header, era: &EraHistory) {
-    let raw = BlockBodyBuilder::default()
+    let raw = BlockBodyBuilder::new(ProtocolVersion::default())
         .finalize()
         .expect("empty body")
         .0

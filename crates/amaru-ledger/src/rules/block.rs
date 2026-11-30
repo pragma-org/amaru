@@ -19,8 +19,8 @@ use std::{
 };
 
 use amaru_kernel::{
-    Block, EraHistory, ExUnits, GlobalParameters, Hash, IsHeader, NetworkName, Point, ProtocolParameters, Slot,
-    TransactionId, TransactionIndex, TransactionPointer, TransactionRef, size::SCRIPT,
+    Block, EraHistory, ExUnits, GlobalParameters, Hash, NetworkName, Point, ProtocolParameters, Slot, TransactionId,
+    TransactionIndex, TransactionPointer, TransactionRef, size::SCRIPT,
 };
 use amaru_observability::debug_span;
 use amaru_ouroboros_traits::ValidationMode;
@@ -213,7 +213,7 @@ where
     let _block_guard = debug_span!(ledger::rules::BLOCK).entered();
 
     let tip = block.point();
-    let slot = block.header.slot();
+    let slot = block.slot();
 
     let with_block_context = |result| match result {
         Ok(out) => BlockValidation::Valid(out),
@@ -235,7 +235,7 @@ where
     with_block_context(ex_units::block_ex_units_valid(block, protocol_params))?;
 
     with_block_context(ref_scripts_size::block_ref_scripts_size_valid(
-        block.transaction_bodies.iter().flat_map(|tx| tx.reference_inputs.as_deref().unwrap_or(&[])),
+        block.transaction_bodies().iter().flat_map(|tx| tx.reference_inputs.as_deref().unwrap_or(&[])),
         context,
         protocol_params,
     ))?;

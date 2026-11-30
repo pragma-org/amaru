@@ -566,12 +566,12 @@ impl FetchBlocks {
                 return;
             }
         };
-        let point = block.header.point();
+        let point = block.point();
         debug!(consensus::blocks::RECEIVED, point);
 
         // check that body belongs to header
-        if block.header.body().block_body_hash != block.body_hash() {
-            let expected = block.header.body().block_body_hash;
+        if block.header().body().block_body_hash != block.body_hash() {
+            let expected = block.header().body().block_body_hash;
             let actual = block.body_hash();
             warn!(consensus::block::MISMATCHED_HASH, peer, header_hash = point.hash(), expected, actual);
             eff.send(
@@ -598,9 +598,9 @@ impl FetchBlocks {
         eff.external(Performance::record_block_delivery(
             peer,
             point.hash(),
-            block.header.block_height(),
-            block.header.slot(),
-            block.header.parent_hash(),
+            block.block_height(),
+            block.slot(),
+            block.parent_hash(),
             now,
             response,
             bytes,
@@ -608,12 +608,12 @@ impl FetchBlocks {
         .await;
         eff.external(Performance::close_block_fetch(point.hash())).await;
 
-        if block.header.parent_hash() != Some(missing.boundary().hash()) {
+        if block.parent_hash() != Some(missing.boundary().hash()) {
             // this happens for stragglers when fetching from multiple peers
             debug!(
                 consensus::blocks::PARENT_MISMATCH,
                 expected = missing.boundary().hash(),
-                actual = block.header.parent_hash().unwrap_or(ORIGIN_HASH)
+                actual = block.parent_hash().unwrap_or(ORIGIN_HASH)
             );
             return;
         }

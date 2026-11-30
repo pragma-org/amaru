@@ -21,7 +21,9 @@ use amaru_minicbor_extra::to_cbor;
 #[cfg(any(test, feature = "test-utils"))]
 use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any};
 
-use crate::{Block, EraHistory, EraHistoryError, EraName, Header, RawBlock, Slot, cbor, traits::is_header::IsHeader};
+use crate::{
+    Block, EraHistory, EraHistoryError, EraName, Header, PROTOCOL_VERSION_11, PROTOCOL_VERSION_12, RawBlock, Slot, cbor,
+};
 
 /// A network block contains:
 ///  - An era tag identifying the Cardano era of the block, which determines its exact encoding.
@@ -42,7 +44,7 @@ pub struct NetworkBlock {
 
 impl NetworkBlock {
     pub fn new(era_history: &EraHistory, block: &Block) -> Result<Self, EraHistoryError> {
-        let era_tag = era_history.slot_to_era_tag(block.header.slot())?;
+        let era_tag = era_history.slot_to_era_tag(block.slot())?;
 
         Ok(NetworkBlock { era_tag, encoded_block: to_cbor(block) })
     }
@@ -81,8 +83,25 @@ impl NetworkBlock {
     }
 
     /// Decode the inner block from its raw CBOR representation.
+    ///
+    /// The era tag selects the encoding. Only Conway and Dijkstra eras are supported for now
     pub fn decode_block(&self) -> Result<Block, minicbor::decode::Error> {
-        minicbor::decode(&self.encoded_block)
+        let mut protocol_version = match self.era_tag {
+            EraName::Dijkstra => PROTOCOL_VERSION_12,
+            EraName::Conway => PROTOCOL_VERSION_11,
+            era @ EraName::Byron
+            | era @ EraName::Shelley
+            | era @ EraName::Allegra
+            | era @ EraName::Mary
+            | era @ EraName::Alonzo
+            | era @ EraName::Babbage => {
+                return Err(minicbor::decode::Error::message(format!(
+                    "we should not be decoding network blocks before the conway era. Got: {}",
+                    era
+                )));
+            }
+        };
+        minicbor::decode_with(&self.encoded_block, &mut protocol_version)
     }
 
     /// Decode only the header from the raw CBOR representation of the block.

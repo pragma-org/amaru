@@ -20,8 +20,8 @@ use std::{cell::RefCell, sync::LazyLock};
 use amaru_kernel::{
     Address, Block, BlockBodyBuilder, BlockBuilderConstraints, BlockHeight, Credential, Epoch, EraHistory,
     GlobalParameters, Hash, Hasher, Lovelace, MemoizedDatum, MemoizedTransactionOutput, Network, NetworkName,
-    NonEmptyVec, Point, PoolId, ProposalsRoots, ProtocolParameters, ShelleyAddress, Transaction, TransactionBody,
-    TransactionInput, Value, VerificationKey, VerificationKeyWitness, WitnessSet,
+    NonEmptyVec, Point, PoolId, ProposalsRoots, ProtocolParameters, ProtocolVersion, ShelleyAddress, Transaction,
+    TransactionBody, TransactionInput, Value, VerificationKey, VerificationKeyWitness, WitnessSet,
     cbor::WithSize,
     ed25519::{Signer, SigningKey},
     make_header, to_cbor,
@@ -106,7 +106,7 @@ impl Bench {
     pub fn new() -> Self {
         let (_directory, store, snapshots) = Self::new_store();
 
-        let pool = UtxoPool::default().save(&store);
+        let pool = UtxoPool::new(ProtocolVersion::default()).save(&store);
 
         let mut state = State::new_with(
             store,
@@ -163,6 +163,7 @@ impl Bench {
 
 struct UtxoPool {
     entries: Vec<Utxo>,
+    protocol_version: ProtocolVersion,
 }
 
 impl Default for UtxoPool {
@@ -174,13 +175,17 @@ impl Default for UtxoPool {
             entries.push(Utxo::random(&mut rng, index as u64))
         }
 
-        Self { entries }
+        Self { entries, protocol_version: ProtocolVersion::default() }
     }
 }
 
 impl UtxoPool {
     const RNG_SEED: u64 = 0xA6A2_2026;
     const SIZE: usize = 10_000;
+
+    pub fn new(protocol_version: ProtocolVersion) -> Self {
+        Self { entries: Vec::new(), protocol_version }
+    }
 
     /// Materialize a Block, replacing UTxOs that are consumed by the block for future selections.
     pub fn new_block_at(&mut self, height: BlockHeight, transaction_count: usize) -> Block {
@@ -248,7 +253,8 @@ impl UtxoPool {
         }
 
         let constraints = BlockBuilderConstraints::unlimited();
-        let block_body = BlockBodyBuilder::try_from_iter(transactions.iter(), &constraints)
+        let block_body = BlockBodyBuilder::new(self.protocol_version)
+            .try_from_iter(transactions.iter(), &constraints)
             .expect("failed to create block body from transactions")
             .finalize()
             .expect("failed to finalize block body")
@@ -304,12 +310,7 @@ impl Utxo {
 
         let witnesses_size = to_cbor(&witnesses).len();
 
-        let transaction = Transaction {
-            body,
-            witnesses: WithSize::new(witnesses, witnesses_size),
-            is_expected_valid: true,
-            auxiliary_data: None,
-        };
+        let transaction = Transaction::new(body, WithSize::new(witnesses, witnesses_size), true, None);
 
         (transaction, next)
     }

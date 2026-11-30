@@ -14,7 +14,7 @@
 
 mod common;
 
-use amaru_kernel::protocol_version::PROTOCOL_VERSION_11;
+use amaru_kernel::{PROTOCOL_VERSION_12, protocol_version::PROTOCOL_VERSION_11};
 pub use common::*;
 
 /// Conformance against the CBOR corpus published by <https://github.com/r2rationality/cardano-cbor-dataset>.
@@ -29,22 +29,24 @@ pub use common::*;
 /// report format of the dataset, that will be used to report the Amaru node conformance.
 #[test]
 fn test_cbor_dataset() {
-    let Some(test_configuration) = TestConfiguration::create(PROTOCOL_VERSION_11).unwrap() else {
-        return;
-    };
-    let mut test_results = TestResults::new();
+    for protocol_version in [PROTOCOL_VERSION_11, PROTOCOL_VERSION_12] {
+        let Some(test_configuration) = TestConfiguration::create(protocol_version).unwrap() else {
+            return;
+        };
+        let mut test_results = TestResults::new();
 
-    for (rule, round_trip) in RULES {
-        let results = check_rule(&test_configuration, rule, round_trip).expect("failed to check the rule");
-        test_results.append(results);
+        for (rule, round_trip) in RULES {
+            let results = check_rule(&test_configuration, rule, round_trip).expect("failed to check the rule");
+            test_results.append(results);
+        }
+
+        // Don't fail the test if some failures are acknowledged in the acknowledged-failures.toml file.
+        test_results.acknowledge_failures(&test_configuration);
+
+        report(&test_configuration, &test_results).expect("failed to report the results");
+
+        // Fail the test if some failures are not acknowledged in the acknowledged-failures.toml file
+        // or if some acknowledgements are now obsolete.
+        check_unacknowledged_failures(&test_results);
     }
-
-    // Don't fail the test if some failures are acknowledged in the acknowledged-failures.toml file.
-    test_results.acknowledge_failures(&test_configuration);
-
-    report(&test_configuration, &test_results).expect("failed to report the results");
-
-    // Fail the test if some failures are not acknowledged in the acknowledged-failures.toml file
-    // or if some acknowledgements are now obsolete.
-    check_unacknowledged_failures(&test_results);
 }

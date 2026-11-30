@@ -216,7 +216,12 @@ fn an_invalid_transaction_does_not_reject_the_same_body_with_other_witnesses() {
         rt: crate::stages::test_utils::test_runtime(),
         mempool: mempool.clone(),
         validator: Arc::new(|tx: Transaction, _fragments: Arc<Vec<VolatileFragment>>| {
-            let signature = tx.witnesses.verification_key_witness.as_ref().map(|witnesses| witnesses.first().signature);
+            let signature = tx
+                .witnesses()
+                .into_inner()
+                .verification_key_witness
+                .as_ref()
+                .map(|witnesses| witnesses.first().signature);
             if signature == Some([0xAA; 64].into()) {
                 Err(anyhow::anyhow!("invalid witness").into())
             } else {
@@ -246,13 +251,8 @@ fn new_tip_reports_transactions_included_in_the_adopted_block() {
 
     // The mempool holds the transaction carried by the adopted block (identified by its body
     // alone) and an unrelated one, both invalidated by the new tip.
-    let included_tx: WithOriginalBytes<Transaction> = Transaction {
-        body: block.transaction_bodies[0].clone(),
-        witnesses: Default::default(),
-        is_expected_valid: true,
-        auxiliary_data: None,
-    }
-    .into();
+    let included_tx: WithOriginalBytes<Transaction> =
+        Transaction::new(block.transaction_bodies()[0].clone(), Default::default(), true, None).into();
     let evicted_tx = create_transaction(0);
     let mempool =
         Arc::new(InMemoryMempool::<WithOriginalBytes<Transaction>, VolatileFragment>::new(Default::default()));
@@ -301,20 +301,19 @@ pub fn make_insert_batch_example() -> TestPrep {
 /// Return a transaction with the same body as `create_transaction(input_index)`, and a witness that only
 /// differs by its signature.
 fn create_transaction_with_signature(input_index: u16, signature: u8) -> WithOriginalBytes<Transaction> {
-    let mut tx: Transaction = (*create_transaction(input_index)).clone();
     let witness = VerificationKeyWitness { verification_key: [0; 32].into(), signature: [signature; 64].into() };
-    tx.witnesses = WithSize::new(
+    let witnesses = WithSize::new(
         WitnessSet { verification_key_witness: Some(NonEmptyVec::singleton(witness)), ..WitnessSet::default() },
         1,
     );
-    tx.into()
+    (*create_transaction(input_index)).clone().set_witnesses(witnesses).into()
 }
 
 fn reject_tx_1(
     tx: Transaction,
     _fragments: Arc<Vec<VolatileFragment>>,
 ) -> Result<VolatileFragment, TransactionValidationError> {
-    if tx.body.inputs.first().is_some_and(|input| input.index == 1) {
+    if tx.body().inputs.first().is_some_and(|input| input.index == 1) {
         Err(anyhow::anyhow!("transaction rejected for testing").into())
     } else {
         Ok(VolatileFragment::default())

@@ -255,11 +255,11 @@ fn reference_script_transaction(id: u16) -> WithOriginalBytes<Transaction> {
     reference_input.extend([0; 32]);
     reference_input.push(0);
     let mut protocol_version = ProtocolVersion::default();
-    transaction.body.reference_inputs = Some(
+    transaction.body_mut().reference_inputs = Some(
         amaru_kernel::cbor::from_cbor_no_leftovers_with::<_, ReferenceInputs>(&reference_input, &mut protocol_version)
             .expect("valid reference input"),
     );
-    transaction.body.fee = 1_000_000_000;
+    transaction.body_mut().fee = 1_000_000_000;
     transaction.into()
 }
 
@@ -273,11 +273,7 @@ fn execution_units_transaction(id: u16) -> WithOriginalBytes<Transaction> {
     let witnesses = WitnessSet { redeemer: Some(redeemers), ..WitnessSet::default() };
     let witness_size =
         amaru_kernel::cbor::to_vec_with(&witnesses, &mut protocol_version).expect("valid witness set").len();
-    Transaction {
-        witnesses: amaru_kernel::cbor::WithSize::new(witnesses, witness_size),
-        ..create_transaction(id).into_inner()
-    }
-    .into()
+    create_transaction(id).into_inner().set_witnesses(amaru_kernel::cbor::WithSize::new(witnesses, witness_size)).into()
 }
 
 fn capacity_transactions(
@@ -298,7 +294,7 @@ fn capacity_constraints(
 ) -> BlockBuilderConstraints {
     let mut parameters = (*PREPROD_DEFAULT_PROTOCOL_PARAMETERS).clone();
     let baseline = BlockBuilderConstraints::from(&parameters);
-    let mut builder = BlockBodyBuilder::default();
+    let mut builder = BlockBodyBuilder::new(baseline.protocol_version);
     assert!(builder.try_push(first, &baseline).expect("first transaction must be measurable"));
 
     match dimension {
@@ -448,8 +444,8 @@ fn world_forge_does_not_include_conflicting_transactions() {
         Arc::new(RejectConflictingInputs),
     );
     let first = create_transaction(10).into_inner();
-    let input = first.body.inputs.iter().next().copied().expect("fixture transaction has an input");
-    let second = Transaction { body: TransactionBody::new([input], [], 1), ..first.clone() };
+    let input = first.body().inputs.iter().next().copied().expect("fixture transaction has an input");
+    let second = first.clone().set_body(TransactionBody::new([input], [], 1));
     let first_id = first.tx_id();
 
     forge.submit_and_settle(first.into());
@@ -484,7 +480,7 @@ impl CanValidateTxs<VolatileFragment> for RejectConflictingInputs {
         previous: Arc<Vec<VolatileFragment>>,
         _mode: ValidationMode,
     ) -> Result<VolatileFragment, TransactionValidationError> {
-        let input = tx.body.inputs.iter().next().copied().expect("fixture transaction has an input");
+        let input = tx.body().inputs.iter().next().copied().expect("fixture transaction has an input");
         if previous.iter().any(|fragment| fragment.utxo.consumed.contains(&input)) {
             return Err(anyhow::anyhow!("transaction spends an input already consumed by the mempool").into());
         }
@@ -554,7 +550,7 @@ fn world_forge_skips_transaction_expired_at_target_slot() {
     let mempool = Arc::new(Pool::new(Default::default()));
     mempool.set_tip(Point::Origin);
     let validator: ResourceTxValidation = Arc::new(|tx: Transaction, _previous: Arc<Vec<VolatileFragment>>| {
-        if tx.body.validity_interval().includes(simulation_slot()) {
+        if tx.body().validity_interval().includes(simulation_slot()) {
             Ok(VolatileFragment::default())
         } else {
             Err(TransactionValidationError::from(anyhow::anyhow!("transaction expired at forge slot")))
@@ -566,7 +562,7 @@ fn world_forge_skips_transaction_expired_at_target_slot() {
         validator,
     );
     let mut tx = create_transaction(17).into_inner();
-    tx.body.validity_interval_end = Some(simulation_slot());
+    tx.body_mut().validity_interval_end = Some(simulation_slot());
     let tx_id = tx.tx_id();
     let _ = forge.mempool.insert(tx.into(), VolatileFragment::default(), TxOrigin::Local);
     assert!(forge.mempool.contains(&tx_id));
