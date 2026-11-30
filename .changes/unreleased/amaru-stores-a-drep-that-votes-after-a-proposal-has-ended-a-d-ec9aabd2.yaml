@@ -1,0 +1,6 @@
+kind: Fixed
+body: a DRep that votes after a proposal has ended a dormant period gets a full activity period, as in cardano-node, and a further proposal in the same epoch no longer extends every DRep again.
+time: 2026-12-01T01:22:26.512651965+01:00
+custom:
+    Area: amaru-stores
+    Issues: "1717"

@@ -862,6 +862,20 @@ impl TransactionalContext<'_> for RocksDBTransactionalContext<'_> {
                     slots::put(&self.db, &tip, scolumns::slots::Row::new(*issuer))?;
                 }
 
+                // A proposal ends a dormant period at once: the stored counter drops to zero while
+                // the caller's copy only catches up at the next epoch boundary.
+                let governance_activity = match governance_activity {
+                    Some(given) if !self.host.incremental_save => {
+                        let stored = self.governance_activity()?;
+                        Some(GovernanceActivity {
+                            consecutive_dormant_epochs: given
+                                .consecutive_dormant_epochs
+                                .min(stored.consecutive_dormant_epochs),
+                        })
+                    }
+                    other => other,
+                };
+
                 let drep_validity = current_epoch + u64::from(protocol_parameters.drep_expiry)
                     - governance_activity.map_or(0, |ga| ga.consecutive_dormant_epochs) as u64;
 

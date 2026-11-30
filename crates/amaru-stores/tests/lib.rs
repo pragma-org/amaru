@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod bootstrap_dormant_epochs;
+mod dormant_epochs_reactivation;
 mod rollback;
 mod switch_to_fork;
 
