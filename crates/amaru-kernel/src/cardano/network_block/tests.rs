@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use crate::{EraHistory, Header, HeaderHash};
+use crate::{EraHistory, Header, HeaderHash, IsHeader};
 
 /// A network-block blob together with the header actually encoded in it.
 ///
@@ -78,11 +78,11 @@ pub fn make_encoded_block(header: &Header, era_history: &EraHistory) -> RawBlock
 #[expect(clippy::expect_used)]
 pub fn make_block_with_header(header: &Header) -> Block {
     let mut block = make_block();
-    block.header = header.clone();
+    block.set_header(header.clone());
     // Re-encode and decode to rebuild the cached metadata fields.
     let bytes = to_cbor(&block);
     let mut block = cbor::decode::<Block>(bytes.as_slice()).expect("block encoding should round-trip");
-    block.header.body_mut().block_body_hash = block.body_hash();
+    block.header_mut().body_mut().block_body_hash = block.body_hash();
     cbor::decode(&to_cbor(&block)).expect("block encoding should round-trip")
 }
 

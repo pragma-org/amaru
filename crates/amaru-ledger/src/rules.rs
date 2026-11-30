@@ -44,8 +44,9 @@ impl<T: Display> Display for WithPosition<T> {
 
 /// Prepare the context for a whole block of transactions.
 pub fn prepare_block<'a>(context: &mut impl PreparationContext<'a>, block: &'a Block) {
-    debug_span!(ledger::block::PREPARE)
-        .in_scope(|| block.transaction_bodies.iter().for_each(|transaction| prepare_transaction(context, transaction)));
+    debug_span!(ledger::block::PREPARE).in_scope(|| {
+        block.transaction_bodies().iter().for_each(|transaction| prepare_transaction(context, transaction))
+    });
 }
 
 /// Prepare the context for a single transaction.

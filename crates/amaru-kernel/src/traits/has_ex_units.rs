@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Block, ExUnits, WitnessSet};
+use crate::{Block, ConwayBlock, DijkstraBlock, ExUnits, WitnessSet};
 
 pub trait HasExUnits {
     fn ex_units(&self) -> impl Iterator<Item = &ExUnits>;
@@ -24,11 +24,30 @@ pub trait HasExUnits {
 
 impl HasExUnits for Block {
     fn ex_units(&self) -> impl Iterator<Item = &ExUnits> {
-        self.transaction_witnesses
-            .iter()
-            .filter_map(|witness_set| witness_set.as_ref().redeemer.as_ref())
-            .flat_map(|redeemers| redeemers.iter_unique().map(|(_, ex_units, _)| ex_units))
+        let units = match self {
+            Block::Conway(b) => conway_ex_units(b),
+            Block::Dijkstra(b) => dijkstra_ex_units(b),
+        };
+        units.into_iter()
     }
+}
+
+fn conway_ex_units(block: &ConwayBlock) -> Vec<&ExUnits> {
+    block
+        .transaction_witnesses
+        .iter()
+        .filter_map(|witness_set| witness_set.as_ref().redeemer.as_ref())
+        .flat_map(|redeemers| redeemers.iter_unique().map(|(_, ex_units, _)| ex_units))
+        .collect()
+}
+
+fn dijkstra_ex_units(block: &DijkstraBlock) -> Vec<&ExUnits> {
+    block
+        .transactions()
+        .iter()
+        .filter_map(|transaction| transaction.witnesses().into_inner().redeemer.as_ref())
+        .flat_map(|redeemers| redeemers.iter_unique().map(|(_, ex_units, _)| ex_units))
+        .collect()
 }
 
 impl HasExUnits for WitnessSet {

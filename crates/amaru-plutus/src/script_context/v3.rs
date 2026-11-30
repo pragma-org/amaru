@@ -533,13 +533,13 @@ mod tests {
 
         let utxos = test_vector.input.utxo.clone().into();
         let tx_info = TxInfo::new(
-            &transaction.body,
-            &transaction.witnesses,
+            transaction.body(),
+            transaction.witnesses().into_inner(),
             transaction.tx_id(),
             &utxos,
             TimeRange::new(
-                transaction.body.validity_interval_start,
-                transaction.body.validity_interval_end,
+                transaction.body().validity_interval_start,
+                transaction.body().validity_interval_end,
                 &0.into(),
                 // TODO: These should probably be encoded in the TestVector itself
                 &PREPROD_ERA_HISTORY,

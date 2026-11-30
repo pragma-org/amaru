@@ -42,11 +42,5 @@ pub fn create_transaction(id: u16) -> WithOriginalBytes<Transaction> {
 
     let body = TransactionBody::new([tx_input], [], 0);
 
-    Transaction {
-        body,
-        witnesses: WithSize::<WitnessSet>::default().with_size(1),
-        is_expected_valid: true,
-        auxiliary_data: None,
-    }
-    .into()
+    Transaction::new(body, WithSize::<WitnessSet>::default().with_size(1), true, None).into()
 }

@@ -394,7 +394,7 @@ mod tests {
     /// Return a transaction extracted from an actual block
     fn fixture_transaction() -> Transaction {
         let block: NetworkBlock = include_cbor!(concat!(
-            "../../../amaru-kernel/tests/data/cbor.decode/block/",
+            "../../../amaru-kernel/tests/data/cbor.decode/block/conway/",
             "b9bef52dd8dedf992837d20c18399a284d80fde0ae9435f2a33649aaee7c5698",
             "/sample.cbor"
         ));

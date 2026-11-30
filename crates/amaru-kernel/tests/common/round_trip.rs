@@ -15,7 +15,7 @@
 use std::convert::Infallible;
 
 use amaru_kernel::{
-    Block, ProtocolVersion, TransactionIndex,
+    Block, ConwayBlock, ProtocolVersion, TransactionIndex,
     cbor::{self, data::Type},
 };
 use amaru_minicbor_extra::{from_cbor_no_leftovers, from_cbor_no_leftovers_with, to_cbor, to_cbor_with};
@@ -63,16 +63,16 @@ fn encode_block(
 ) -> Result<Vec<u8>, cbor::encode::Error<Infallible>> {
     let mut buffer = Vec::new();
     let mut e = cbor::Encoder::new(&mut buffer);
-    e.array(Block::CBOR_FIELD_COUNT)?;
-    e.encode_with(&block.header, version)?;
-    e.encode_with(&block.transaction_bodies, version)?;
-    e.encode_with(&block.transaction_witnesses, version)?;
+    e.array(ConwayBlock::CBOR_FIELD_COUNT)?;
+    e.encode_with(block.header(), version)?;
+    e.encode_with(block.transaction_bodies(), version)?;
+    e.encode_with(block.transaction_witnesses(), version)?;
     e.map(auxiliary_data_order.len() as u64)?;
     for index in auxiliary_data_order {
         e.u16(*index)?;
-        e.encode_with(&block.auxiliary_data[index], version)?;
+        e.encode_with(block.auxiliary_data()[index], version)?;
     }
-    e.encode_with(&block.invalid_transactions, version)?;
+    e.encode_with(block.invalid_transactions(), version)?;
     Ok(buffer)
 }
 

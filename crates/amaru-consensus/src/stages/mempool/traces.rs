@@ -140,7 +140,7 @@ async fn adopted_block_tx_ids(store: &Store, tip: &Point) -> BTreeSet<Transactio
         _ => return BTreeSet::new(),
     };
     match cbor::decode::<(u16, Block)>(&raw) {
-        Ok((_, block)) => block.transaction_bodies.iter().map(|tx| TransactionId::new(tx.id())).collect(),
+        Ok((_, block)) => block.transaction_bodies().iter().map(|tx| TransactionId::new(tx.id())).collect(),
         Err(_) => BTreeSet::new(),
     }
 }

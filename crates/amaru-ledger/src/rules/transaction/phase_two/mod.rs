@@ -366,11 +366,11 @@ mod tests {
         resolved_inputs: impl Iterator<Item = MemoizedTransactionOutput>,
     ) -> Result<()> {
         let utxo = transaction
-            .body
+            .body()
             .inputs
             .iter()
             .copied()
-            .chain(transaction.body.reference_inputs.clone().map(|inputs| inputs.to_vec()).unwrap_or_default())
+            .chain(transaction.body().reference_inputs.clone().map(|inputs| inputs.to_vec()).unwrap_or_default())
             .zip(resolved_inputs)
             .fold(BTreeMap::new(), |mut utxo, (input, output)| {
                 utxo.insert(input, output);
@@ -407,21 +407,21 @@ mod tests {
             network.as_era_history().expect("missing network defaults"),
             network.as_global_parameters().expect("missing network defaults"),
             default_tip(&transaction),
-            &transaction.body,
-            &transaction.witnesses,
+            transaction.body(),
+            transaction.witnesses().into_inner(),
         )?;
 
-        assert_eq!(failures.is_empty(), transaction.is_expected_valid, "unexpected script outcome: {failures:?}");
+        assert_eq!(failures.is_empty(), transaction.is_expected_valid(), "unexpected script outcome: {failures:?}");
 
         Ok(())
     }
 
     fn default_tip(transaction: &Transaction) -> Slot {
         transaction
-            .body
+            .body()
             .validity_interval_start
             .unwrap_or_default()
-            .max(transaction.body.validity_interval_end.unwrap_or_default())
+            .max(transaction.body().validity_interval_end.unwrap_or_default())
     }
 
     #[test]
@@ -438,7 +438,8 @@ mod tests {
         default_execute_phase_two(NetworkName::Mainnet, fixture!("tx.cbor"), resolved_inputs.into_iter())
     }
 
-    #[test_case(15 => matches Err(PreparationError::TransactionTranslation(TxInfoTranslationError::InvalidValidityInterval(EraHistoryError::PastTimeHorizon))); "past the tip's horizon")]
+    #[test_case(15 => matches Err(PreparationError::TransactionTranslation(TxInfoTranslationError::InvalidValidityInterval(EraHistoryError::PastTimeHorizon))); "past the tip's horizon"
+    )]
     #[test_case(9 => matches Ok(_); "within the tip's horizon")]
     fn tx_info_forecast_horizon_is_computed_from_ledger_tip(
         upper_bound: u64,
@@ -454,15 +455,15 @@ mod tests {
             fixture!("resolved-input-4.cbor"),
             fixture!("resolved-input-5.cbor"),
         ];
-        transaction.body.validity_interval_start = Some(Slot::new(0));
-        transaction.body.validity_interval_end = Some(Slot::new(upper_bound));
+        transaction.body_mut().validity_interval_start = Some(Slot::new(0));
+        transaction.body_mut().validity_interval_end = Some(Slot::new(upper_bound));
 
         let utxo = transaction
-            .body
+            .body()
             .inputs
             .iter()
             .copied()
-            .chain(transaction.body.reference_inputs.clone().map(|inputs| inputs.to_vec()).unwrap_or_default())
+            .chain(transaction.body().reference_inputs.clone().map(|inputs| inputs.to_vec()).unwrap_or_default())
             .zip(resolved_inputs)
             .collect::<BTreeMap<_, _>>();
         let mut context = DefaultValidationContext::default().with_utxo(utxo);
@@ -490,8 +491,8 @@ mod tests {
             &era_history,
             global_parameters,
             Slot::new(6),
-            &transaction.body,
-            &transaction.witnesses,
+            transaction.body(),
+            &transaction.witnesses(),
         )
     }
 }
