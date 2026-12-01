@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+test_timeout=${TOOL_TEST_TIMEOUT:-60}
+postgres_url=${YACI_POSTGRES_URL:-jdbc:postgresql://localhost:5432/yaci_store}
+genesis_block=9ad7ff320c9cf74e0f5ee78d22a85ce42bb0a487d0506bf60cfb5a91ea4497d2
+last_slot=19445
+last_block=5c9999c1e6ba0f2ad1b8c85cf7c0a6663ddd81e4584a93041daf87deb8325d3a
+
+# An unset start point makes Yaci discover genesis through ChainSync.
+container=$(docker run -d --init --network host \
+  --env "SPRING_DATASOURCE_URL=$postgres_url" \
+  --env SPRING_DATASOURCE_USERNAME=postgres \
+  --env SPRING_DATASOURCE_PASSWORD=postgres \
+  "$YACI_STORE_IMAGE" \
+  --server.port=0 \
+  --store.cardano.host="${YACI_AMARU_HOST:-127.0.0.1}" \
+  --store.cardano.port="${YACI_AMARU_PORT:-3000}" \
+  --store.cardano.protocol-magic=1 \
+  --store.cardano.sync-stop-slot="$last_slot" \
+  --store.cardano.sync-stop-blockhash="$last_block" \
+  --store.executor.enable-parallel-processing=false)
+trap '
+  docker logs "$container" > tool-output.txt 2>&1 || true
+  docker rm -f "$container" >/dev/null || true
+' EXIT
+
+deadline=$((SECONDS + test_timeout))
+while (( SECONDS < deadline )); do
+  indexed=$(docker run --rm --network host \
+    --env PGUSER=postgres --env PGPASSWORD=postgres --env PGCONNECT_TIMEOUT=2 \
+    postgres:15 psql --dbname="${postgres_url#jdbc:}" -qAt \
+    -c "SELECT count(*) = 11 AND bool_or(hash = '$genesis_block') AND bool_or(hash = '$last_block')
+        FROM block WHERE slot BETWEEN 0 AND $last_slot" 2>/dev/null || true)
+  if [[ "$indexed" == t ]]; then
+    echo "Yaci Store indexed all 11 preprod blocks from genesis through slot $last_slot."
+    exit 0
+  fi
+  if docker logs "$container" 2>&1 | grep -F 'Genesis points not found' >/dev/null; then
+    echo "Yaci Store could not discover genesis through ChainSync." >&2
+    exit 1
+  fi
+  if [[ $(docker inspect -f '{{.State.Running}}' "$container") != true ]]; then
+    echo "Yaci Store exited before indexing the genesis range." >&2
+    exit 1
+  fi
+  sleep 1
+done
+
+echo "Yaci Store did not index the genesis range within ${test_timeout}s." >&2
+exit 1
