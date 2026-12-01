@@ -15,7 +15,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Cursor, Read, Seek, SeekFrom},
     mem::size_of,
     num::NonZeroU64,
     path::{Path, PathBuf},
@@ -26,6 +26,7 @@ use amaru_kernel::{
     cardano::header_content::decode_shelley_header_block_height, cbor, extract_block_header_cbor, size,
 };
 use anyhow::{Context, Result as ImmutableResult};
+use mithril_cardano_node_internal_database::immutable_trio_names;
 
 const BYRON_EBB_TAG: u8 = 0;
 const BYRON_BLOCK_TAG: u8 = EraName::Byron as u8;
@@ -96,7 +97,7 @@ struct SecondaryEntry {
     slot_or_epoch: u64,
 }
 
-struct IndexedBlock {
+pub(crate) struct IndexedBlock {
     chunk: u64,
     index: SecondaryEntry,
     bytes: Vec<u8>,
@@ -134,41 +135,53 @@ fn read_chunk(
     immutable_dir: &Path,
     chunk: u64,
 ) -> ImmutableResult<impl DoubleEndedIterator<Item = ImmutableResult<IndexedBlock>> + use<>> {
-    let mut file = fs::File::open(immutable_file_path(immutable_dir, chunk, "chunk"))?;
+    let file = fs::File::open(immutable_file_path(immutable_dir, chunk, "chunk"))?;
     let chunk_len = file.metadata()?.len();
     let entries = read_secondary_entries(&immutable_file_path(immutable_dir, chunk, "secondary"), chunk_len)?;
-    Ok((0..entries.len()).map(move |position| {
+    Ok(read_chunk_blocks(chunk, file, chunk_len, entries))
+}
+
+pub(crate) fn read_buffered_chunk(
+    chunk: u64,
+    blocks: Vec<u8>,
+    secondary: &[u8],
+) -> ImmutableResult<impl Iterator<Item = ImmutableResult<IndexedBlock>> + use<>> {
+    let chunk_len = blocks.len() as u64;
+    let entries = parse_secondary_entries(secondary, chunk_len)
+        .with_context(|| format!("invalid secondary index for Mithril chunk {chunk}"))?;
+    Ok(read_chunk_blocks(chunk, Cursor::new(blocks), chunk_len, entries))
+}
+
+fn read_chunk_blocks(
+    chunk: u64,
+    mut file: impl Read + Seek,
+    chunk_len: u64,
+    entries: Vec<SecondaryEntry>,
+) -> impl DoubleEndedIterator<Item = ImmutableResult<IndexedBlock>> {
+    (0..entries.len()).map(move |position| {
         let index = entries[position];
         let end = entries.get(position + 1).map_or(chunk_len, |next| next.offset);
         let mut bytes = vec![0; usize::try_from(end - index.offset)?];
         file.seek(SeekFrom::Start(index.offset))?;
         file.read_exact(&mut bytes)?;
         Ok(IndexedBlock { chunk, index, bytes })
-    }))
+    })
 }
 
-/// Read opaque blocks and their indexed network points in immutable chain order.
-///
-/// The directory must come from a verified Mithril download starting at genesis. Each subsequent
-/// header's parent must match the preceding hash, and every header must hash to its indexed hash.
-/// Block bodies remain opaque. `chunk_size` must match the source database's uniform layout;
-/// index entries inconsistent with that layout are rejected.
-pub fn iter_immutable_raw_blocks(
-    immutable_dir: &Path,
+/// Check header hashes, parent links, and indexed slots for a certified stream starting at genesis.
+pub(crate) fn verify_indexed_blocks(
+    blocks: impl Iterator<Item = ImmutableResult<IndexedBlock>>,
     chunk_size: ImmutableChunkSize,
-) -> io::Result<impl Iterator<Item = ImmutableResult<(NetworkPoint, Vec<u8>)>> + use<>> {
-    Ok(immutable_raw_blocks_iter(immutable_dir, list_immutable_chunks(immutable_dir)?).scan(
-        None,
-        move |previous, block| {
-            Some(block.and_then(|block| {
-                let point = block.verified_point(chunk_size, *previous).with_context(|| {
-                    format!("historical block in chunk {} at offset {}", block.chunk, block.index.offset)
-                })?;
-                *previous = Some(point.hash());
-                Ok((point, block.bytes))
-            }))
-        },
-    ))
+) -> impl Iterator<Item = ImmutableResult<(NetworkPoint, Vec<u8>)>> {
+    blocks.scan(None, move |previous, block| {
+        Some(block.and_then(|block| {
+            let point = block.verified_point(chunk_size, *previous).with_context(|| {
+                format!("historical block in chunk {} at offset {}", block.chunk, block.index.offset)
+            })?;
+            *previous = Some(point.hash());
+            Ok((point, block.bytes))
+        }))
+    })
 }
 
 /// Verify the header hash and parent link without interpreting the block body.
@@ -279,12 +292,18 @@ fn immutable_raw_blocks_iter(
     chunks: Vec<u64>,
 ) -> impl Iterator<Item = ImmutableResult<IndexedBlock>> + use<> {
     let immutable_dir = immutable_dir.to_path_buf();
-    let mut chunks = chunks.into_iter();
+    iter_indexed_chunks(chunks.into_iter(), move |chunk| read_chunk(&immutable_dir, chunk))
+}
+
+pub(crate) fn iter_indexed_chunks<I: Iterator<Item = ImmutableResult<IndexedBlock>>>(
+    mut chunks: impl Iterator<Item = u64>,
+    mut read_chunk: impl FnMut(u64) -> ImmutableResult<I>,
+) -> impl Iterator<Item = ImmutableResult<IndexedBlock>> {
     let mut current = None;
     std::iter::from_fn(move || {
         loop {
             if current.is_none() {
-                current = match read_chunk(&immutable_dir, chunks.next()?) {
+                current = match read_chunk(chunks.next()?) {
                     Ok(blocks) => Some(blocks),
                     Err(error) => return Some(Err(error)),
                 };
@@ -417,11 +436,11 @@ pub fn first_missing_immutable_chunk(immutable_dir: &Path) -> Result<u64, io::Er
 }
 
 pub(crate) fn immutable_chunk_is_complete(immutable_dir: &Path, chunk: u64) -> io::Result<bool> {
-    IMMUTABLE_EXTENSIONS.into_iter().try_fold(true, |complete, extension| {
+    immutable_trio_names(chunk).into_iter().try_fold(true, |complete, name| {
         if !complete {
             return Ok(false);
         }
-        let path = immutable_file_path(immutable_dir, chunk, extension);
+        let path = immutable_dir.join(name);
         match fs::metadata(&path) {
             Ok(metadata) if metadata.is_file() => Ok(true),
             Ok(_) => Err(io::Error::new(
