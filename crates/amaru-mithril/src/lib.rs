@@ -17,12 +17,14 @@ const _: () = amaru_deps::AMARU_DEPS_USED;
 
 mod download;
 mod immutable;
+mod immutable_block_stream;
 
 pub use download::{
     MithrilDownloadError, MithrilDownloadObserver, MithrilDownloadProgress, MithrilDownloadReport,
     MithrilDownloadStage, download_from_mithril, download_from_mithril_for_range_with_observer,
 };
 pub use immutable::{
-    ImmutableBlock, ImmutableChunkSize, first_missing_immutable_chunk, iter_immutable_blocks,
-    iter_immutable_raw_blocks, last_immutable_point, read_blocks_after_point,
+    ImmutableBlock, ImmutableChunkSize, first_missing_immutable_chunk, iter_immutable_blocks, last_immutable_point,
+    read_blocks_after_point,
 };
+pub use immutable_block_stream::HistoricalSnapshot;

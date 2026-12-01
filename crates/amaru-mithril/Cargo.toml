@@ -20,8 +20,14 @@ categories.workspace = true
 # External dependencies ───────────────────────────────────────────────────────┐
 anyhow.workspace = true
 async-trait.workspace = true
+mithril-cardano-node-internal-database.workspace = true
 mithril-client.workspace = true
+reqwest = { workspace = true, features = ["blocking", "rustls"] }
+sha2.workspace = true
+tar.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+zstd.workspace = true
 
 # Internal dependencies ───────────────────────────────────────────────────────┐
 amaru-kernel.workspace = true
