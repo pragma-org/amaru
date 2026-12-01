@@ -173,7 +173,7 @@ fn mark_blocked_send(inner: &TokioInner, from: &Name, to: &Name, msg: &dyn SendD
     let mut registry = inner.sending.lock();
     registry.generation += 1;
     let generation = registry.generation;
-    registry.marks.insert(from.clone(), SendMark { to: to.clone(), generation, msg: std::any::type_name_of_val(msg) });
+    registry.marks.insert(from.clone(), SendMark { to: to.clone(), generation, msg: msg.typetag_name() });
 
     let marks = &registry.marks;
     let mut edges: SmallVec<[(&Name, &SendMark); 4]> = SmallVec::new();

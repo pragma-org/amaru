@@ -2397,7 +2397,7 @@ fn send_cycle_deadlock(runtime: Runtime) {
             let deadlock = report.deadlock.expect("the deadlock must abort the graph and be reported");
             assert_eq!(deadlock.blocks.len(), 2, "{deadlock:?}");
             assert!(deadlock.description.contains("[cycle]"), "{}", deadlock.description);
-            assert!(deadlock.description.contains("SendData"), "{}", deadlock.description);
+            assert!(deadlock.description.contains("Knot"), "{}", deadlock.description);
             assert!(deadlock.description.contains("knot_a"), "{}", deadlock.description);
             assert!(deadlock.description.contains("knot_b"), "{}", deadlock.description);
         }
