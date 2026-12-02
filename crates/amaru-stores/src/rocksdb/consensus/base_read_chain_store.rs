@@ -159,12 +159,12 @@ where
             |points: Vec<_>| points.into_iter().find_map(|(point, previous)| (previous == parent).then_some(point));
         let next = match successor(first_slot) {
             next @ Some(_) => next,
-            None => slots
-                .next()
-                .transpose()?
-                .map(|(key, value)| self.historical_slot(&key, &value))
-                .transpose()?
-                .and_then(successor),
+            None => {
+                let Some((key, value)) = slots.next().transpose()? else {
+                    return Ok(None);
+                };
+                successor(self.historical_slot(&key, &value)?)
+            }
         };
         match next {
             Some(point) => self.read_historical_header(point).map(Some),
