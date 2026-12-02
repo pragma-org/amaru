@@ -41,6 +41,12 @@ pub struct Connection {
     local_addr: SocketAddr,
     reader: Arc<AsyncMutex<(OwnedReadHalf, BytesMut)>>,
     writer: Arc<AsyncMutex<OwnedWriteHalf>>,
+    /// Cumulative application bytes written via [`ConnectionProvider::send`].
+    /// Mutated only while holding the connections map lock.
+    bytes_sent: u64,
+    /// Cumulative application bytes delivered via [`ConnectionProvider::recv`].
+    /// Mutated only while holding the connections map lock.
+    bytes_recv: u64,
 }
 
 impl Connection {
@@ -54,11 +60,17 @@ impl Connection {
             local_addr,
             reader: Arc::new(AsyncMutex::new((reader, BytesMut::with_capacity(read_buf_size)))),
             writer: Arc::new(AsyncMutex::new(writer)),
+            bytes_sent: 0,
+            bytes_recv: 0,
         })
     }
 
     pub fn peer_addr(&self) -> SocketAddr {
         self.peer_addr
+    }
+
+    fn byte_counts(&self) -> (u64, u64) {
+        (self.bytes_sent, self.bytes_recv)
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -88,6 +100,10 @@ impl Connections {
 
     fn get(&self, id: &ConnectionId) -> Option<&Connection> {
         self.connections.get(id)
+    }
+
+    fn get_mut(&mut self, id: &ConnectionId) -> Option<&mut Connection> {
+        self.connections.get_mut(id)
     }
 
     fn remove(&mut self, id: &ConnectionId) -> Option<Connection> {
@@ -149,6 +165,14 @@ impl TokioConnections {
             outbound_bind: Mutex::new(None),
         });
         Self { inner }
+    }
+
+    /// Cumulative TCP application bytes `(sent, received)` for an open connection.
+    ///
+    /// Counts payload delivered through [`ConnectionProvider::send`] /
+    /// [`ConnectionProvider::recv`] (mux SDUs), not pure TCP/IP headers.
+    pub fn byte_counts(&self, conn: ConnectionId) -> Option<(u64, u64)> {
+        self.inner.connections.lock().get(&conn).map(Connection::byte_counts)
     }
 
     pub fn new(read_buf_size: usize) -> Self {
@@ -318,14 +342,18 @@ impl ConnectionProvider for TokioConnections {
         let resource = self.inner.clone();
         Box::pin(
             async move {
-                let connection = resource
+                let len = data.len().get() as u64;
+                let writer = resource
                     .connections
                     .lock()
                     .get(&conn)
                     .ok_or_else(|| std::io::Error::other(format!("connection {conn} not found for send")))?
                     .writer
                     .clone();
-                tokio::time::timeout(Duration::from_secs(100), connection.lock().await.write_all(&data)).await??;
+                tokio::time::timeout(Duration::from_secs(100), writer.lock().await.write_all(&data)).await??;
+                if let Some(connection) = resource.connections.lock().get_mut(&conn) {
+                    connection.bytes_sent += len;
+                }
                 Ok(())
             }
             .instrument(debug_span!(network::connection::SEND,).into()),
@@ -352,7 +380,12 @@ impl ConnectionProvider for TokioConnections {
                     };
                 }
                 #[expect(clippy::expect_used)]
-                Ok(buf.copy_to_bytes(bytes.get()).try_into().expect("guaranteed by NonZeroUsize"))
+                let out: NonEmptyBytes = buf.copy_to_bytes(bytes.get()).try_into().expect("guaranteed by NonZeroUsize");
+                drop(guard);
+                if let Some(connection) = resource.connections.lock().get_mut(&conn) {
+                    connection.bytes_recv += out.len().get() as u64;
+                }
+                Ok(out)
             }
             .instrument(debug_span!(network::connection::RECV,).into()),
         )

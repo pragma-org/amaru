@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  `peer probe` Accept sessions offer full-duplex version data and pre-buffer both mux directions (same as an outbound node), so handshakes and follow-up tip/ping/peer-share against peers that return their local `VersionData` (for example gOuroboros/Dingo) no longer fail with `version data is not the agreed record` or an immediate mux exit.
+time: 2026-12-02T12:00:00Z
+custom:
+    Area: amaru
