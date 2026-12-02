@@ -22,17 +22,18 @@ use std::{
 use amaru_kernel::{NetworkName, Point, Slot};
 use amaru_observability::{info, warn};
 use amaru_progress_bar::{ProgressBar, ProgressBarExt};
-use anyhow::anyhow;
+use anyhow::{Context, anyhow};
 use async_trait::async_trait;
 use mithril_client::{
-    ClientBuilder, GenesisVerificationKey, MessageBuilder,
-    cardano_database_client::{DownloadUnpackOptions, ImmutableFileRange},
+    CardanoDatabaseSnapshot, Client, ClientBuilder, MessageBuilder, MithrilCertificate,
+    cardano_database_client::{CardanoDatabaseClient, DownloadUnpackOptions, ImmutableFileRange, VerifiedDigests},
+    common::SignedEntityTypeDiscriminants,
     feedback::{FeedbackReceiver, MithrilEvent, MithrilEventCardanoDatabase},
 };
 use thiserror::Error;
 
 use crate::immutable::{
-    chunk_for_slot, immutable_chunk_is_complete, validate_immutable_files, validate_immutable_resume_point,
+    ImmutableChunkSize, immutable_chunk_is_complete, validate_immutable_files, validate_immutable_resume_point,
     validated_download_boundary,
 };
 
@@ -150,11 +151,6 @@ impl MithrilDownloadObserver for MonotonicDownloadObserver {
         };
         self.inner.on_progress(progress);
     }
-}
-
-struct AggregatorDetails {
-    endpoint: &'static str,
-    verification_key: &'static str,
 }
 
 struct ProgressBarObserver {
@@ -339,22 +335,90 @@ impl FeedbackReceiver for CanonicalFeedbackReceiver {
     }
 }
 
-fn aggregator_details(network: NetworkName) -> anyhow::Result<AggregatorDetails> {
-    match network {
-        NetworkName::Mainnet => Ok(AggregatorDetails {
-            endpoint: "https://aggregator.release-mainnet.api.mithril.network/aggregator",
-            verification_key: "5b3139312c36362c3134302c3138352c3133382c31312c3233372c3230372c3235302c3134342c32372c322c3138382c33302c31322c38312c3135352c3230342c31302c3137392c37352c32332c3133382c3139362c3231372c352c31342c32302c35372c37392c33392c3137365d",
-        }),
-        NetworkName::Preprod => Ok(AggregatorDetails {
-            endpoint: "https://aggregator.release-preprod.api.mithril.network/aggregator",
-            verification_key: "5b3132372c37332c3132342c3136312c362c3133372c3133312c3231332c3230372c3131372c3139382c38352c3137362c3139392c3136322c3234312c36382c3132332c3131392c3134352c31332c3233322c3234332c34392c3232392c322c3234392c3230352c3230352c33392c3233352c34345d",
-        }),
-        NetworkName::Preview => Ok(AggregatorDetails {
-            endpoint: "https://aggregator.pre-release-preview.api.mithril.network/aggregator",
-            verification_key: "5b3132372c37332c3132342c3136312c362c3133372c3133312c3231332c3230372c3131372c3139382c38352c3137362c3139392c3136322c3234312c36382c3132332c3131392c3134352c31332c3233322c3234332c34392c3232392c322c3234392c3230352c3230352c33392c3233352c34345d",
-        }),
-        NetworkName::Testnet(_) => Err(anyhow!("Mithril is only supported on mainnet, preprod and preview")),
+pub(crate) async fn build_client(
+    network: NetworkName,
+    feedback: Option<Arc<dyn FeedbackReceiver>>,
+) -> Result<Client, MithrilDownloadError> {
+    let (mithril_network, verification_key) = match network {
+        NetworkName::Mainnet => (
+            "release-mainnet",
+            "5b3139312c36362c3134302c3138352c3133382c31312c3233372c3230372c3235302c3134342c32372c322c3138382c33302c31322c38312c3135352c3230342c31302c3137392c37352c32332c3133382c3139362c3231372c352c31342c32302c35372c37392c33392c3137365d",
+        ),
+        NetworkName::Preprod => (
+            "release-preprod",
+            "5b3132372c37332c3132342c3136312c362c3133372c3133312c3231332c3230372c3131372c3139382c38352c3137362c3139392c3136322c3234312c36382c3132332c3131392c3134352c31332c3233322c3234332c34392c3232392c322c3234392c3230352c3230352c33392c3233352c34345d",
+        ),
+        NetworkName::Preview => (
+            "pre-release-preview",
+            "5b3132372c37332c3132342c3136312c362c3133372c3133312c3231332c3230372c3131372c3139382c38352c3137362c3139392c3136322c3234312c36382c3132332c3131392c3134352c31332c3233322c3234332c34392c3232392c322c3234392c3230352c3230352c33392c3233352c34345d",
+        ),
+        NetworkName::Testnet(_) => {
+            return Err(anyhow!("Mithril is only supported on mainnet, preprod and preview").into());
+        }
+    };
+    let mut builder = ClientBuilder::automatic(mithril_network, verification_key)
+        .with_capabilities(SignedEntityTypeDiscriminants::CardanoDatabase.into())
+        .with_origin_tag(Some("AMARU".to_string()));
+    if let Some(feedback) = feedback {
+        builder = builder.add_feedback_receiver(feedback);
     }
+
+    // The SDK blocks during discovery. Build off the executor even on a current-thread runtime.
+    tokio::task::spawn_blocking(move || builder.build())
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(|source| MithrilDownloadError::Unavailable { source })
+}
+
+pub(crate) async fn latest_snapshot(
+    database_client: &CardanoDatabaseClient,
+    from_chunk: u64,
+) -> Result<(String, CardanoDatabaseSnapshot), MithrilDownloadError> {
+    let snapshots = database_client.list().await.map_err(|source| MithrilDownloadError::Unavailable { source })?;
+    let selected = snapshots
+        .into_iter()
+        .max_by(|left, right| left.beacon.cmp(&right.beacon))
+        .ok_or_else(|| MithrilDownloadError::Unavailable { source: anyhow!("no Mithril cardano-db snapshot found") })?;
+    info!(mithril::snapshot::FETCH, hash = selected.hash, from_chunk);
+    let snapshot = database_client
+        .get(&selected.hash)
+        .await
+        .map_err(|source| MithrilDownloadError::Unavailable { source })?
+        .ok_or_else(|| MithrilDownloadError::Unavailable {
+            source: anyhow!("Mithril snapshot not found: {}", selected.hash),
+        })?;
+    Ok((selected.hash, snapshot))
+}
+
+pub(crate) fn validate_snapshot_range(required_chunk: u64, through_chunk: u64) -> Result<(), MithrilDownloadError> {
+    if required_chunk > through_chunk {
+        return Err(MithrilDownloadError::Inapplicable { through_chunk, required_chunk });
+    }
+    Ok(())
+}
+
+pub(crate) async fn verify_snapshot_certificate(
+    client: &Client,
+    snapshot: &CardanoDatabaseSnapshot,
+) -> Result<MithrilCertificate, MithrilDownloadError> {
+    client
+        .certificate()
+        .verify_chain(&snapshot.certificate_hash)
+        .await
+        .context("verify the Mithril certificate chain")
+        .map_err(|source| MithrilDownloadError::Validation { source })
+}
+
+pub(crate) async fn verify_snapshot_digests(
+    database_client: &CardanoDatabaseClient,
+    certificate: &MithrilCertificate,
+    snapshot: &CardanoDatabaseSnapshot,
+) -> Result<VerifiedDigests, MithrilDownloadError> {
+    database_client
+        .download_and_verify_digests(certificate, snapshot)
+        .await
+        .context("verify the Mithril immutable digests")
+        .map_err(|source| MithrilDownloadError::Validation { source })
 }
 
 pub async fn download_from_mithril(
@@ -378,42 +442,21 @@ async fn download_from_mithril_with_chunk_range(
     observer: Arc<dyn MithrilDownloadObserver>,
     cached: (u64, u64),
 ) -> Result<String, MithrilDownloadError> {
-    let AggregatorDetails { endpoint, verification_key } = aggregator_details(network)?;
-    let client = ClientBuilder::new(mithril_client::AggregatorDiscoveryType::Url(endpoint.to_string()))
-        .set_genesis_verification_key(GenesisVerificationKey::JsonHex(verification_key.into()))
-        .with_origin_tag(Some("AMARU".to_string()))
-        .add_feedback_receiver(Arc::new(CanonicalFeedbackReceiver::new(observer.clone(), cached.0, cached.1)))
-        .build()?;
-    let database_client = client.cardano_database_v2();
-    let snapshots = database_client.list().await.map_err(|source| MithrilDownloadError::Unavailable { source })?;
-    let snapshot_list_item =
-        snapshots.into_iter().max_by(|left, right| left.beacon.cmp(&right.beacon)).ok_or_else(|| {
-            MithrilDownloadError::Unavailable { source: anyhow::anyhow!("no Mithril cardano-db snapshot found") }
-        })?;
-
-    info!(mithril::snapshot::FETCH, hash = snapshot_list_item.hash, from_chunk);
-
     observer.on_progress(MithrilDownloadProgress::StageChanged { stage: MithrilDownloadStage::FetchingSnapshot });
-    let snapshot = database_client
-        .get(&snapshot_list_item.hash)
-        .await
-        .map_err(|source| MithrilDownloadError::Unavailable { source })?
-        .ok_or_else(|| MithrilDownloadError::Unavailable {
-            source: anyhow!("Mithril snapshot not found: {}", snapshot_list_item.hash),
-        })?;
+    let feedback = Arc::new(CanonicalFeedbackReceiver::new(observer.clone(), cached.0, cached.1));
+    let client = build_client(network, Some(feedback)).await?;
+    let database_client = client.cardano_database_v2();
+    let (snapshot_hash, snapshot) = latest_snapshot(&database_client, from_chunk).await?;
     let snapshot_through_chunk = snapshot.beacon.immutable_file_number;
-    validate_snapshot_range(from_chunk, resume_chunk, requested_through_chunk, snapshot_through_chunk)?;
+    let required_chunk = resume_chunk.into_iter().chain(requested_through_chunk).fold(from_chunk, u64::max);
+    validate_snapshot_range(required_chunk, snapshot_through_chunk)?;
     let through_chunk = requested_through_chunk.unwrap_or(snapshot_through_chunk);
     observer.on_progress(MithrilDownloadProgress::SnapshotSelected {
-        hash: snapshot_list_item.hash.clone(),
+        hash: snapshot_hash.clone(),
         through_chunk: snapshot_through_chunk,
     });
     observer.on_progress(MithrilDownloadProgress::StageChanged { stage: MithrilDownloadStage::ValidatingCertificate });
-    let certificate = client
-        .certificate()
-        .verify_chain(&snapshot.certificate_hash)
-        .await
-        .map_err(|source| MithrilDownloadError::Validation { source })?;
+    let certificate = verify_snapshot_certificate(&client, &snapshot).await?;
 
     let immutable_file_range = requested_through_chunk.map_or(ImmutableFileRange::From(from_chunk), |through_chunk| {
         ImmutableFileRange::Range(from_chunk, through_chunk)
@@ -423,10 +466,7 @@ async fn download_from_mithril_with_chunk_range(
     let immutable_file_count = immutable_file_range.length(through_chunk) * 3;
     let reuse_cache = cached_range_covers_snapshot(&target_dir.join("immutable"), from_chunk, through_chunk)?;
     info!(mithril::snapshot::VERIFY_DIGESTS, target_dir = target_dir.display().to_string());
-    let verified_digests = database_client
-        .download_and_verify_digests(&certificate, &snapshot)
-        .await
-        .map_err(|source| MithrilDownloadError::Validation { source })?;
+    let verified_digests = verify_snapshot_digests(&database_client, &certificate, &snapshot).await?;
     let download = async || {
         info!(mithril::snapshot::DOWNLOAD, target_dir = target_dir.display().to_string(), from_chunk, through_chunk);
         database_client
@@ -482,7 +522,7 @@ async fn download_from_mithril_with_chunk_range(
     observer.on_progress(MithrilDownloadProgress::StageChanged { stage: MithrilDownloadStage::DatabaseVerified });
     info!(mithril::snapshot::READY, target_dir = target_dir.display().to_string());
 
-    Ok(snapshot_list_item.hash)
+    Ok(snapshot_hash)
 }
 
 fn cached_range_covers_snapshot(
@@ -507,19 +547,6 @@ fn cached_range_covers_snapshot(
             .map_err(|source| MithrilDownloadError::Download(source.into()))?)
 }
 
-fn validate_snapshot_range(
-    from_chunk: u64,
-    resume_chunk: Option<u64>,
-    requested_through_chunk: Option<u64>,
-    snapshot_through_chunk: u64,
-) -> Result<(), MithrilDownloadError> {
-    let required_chunk = resume_chunk.into_iter().chain(requested_through_chunk).fold(from_chunk, u64::max);
-    if required_chunk > snapshot_through_chunk {
-        return Err(MithrilDownloadError::Inapplicable { through_chunk: snapshot_through_chunk, required_chunk });
-    }
-    Ok(())
-}
-
 /// Downloads a verified Mithril database from `resume_point` through the immutable chunk containing `until_slot`.
 ///
 /// When `until_slot` is `None`, the download continues through the selected snapshot's latest immutable chunk.
@@ -531,9 +558,9 @@ pub async fn download_from_mithril_for_range_with_observer(
     observer: Arc<dyn MithrilDownloadObserver>,
 ) -> Result<MithrilDownloadReport, MithrilDownloadError> {
     let immutable_dir = target_dir.join("immutable");
-    let resume_chunk = chunk_for_slot(network, resume_point.slot_or_default())?;
-    let requested_through_chunk =
-        until_slot.map(|slot| chunk_for_slot(network, slot).map(|chunk| chunk.max(resume_chunk))).transpose()?;
+    let chunk_size = ImmutableChunkSize::for_network(network).map_err(anyhow::Error::from)?;
+    let resume_chunk = chunk_size.chunk_for_slot(resume_point.slot_or_default());
+    let requested_through_chunk = until_slot.map(|slot| chunk_size.chunk_for_slot(slot).max(resume_chunk));
     let observer = Arc::new(MonotonicDownloadObserver::new(observer));
     let mut rebuilt = false;
     let mut repair = |source: anyhow::Error| {

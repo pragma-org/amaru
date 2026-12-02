@@ -46,6 +46,13 @@ pub struct Args {
     #[command(flatten, next_help_heading = "Storage options")]
     db_ledger: amaru::args::DbLedger,
 
+    /// Download and import all historical blocks through the bootstrap point from Mithril.
+    ///
+    /// Includes Byron blocks. Requires additional download time and chain database space.
+    #[cfg(feature = "mithril")]
+    #[arg(long, env = "AMARU_HISTORICAL_BLOCKS", default_value_t = false)]
+    historical_blocks: bool,
+
     #[command(flatten)]
     s3: amaru::args::S3,
 
@@ -104,11 +111,11 @@ async fn run(args: Args) -> anyhow::Result<()> {
         anyhow::bail!("{}", messages.join("; "));
     }
 
-    bootstrap(
+    let report = bootstrap(
         network,
         &global_parameters,
         db_ledger,
-        db_chain,
+        db_chain.clone(),
         default_snapshots_dir(network).into(),
         args.epoch,
         S3Config {
@@ -121,7 +128,62 @@ async fn run(args: Args) -> anyhow::Result<()> {
     )
     .await?;
 
+    #[cfg(feature = "mithril")]
+    if args.historical_blocks {
+        historical::bootstrap(network, db_chain, report.point).await?;
+    }
+    #[cfg(not(feature = "mithril"))]
+    let _ = report;
+
     Ok(())
+}
+
+#[cfg(feature = "mithril")]
+mod historical {
+    use std::path::PathBuf;
+
+    use amaru_bootstrap::{BootstrapObserver, BootstrapProgress};
+    use amaru_kernel::{HeaderHash, NetworkName, NetworkPoint, RawBlock};
+    use amaru_mithril::HistoricalSnapshot;
+    use amaru_progress_bar::{ProgressBar, TerminalProgressBar};
+    use amaru_stores::rocksdb::{RocksDbConfig, consensus::RocksDBStore};
+
+    struct Progress {
+        bar: TerminalProgressBar,
+    }
+
+    impl Drop for Progress {
+        fn drop(&mut self) {
+            self.bar.clear_shared();
+        }
+    }
+
+    impl BootstrapObserver for Progress {
+        fn on_progress(&self, _: BootstrapProgress) {}
+
+        fn on_historical_block(&self, _: HeaderHash, _: &RawBlock) {
+            self.bar.increment();
+        }
+    }
+
+    pub(super) async fn bootstrap(
+        network: NetworkName,
+        chain_dir: PathBuf,
+        through: NetworkPoint,
+    ) -> anyhow::Result<()> {
+        let observer = Progress {
+            bar: TerminalProgressBar::new(
+                0_u64,
+                "{spinner:.green} Downloading and importing historical blocks {human_pos} ({per_sec})",
+            ),
+        };
+        let snapshot = HistoricalSnapshot::fetch(network, through.slot_or_default()).await?;
+        tokio::task::spawn_blocking(move || {
+            let store = RocksDBStore::open(&RocksDbConfig::new(chain_dir))?;
+            amaru_bootstrap::bootstrap::import_historical_blocks(&store, snapshot.into_blocks()?, through, &observer)
+        })
+        .await?
+    }
 }
 
 /// Whether `dir` holds anything. An empty directory is no more a database than a missing one, and
