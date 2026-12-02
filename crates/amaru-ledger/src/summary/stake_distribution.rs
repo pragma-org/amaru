@@ -153,7 +153,7 @@ impl StakeSummary {
                 // and refunds its deposit to its current reward account.
                 // A re-registered pool instead uses its updated reward account to determine the fallback DRep.
                 // Otherwise a pool keeps its current reward account to determine the fallback DRep.
-                let pending = row.pending_certificates.pending_after(epoch + 1);
+                let pending = row.pending_certificates.pending_at(epoch + 1);
                 if pending.is_retiring() {
                     pools_fallback_reward_account_updates.insert(pool, None);
                     let reward_account = row.current_params.reward_account.credential();

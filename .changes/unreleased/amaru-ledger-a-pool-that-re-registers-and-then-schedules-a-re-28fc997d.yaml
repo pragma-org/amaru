@@ -1,0 +1,5 @@
+kind: Fixed
+body: A pool that re-registers and then schedules a retirement twice, with the first retirement due at the next epoch boundary, no longer loses its re-registration.
+time: 2026-12-02T16:54:56+01:00
+custom:
+    Area: amaru-ledger

@@ -78,7 +78,7 @@ impl PoolsEpochTransitionUpdates {
     /// Only check if a pool would be retiring, without taking ownership or modifying the original
     /// object.
     pub fn is_retiring(epoch: Epoch, pool: &Pool) -> bool {
-        pool.pending_certificates.pending_after(epoch).is_retiring()
+        pool.pending_certificates.pending_at(epoch).is_retiring()
     }
 
     /// Check whether a pool needs any sort of updates at the beginning of an epoch
@@ -98,7 +98,7 @@ impl PoolsEpochTransitionUpdates {
     /// a. Any re-registration that comes after a retirement cancels that retirement.
     /// b. Any retirement that come after a retirement cancels that previous retirement.
     pub fn tick_pool(&mut self, epoch: Epoch, mut pool: Pool) {
-        let pending = pool.pending_certificates.pending_after(epoch);
+        let pending = pool.pending_certificates.pending_at(epoch);
 
         // If the most recent retirement is effective as per the current epoch, we simply drop the
         // entry. Note that, any certificate submitted after that retirement would cancel it, which
@@ -312,7 +312,7 @@ mod tests {
                         model
                     );
 
-                    let has_resolved = updated.pending_certificates.pending_after(boundary).has_resolved_certificates();
+                    let has_resolved = updated.pending_certificates.pending_at(boundary).has_resolved_certificates();
                     prop_assert!(
                         !has_resolved,
                         "There can't be any resolved certificates after we cleared the current ones: {:?}",
@@ -412,8 +412,8 @@ mod tests {
         pool_b.pending_certificates.append(Epoch::from(0));
 
         let mut pools_updates = PoolsEpochTransitionUpdates::default();
-        let pending_a = pool_a.pending_certificates.pending_after(Epoch::from(0));
-        let pending_b = pool_b.pending_certificates.pending_after(Epoch::from(0));
+        let pending_a = pool_a.pending_certificates.pending_at(Epoch::from(0));
+        let pending_b = pool_b.pending_certificates.pending_at(Epoch::from(0));
         pools_updates.retire_pool(Epoch::from(0), &pool_a, pending_a);
         pools_updates.retire_pool(Epoch::from(0), &pool_b, pending_b);
 
