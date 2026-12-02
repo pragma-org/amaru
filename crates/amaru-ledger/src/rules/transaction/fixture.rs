@@ -21,6 +21,7 @@ use amaru_kernel::{
     size::SCRIPT,
     utils::serde::{RefOrInline, deserialize_utxo, hex_to_bytes},
 };
+use amaru_plutus::to_plutus_data::{PlutusDataError, UnsupportedFeature};
 use serde::Deserialize;
 
 use crate::{
@@ -32,7 +33,7 @@ use crate::{
         transaction::{
             phase_one::{
                 InvalidCertificates, InvalidCollateral, InvalidFees, InvalidInputs, InvalidScripts,
-                InvalidTransactionMetadata, InvalidValidityInterval, InvalidVerificationKeyWitness,
+                InvalidTransactionMetadata, InvalidTreasury, InvalidValidityInterval, InvalidVerificationKeyWitness,
                 InvalidVotingProcedures, InvalidWithdrawals, PhaseOneError,
                 outputs::{InvalidOutput, InvalidOutputs},
                 proposals::InvalidProposals,
@@ -44,6 +45,8 @@ use crate::{
 
 #[derive(Deserialize)]
 pub(super) struct Fixture {
+    #[serde(default)]
+    pub(super) category: Option<String>,
     pub(super) network: NetworkName,
     pub(super) era_history: RefOrInline<EraHistory>,
     pub(super) protocol_parameters: RefOrInline<ProtocolParameters>,
@@ -73,11 +76,26 @@ pub(super) struct InitialState {
     #[serde(default)]
     pub(super) governance_activity: GovernanceActivity,
     #[serde(default)]
+    pub(super) voting_state: Option<VotingState>,
+    #[serde(default)]
     pub(super) pots: Pots,
     /// Guardrails script of the enacted constitution, if it has one. A proposal carrying a policy
     /// must name exactly this script; absent or `null` requires proposals to carry no policy at all.
     #[serde(default)]
     pub(super) guardrail_script: Option<Hash<SCRIPT>>,
+}
+
+/// The block-start voting state used by governance validation. The legacy fixture shape keeps
+/// these fields at the top level; the grouped form lets imported ledger snapshots carry them as a
+/// single state without changing existing fixtures.
+#[derive(Deserialize)]
+pub(super) struct VotingState {
+    #[serde(deserialize_with = "deserialize_dreps", default)]
+    pub(super) dreps: BTreeMap<Credential, DRepRegistration>,
+    #[serde(deserialize_with = "deserialize_committee", default)]
+    pub(super) committee: BTreeMap<Credential, CCMember>,
+    #[serde(default)]
+    pub(super) governance_activity: GovernanceActivity,
 }
 
 fn deserialize_cbor_hex<'de, T, D>(deserializer: D) -> Result<T, D::Error>
@@ -256,56 +274,81 @@ pub(super) enum Predicate {
     BabbageNonDisjointRefInputs,
     BabbageOutputTooSmallUTxO,
     BadInputsUTxO,
+    ByronTxOutInContext,
     CommitteeHasPreviouslyResigned,
     CommitteeIsUnknown,
+    ConflictingCommitteeUpdate,
     ConflictingMetadataHash,
+    ConwayTreasuryValueMismatch,
     ConwayTxRefScriptsSizeTooBig,
     ConwayWdrlNotDelegatedToDRep,
+    CurrentTreasuryFieldNotSupported,
+    DelegateeDRepNotRegistered,
+    DelegateeStakePoolNotRegistered,
     DisallowedVoters,
+    DRepAlreadyRegistered,
+    DRepNotRegistered,
+    ExpirationEpochTooSmall,
     ExtraneousScriptWitnessesUTXOW,
+    ExtraRedeemers,
+    ExUnitsTooBigUTxO,
     FeeTooSmallUTxO,
     GovActionsDoNotExist,
     IncorrectDepositDELEG,
+    IncorrectDepositDRep,
     IncorrectTotalCollateralField,
-    ConwayTreasuryValueMismatch,
+    InlineDatumsNotSupported,
     InputSetEmptyUTxO,
     InsufficientCollateral,
     InvalidGuardrailsScriptHash,
+    InvalidMetadata,
     InvalidPrevGovActionId,
     InvalidWitnessesUTXOW,
+    MalformedProposal,
     MalformedReferenceScripts,
     MalformedScriptWitnesses,
     MaxTxSizeUTxO,
+    MissingCostModel,
+    MissingRedeemers,
+    MissingRequiredDatums,
     MissingScriptWitnessesUTXOW,
     MissingTxBodyMetadataHash,
     MissingTxMetadata,
     MissingVerificationKeyWitnessesUTXOW,
     NoCollateralInputs,
+    NotAllowedSupplementalDatums,
     OutputTooBigUTxO,
     OutsideForecast,
     OutsideValidityIntervalUTxO,
     PoolMetadataHashTooBig,
+    PPViewHashesDontMatch,
     ProposalCantFollow,
+    ProposalDepositIncorrect,
     ProposalProcedureNetworkIdMismatch,
-    ScriptsNotPaidUTxO,
-    TooManyCollateralInputs,
+    ProposalProceduresFieldNotSupported,
     ProposalReturnAccountDoesNotExist,
-    TreasuryWithdrawalReturnAccountsDoNotExist,
-    TreasuryWithdrawalsAllZeros,
-    DelegateeDRepNotRegistered,
-    DelegateeStakePoolNotRegistered,
-    DRepAlreadyRegistered,
+    ReferenceInputsNotDisjointFromInputs,
+    ScriptsNotPaidUTxO,
+    ScriptWitnessNotValidatingUTXOW,
     StakeCredentialInvalidPoolDelegation,
     StakeCredentialInvalidVoteDelegation,
     StakeKeyHasNonZeroAccountBalance,
+    StakeKeyNotRegistered,
     StakeKeyRegistered,
-    StakePoolRetirementWrongEpochPOOL,
-    StakePoolNotRegisteredOnKeyPOOL,
     StakePoolCostTooLowPOOL,
+    StakePoolNotRegisteredOnKeyPOOL,
+    StakePoolRetirementWrongEpochPOOL,
+    TooManyCollateralInputs,
+    TreasuryDonationFieldNotSupported,
+    TreasuryWithdrawalReturnAccountsDoNotExist,
+    TreasuryWithdrawalsAllZeros,
+    TreasuryWithdrawalsNetworkIdMismatch,
+    UnspendableUTxONoDatumHash,
     ValidationTagMismatch { description: TagMismatchDescription },
     ValueNotConservedUTxO,
     VotersDoNotExist,
     VotingOnExpiredGovAction,
+    VotingProceduresFieldNotSupported,
     WithdrawalsNotInRewardsCERTS,
     WrongNetworkInTxBody,
     WrongNetworkInTxOutput,
@@ -353,6 +396,7 @@ impl From<PhaseOneError> for Predicate {
             PhaseOneError::Metadata(InvalidTransactionMetadata::ConflictingMetadataHash { .. }) => {
                 Predicate::ConflictingMetadataHash
             }
+            PhaseOneError::Metadata(InvalidTransactionMetadata::InvalidScriptBytes(_)) => Predicate::InvalidMetadata,
             PhaseOneError::Inputs(InvalidInputs::EmptyInputSet) => Predicate::InputSetEmptyUTxO,
             PhaseOneError::Inputs(InvalidInputs::UnknownInput(_)) => Predicate::BadInputsUTxO,
             PhaseOneError::Inputs(InvalidInputs::NonDisjointRefInputs { .. }) => Predicate::BabbageNonDisjointRefInputs,
@@ -360,13 +404,16 @@ impl From<PhaseOneError> for Predicate {
             PhaseOneError::Fees(InvalidFees::FeeTooSmall { .. }) => Predicate::FeeTooSmallUTxO,
             PhaseOneError::InvalidNetwork { .. } => Predicate::WrongNetworkInTxBody,
             PhaseOneError::TooLarge { .. } => Predicate::MaxTxSizeUTxO,
-            PhaseOneError::TreasuryValueMismatch { .. } => Predicate::ConwayTreasuryValueMismatch,
+            PhaseOneError::Treasury(InvalidTreasury::ValueMismatch { .. }) => Predicate::ConwayTreasuryValueMismatch,
             PhaseOneError::ValidityInterval(InvalidValidityInterval::OutsideValidityInterval { .. }) => {
                 Predicate::OutsideValidityIntervalUTxO
             }
             PhaseOneError::ValidityInterval(InvalidValidityInterval::OutsideForecast(_)) => Predicate::OutsideForecast,
             PhaseOneError::Certificates(InvalidCertificates::IncorrectStakeDeposit { .. }) => {
                 Predicate::IncorrectDepositDELEG
+            }
+            PhaseOneError::Certificates(InvalidCertificates::IncorrectDRepDeposit { .. }) => {
+                Predicate::IncorrectDepositDRep
             }
             PhaseOneError::Outputs(InvalidOutputs { ref invalid_outputs }) => match invalid_outputs.as_slice() {
                 [WithPosition { element: InvalidOutput::TooSmall { .. }, .. }] => Predicate::BabbageOutputTooSmallUTxO,
@@ -384,6 +431,10 @@ impl From<PhaseOneError> for Predicate {
             PhaseOneError::Proposals(InvalidProposals::TreasuryWithdrawalReturnAccountsDoNotExist(_)) => {
                 Predicate::TreasuryWithdrawalReturnAccountsDoNotExist
             }
+            PhaseOneError::Proposals(InvalidProposals::IncorrectDeposit { .. }) => Predicate::ProposalDepositIncorrect,
+            PhaseOneError::Proposals(InvalidProposals::ConflictingCommitteeUpdate) => {
+                Predicate::ConflictingCommitteeUpdate
+            }
             PhaseOneError::Proposals(InvalidProposals::TreasuryWithdrawalsAllZeros) => {
                 Predicate::TreasuryWithdrawalsAllZeros
             }
@@ -393,6 +444,9 @@ impl From<PhaseOneError> for Predicate {
             PhaseOneError::Proposals(InvalidProposals::ReturnAddressWrongNetwork { .. }) => {
                 Predicate::ProposalProcedureNetworkIdMismatch
             }
+            PhaseOneError::Proposals(InvalidProposals::TreasuryWithdrawalWrongNetwork { .. }) => {
+                Predicate::TreasuryWithdrawalsNetworkIdMismatch
+            }
             PhaseOneError::Proposals(InvalidProposals::InvalidPrevGovActionId { .. }) => {
                 Predicate::InvalidPrevGovActionId
             }
@@ -400,6 +454,10 @@ impl From<PhaseOneError> for Predicate {
                 Predicate::InvalidGuardrailsScriptHash
             }
             PhaseOneError::Proposals(InvalidProposals::HardforkCantFollow { .. }) => Predicate::ProposalCantFollow,
+            PhaseOneError::Proposals(InvalidProposals::MalformedProposal { .. }) => Predicate::MalformedProposal,
+            PhaseOneError::Proposals(InvalidProposals::ExpirationEpochTooSmall { .. }) => {
+                Predicate::ExpirationEpochTooSmall
+            }
             PhaseOneError::VotingProcedures(InvalidVotingProcedures::GovActionsDoNotExist(_)) => {
                 Predicate::GovActionsDoNotExist
             }
@@ -413,17 +471,48 @@ impl From<PhaseOneError> for Predicate {
                 Predicate::ExtraneousScriptWitnessesUTXOW
             }
             PhaseOneError::Scripts(InvalidScripts::MissingRequiredScripts(_)) => Predicate::MissingScriptWitnessesUTXOW,
+            PhaseOneError::Scripts(InvalidScripts::MissingRequiredDatums { .. }) => Predicate::MissingRequiredDatums,
+            PhaseOneError::Scripts(InvalidScripts::MissingRedeemers(_)) => Predicate::MissingRedeemers,
+            PhaseOneError::Scripts(InvalidScripts::ExtraneousSupplementalDatums { .. }) => {
+                Predicate::NotAllowedSupplementalDatums
+            }
+            PhaseOneError::Scripts(InvalidScripts::ExtraneousRedeemers(_)) => Predicate::ExtraRedeemers,
+            PhaseOneError::Scripts(InvalidScripts::UnspendableInputsNoDatums(_)) => {
+                Predicate::UnspendableUTxONoDatumHash
+            }
+            PhaseOneError::Scripts(InvalidScripts::ScriptWitnessNotValidatingUTXOW(_)) => {
+                Predicate::ScriptWitnessNotValidatingUTXOW
+            }
+            PhaseOneError::Scripts(InvalidScripts::ScriptIntegrityHashMismatch { .. }) => {
+                Predicate::PPViewHashesDontMatch
+            }
+            PhaseOneError::Scripts(InvalidScripts::TooManyExUnits { .. }) => Predicate::ExUnitsTooBigUTxO,
             PhaseOneError::ScriptPreparation(PreparationError::MalformedScriptWitness(_)) => {
                 Predicate::MalformedScriptWitnesses
             }
+            PhaseOneError::ScriptPreparation(PreparationError::ScriptContextState(ref error)) => match error {
+                PlutusDataError::UnsupportedVersion { feature, .. } => match feature {
+                    UnsupportedFeature::ProposalProcedures => Predicate::ProposalProceduresFieldNotSupported,
+                    UnsupportedFeature::VotingProcedures => Predicate::VotingProceduresFieldNotSupported,
+                    UnsupportedFeature::CurrentTreasuryValue => Predicate::CurrentTreasuryFieldNotSupported,
+                    UnsupportedFeature::TreasuryDonation => Predicate::TreasuryDonationFieldNotSupported,
+                    UnsupportedFeature::InlineDatums => Predicate::InlineDatumsNotSupported,
+                    UnsupportedFeature::ByronAddressInContext => Predicate::ByronTxOutInContext,
+                    UnsupportedFeature::VotingPurpose
+                    | UnsupportedFeature::ProposingPurpose
+                    | UnsupportedFeature::IllegalCertificate(_) => unreachable!("no predicate mapping yet for {err}"),
+                },
+                PlutusDataError::Custom(_) => unreachable!("no predicate mapping yet for {err}"),
+            },
             PhaseOneError::ScriptPreparation(
                 PreparationError::MissingInput(_)
                 | PreparationError::TransactionTranslation(_)
-                | PreparationError::ScriptContextState(_)
-                | PreparationError::ScriptDeserialization(_)
-                | PreparationError::MissingCostModel(_)
-                | PreparationError::NonDisjointRefInputs { .. },
+                | PreparationError::ScriptDeserialization(_),
             ) => unreachable!("no predicate mapping yet for {err}"),
+            PhaseOneError::ScriptPreparation(PreparationError::NonDisjointRefInputs { .. }) => {
+                Predicate::ReferenceInputsNotDisjointFromInputs
+            }
+            PhaseOneError::ScriptPreparation(PreparationError::MissingCostModel(_)) => Predicate::MissingCostModel,
             PhaseOneError::Certificates(InvalidCertificates::StakeCredentialInvalidPoolDelegation(ref e)) => match e {
                 DelegateError::UnknownSource(_) => Predicate::StakeCredentialInvalidPoolDelegation,
                 DelegateError::UnknownTarget(_) => Predicate::DelegateeStakePoolNotRegistered,
@@ -448,6 +537,12 @@ impl From<PhaseOneError> for Predicate {
             PhaseOneError::Certificates(InvalidCertificates::DRepAlreadyRegistered(_)) => {
                 Predicate::DRepAlreadyRegistered
             }
+            PhaseOneError::Certificates(
+                InvalidCertificates::DRepNotRegistered(_) | InvalidCertificates::DRepInvalidUpdate(_),
+            ) => Predicate::DRepNotRegistered,
+            PhaseOneError::Certificates(InvalidCertificates::StakeCredentialNotRegistered(_)) => {
+                Predicate::StakeKeyNotRegistered
+            }
             PhaseOneError::Certificates(InvalidCertificates::PoolRetirementWrongEpoch { .. }) => {
                 Predicate::StakePoolRetirementWrongEpochPOOL
             }
@@ -461,20 +556,23 @@ impl From<PhaseOneError> for Predicate {
                 Predicate::PoolMetadataHashTooBig
             }
             PhaseOneError::Certificates(InvalidCertificates::PoolWrongNetwork { .. }) => Predicate::WrongNetworkPOOL,
-            PhaseOneError::Collateral(InvalidCollateral::UnknownInput(..)) => Predicate::BadInputsUTxO,
-            PhaseOneError::Collateral(InvalidCollateral::InsufficientBalance { .. }) => {
+            PhaseOneError::Fees(InvalidFees::Collateral(InvalidCollateral::InsufficientBalance { .. })) => {
                 Predicate::InsufficientCollateral
             }
-            PhaseOneError::Collateral(InvalidCollateral::ValueNotConserved(..)) => Predicate::ValueNotConservedUTxO,
-            PhaseOneError::Collateral(InvalidCollateral::TooManyInputs { .. }) => Predicate::TooManyCollateralInputs,
-            PhaseOneError::Collateral(InvalidCollateral::LockedAtScriptAddress(..)) => Predicate::ScriptsNotPaidUTxO,
-            PhaseOneError::Collateral(InvalidCollateral::DeclaredCollateralMismatch { .. }) => {
+            PhaseOneError::Fees(InvalidFees::Collateral(InvalidCollateral::ValueNotConserved(..))) => {
+                Predicate::ValueNotConservedUTxO
+            }
+            PhaseOneError::Inputs(InvalidInputs::TooManyCollateralInputs { .. }) => Predicate::TooManyCollateralInputs,
+            PhaseOneError::Fees(InvalidFees::Collateral(InvalidCollateral::LockedAtScriptAddress(..))) => {
+                Predicate::ScriptsNotPaidUTxO
+            }
+            PhaseOneError::Fees(InvalidFees::Collateral(InvalidCollateral::DeclaredCollateralMismatch { .. })) => {
                 Predicate::IncorrectTotalCollateralField
             }
-            PhaseOneError::Collateral(InvalidCollateral::NoCollateral) => Predicate::NoCollateralInputs,
-            PhaseOneError::Metadata(_)
-            | PhaseOneError::Certificates(_)
-            | PhaseOneError::Scripts(_)
+            PhaseOneError::Fees(InvalidFees::Collateral(InvalidCollateral::NoCollateral)) => {
+                Predicate::NoCollateralInputs
+            }
+            PhaseOneError::Certificates(_)
             | PhaseOneError::Proposals(_)
             | PhaseOneError::VotingProcedures(InvalidVotingProcedures::EraHistory(_)) => {
                 unreachable!("no predicate mapping yet for {err}")

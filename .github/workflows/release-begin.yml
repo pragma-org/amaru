@@ -10,6 +10,9 @@ on:
         default: false
   schedule:
     - cron: "0 1 * * *"
+      timezone: "Etc/UTC"
+    - cron: "0 14 * * 4"
+      timezone: "Etc/UTC"
   push:
     branches: ["release/*"]
 
@@ -52,7 +55,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REQUESTED_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.release && 'true' || 'false' }}
+          REQUESTED_RELEASE: ${{ (github.event_name == 'workflow_dispatch' && inputs.release) || (github.event_name == 'schedule' && github.event.schedule == '0 14 * * 4') }}
         run: |
           set -euo pipefail
 
@@ -132,7 +135,9 @@ jobs:
               if ! cargo generate-rpm --version >/dev/null 2>&1; then
                 cargo install cargo-generate-rpm
               fi
-              sudo snap install zig --classic --beta
+              # zig >= 0.17 ships a libc whose strdup/realpath allocate behind jemalloc's back,
+              # which corrupts the heap of musl builds; keep this pinned to a verified release.
+              python3 -m pip install --break-system-packages ziglang==0.15.2
               if ! command -v cargo-zigbuild >/dev/null 2>&1; then
                 cargo install cargo-zigbuild
               fi
@@ -152,7 +157,9 @@ jobs:
                 cargo install cargo-generate-rpm
               fi
 
-              sudo snap install zig --classic --beta
+              # zig >= 0.17 ships a libc whose strdup/realpath allocate behind jemalloc's back,
+              # which corrupts the heap of musl builds; keep this pinned to a verified release.
+              python3 -m pip install --break-system-packages ziglang==0.15.2
               if ! command -v cargo-zigbuild >/dev/null 2>&1; then
                 cargo install cargo-zigbuild
               fi
@@ -199,7 +206,7 @@ jobs:
           if [[ -n "${{ matrix.environments.setup }}" ]]; then
             ${{ matrix.environments.setup || 'echo "no setup needed..."' }}
           fi
-          cargo ${{ matrix.environments.build }} --release --locked --target ${{ matrix.environments.target }}
+          cargo ${{ matrix.environments.build }} --release --locked --target ${{ matrix.environments.target }} --features amaru-uplc/malachite
 
       - name: Update README installation snippets
         continue-on-error: true
@@ -478,12 +485,12 @@ jobs:
             printf '## Documentation\n\n'
             printf '| What                                                                                                 | What for                                                             |\n'
             printf '| ---                                                                                                  | ---                                                                  |\n'
-            printf '| [Getting Started](https://github.com/pragma-org/amaru/tree/main#getting-started)                     | First steps with Amaru                                               |\n'
+            printf '| [Getting Started](https://amaru.global/user-guide/overview/)                                         | First steps with Amaru                                               |\n'
             printf '| [Bootstrapping](https://github.com/pragma-org/amaru/blob/main/docs/BOOTSTRAP.md#bootstrap-snapshots) | Creating snapshots and/or restoring from available snapshots         |\n'
             printf '| [Monitoring](https://github.com/pragma-org/amaru/blob/main/monitoring/README.md#monitoring)          | Filtering traces, understanding metrics and observability in general |\n'
             printf '| [Using Docker](https://github.com/pragma-org/amaru/tree/main/docker)                                 | Using Amaru with Docker or spinning up local testnets                |\n'
             printf '| [Submit API](https://github.com/pragma-org/amaru/blob/main/docs/SUBMIT_API.md)                       | Submitting transaction to Amaru local mempool                        |\n'
-            printf '| crates.io / lib (coming soon)                                                                        | Developers using Amaru as a library                                  |\n'
+            printf '| [crates.io / lib](https://crates.io/search?q=amaru)                                                  | Developers using Amaru as a library                                  |\n'
             printf '## Linux\n\n'
             printf '| Type | File Extension | Download Links |\n'
             printf '| --- | --- | --- |\n'
@@ -500,18 +507,6 @@ jobs:
             printf '| Image | Registry |\n'
             printf '| --- | --- |\n'
             printf '| `%s:%s` | [%s](%s) |\n' "$DOCKER_IMAGE" "$RELEASE_TAG" "$docker_registry_url" "$docker_registry_url"
-            printf '\n## CBOR decoding conformance\n\n'
-            printf 'Per-rule results of decoding the [cardano-cbor-dataset](https://github.com/r2rationality/cardano-cbor-dataset) corpus with this build: [%s](%s)\n' \
-              "${cbor_report}.json" "$(asset_url_for "${cbor_report}.json")"
-            printf '\n## UPLC conformance\n\n'
-            printf 'Results for the standard and implementation-specific UPLC scenarios: [%s](%s)\n' \
-              "${uplc_conformance_report}.json" "$(asset_url_for "${uplc_conformance_report}.json")"
-            printf '\n## UPLC performance\n\n'
-            printf 'Turbo benchmark measurements for the shared UPLC corpus: [%s](%s)\n' \
-              "${uplc_turbo_report}.json" "$(asset_url_for "${uplc_turbo_report}.json")"
-            printf '\n## Ledger rules\n\n'
-            printf 'Transaction-rule scenario results: [%s](%s)\n' \
-              "${ledger_rules_report}.json" "$(asset_url_for "${ledger_rules_report}.json")"
             printf '\n## Checksum manifest\n\n'
             printf '[%s](%s)\n' "$checksum_manifest" "$(asset_url_for "$checksum_manifest")"
           } > release-body.md
@@ -573,8 +568,8 @@ jobs:
       tag_latest: true
     secrets: inherit
 
-  merge-artifacts:
-    name: Merge build artifacts
+  publish-pages:
+    name: Publish to GitHub Pages
 
     # Run if:
     # - The job was not cancelled, and
@@ -583,10 +578,21 @@ jobs:
     if: >-
       ${{ !cancelled()
           && needs.rust-build.result == 'success'
+          && needs.build-metadata.outputs.is_release != 'true'
           && github.event_name == 'schedule' }}
-    needs: [rust-build, conformance-reports]
+    needs: [build-metadata, rust-build, conformance-reports]
 
     runs-on: ubuntu-24.04
+
+    # publish-conformance-reports.yml can also deploy the site so sharing this group keeps one deploy from overwriting
+    # the other with stale content.
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # https://github.com/actions/checkout/releases/tag/v7.0.1
@@ -612,11 +618,9 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Names why a report is missing when one is, so the page's log says which job to look at.
-          NODE_REPORTS_RESULT: ${{ needs.conformance-reports.result }}
         run: |
           set -euo pipefail
-          mkdir -p dist/downloads dist/cbor-conformance/main
+          mkdir -p dist/downloads
 
           version=""
           for dir in ./artifacts/*; do
@@ -665,31 +669,6 @@ jobs:
             fi
           done
 
-          # The conformance report needs to be published to a single fixed URL: 'main/latest.json'
-          # We nevertheless preserve the original report name in case we want to get historical reports in the future.
-          reports=()
-          while IFS= read -r report; do
-            reports+=("$report")
-          done < <(find dist/cbor-conformance/main -maxdepth 1 -type f -name '*.json' | sort)
-
-          case "${#reports[@]}" in
-            0)
-              # The page also carries the nightly downloads, so a missing report must not black it out.
-              # Whatever kept the suite from producing one already shows as a failure of its own job.
-              echo "no conformance report for main (suite result: $NODE_REPORTS_RESULT);" \
-                   "publishing the page without it" >&2
-              rmdir dist/cbor-conformance/main
-              ;;
-            1)
-              cp "${reports[0]}" dist/cbor-conformance/main/latest.json
-              ;;
-            *)
-              echo "several conformance reports were published; pick which one 'main/latest.json' names:" >&2
-              printf '  %s\n' "${reports[@]}" >&2
-              exit 1
-              ;;
-          esac
-
           latest_release_tag=""
           latest_release_url=""
           latest_release_checksums_url=""
@@ -700,22 +679,7 @@ jobs:
             latest_release_checksums_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${latest_release_tag}/amaru-${latest_release_tag#v}-checksums.manifest"
           fi
 
-          # Every deploy replaces the whole site, so the released report is refetched from the release
-          # it belongs to rather than carried over from the previous deploy. That keeps the published
-          # file a copy of the release asset instead of a copy of a copy, and repairs itself if a
-          # deploy ever drops it.
-          if [[ -n "$latest_release_tag" ]]; then
-            mkdir -p dist/cbor-conformance/releases
-            released_report="amaru-${latest_release_tag#v}-cbor-conformance.json"
-            if gh release download "$latest_release_tag" \
-                 --pattern "$released_report" \
-                 --output dist/cbor-conformance/releases/latest.json; then
-              echo "published the conformance report of $latest_release_tag"
-            else
-              echo "release $latest_release_tag has no $released_report asset; publishing without it" >&2
-              rm -rf dist/cbor-conformance/releases
-            fi
-          fi
+          ./scripts/fetch-conformance-previews "$(gh api "repos/${GITHUB_REPOSITORY}/pages" --jq .html_url)" dist
 
           artifact_args=()
           while IFS= read -r artifact; do
@@ -745,16 +709,9 @@ jobs:
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # https://github.com/actions/upload-pages-artifact/releases/tag/v5.0.0
         with:
           path: dist
+          # publish-conformance-reports.yml republishes this site, so keep it past a failed nightly build.
+          retention-days: 7
 
-  publish:
-    name: Publish to GitHub Pages
-    runs-on: ubuntu-24.04
-    if: ${{ github.event_name == 'schedule' }}
-    needs: merge-artifacts
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # https://github.com/actions/deploy-pages/releases/tag/v5.0.1

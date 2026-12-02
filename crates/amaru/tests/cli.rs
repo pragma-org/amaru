@@ -108,6 +108,7 @@ fn amaru_help(args: &[&str]) -> anyhow::Result<String> {
         command.arg(arg);
     }
     command.arg("--help");
+    command.env("NO_COLOR", "true");
     let output = command.output()?;
     assert!(output.status.success(), "amaru {} --help failed", args.join(" "));
     Ok(String::from_utf8(output.stdout)?)
@@ -117,7 +118,7 @@ fn amaru_help(args: &[&str]) -> anyhow::Result<String> {
 fn top_level_help_shows_visible_commands() -> anyhow::Result<()> {
     let help = amaru_help(&[])?;
     assert!(help.contains("node"), "top-level help should show 'node'");
-    assert!(help.contains("keys"), "top-level help should show 'keys'");
+    assert!(help.contains("pool"), "top-level help should show 'pool'");
     assert!(help.contains("snapshot"), "top-level help should show 'snapshot'");
     assert_eq!(help.contains("mithril"), cfg!(feature = "mithril"));
     assert!(!help.contains("dev"), "top-level help should NOT show hidden 'dev'");
@@ -140,12 +141,12 @@ fn mithril_sync_help_shows_all_options() -> anyhow::Result<()> {
 }
 
 #[test]
-fn removed_dev_ledger_mithril_commands_are_rejected() -> anyhow::Result<()> {
+fn removed_dev_ledger_command_is_rejected() -> anyhow::Result<()> {
     let amaru = cargo_bin("amaru");
-    for command in ["mithril", "sync"] {
-        let output = Command::new(&amaru).args(["dev", "ledger", command, "--help"]).output()?;
-        assert!(!output.status.success(), "removed 'dev ledger {command}' command should be rejected");
-    }
+    let output = Command::new(amaru).args(["dev", "ledger", "--help"]).env("NO_COLOR", "true").output()?;
+    assert!(!output.status.success(), "removed 'dev ledger' command should be rejected");
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(stderr.contains("unrecognized subcommand 'ledger'"), "got {stderr}");
     Ok(())
 }
 
@@ -183,7 +184,7 @@ fn dev_help_shows_subcommands() -> anyhow::Result<()> {
     let help = amaru_help(&["dev"])?;
     assert!(help.contains("chain"), "dev help should show 'chain'");
     assert!(help.contains("env"), "dev help should show 'env'");
-    assert!(help.contains("ledger"), "dev help should show 'ledger'");
+    assert!(!help.contains("ledger"), "dev help should NOT show removed 'ledger'");
     assert!(help.contains("traces"), "dev help should show 'traces'");
     Ok(())
 }
@@ -291,25 +292,31 @@ fn color_option_accepts_all_variants() -> anyhow::Result<()> {
 }
 
 #[test]
-fn with_open_telemetry_option_is_global_and_accepts_signals() -> anyhow::Result<()> {
+fn legacy_global_log_otlp_option_accepts_signals() -> anyhow::Result<()> {
     let amaru = cargo_bin("amaru");
-    let output =
-        Command::new(amaru).args(["dev", "traces", "dump", "--with-open-telemetry=traces,logs", "--help"]).output()?;
+    let output = Command::new(amaru).args(["--with-open-telemetry=traces,logs", "node", "run", "--help"]).output()?;
 
-    assert!(output.status.success(), "global --with-open-telemetry should accept signals after a subcommand");
+    assert!(output.status.success(), "legacy global --with-open-telemetry should accept signals");
     Ok(())
 }
 
 #[test]
-fn with_open_telemetry_option_keeps_boolean_environment_values() -> anyhow::Result<()> {
+fn node_run_log_otlp_option_accepts_signals() -> anyhow::Result<()> {
+    let amaru = cargo_bin("amaru");
+    let output = Command::new(amaru).args(["node", "run", "--log-otlp=traces,logs", "--help"]).output()?;
+
+    assert!(output.status.success(), "node run --log-otlp should accept signals");
+    Ok(())
+}
+
+#[test]
+fn node_run_log_otlp_keeps_boolean_environment_values() -> anyhow::Result<()> {
     let amaru = cargo_bin("amaru");
     for value in ["true", "false"] {
-        let output = Command::new(&amaru)
-            .args(["dev", "traces", "dump", "--compact"])
-            .env("AMARU_WITH_OPEN_TELEMETRY", value)
-            .output()?;
+        let output =
+            Command::new(&amaru).args(["node", "run", "--help"]).env("AMARU_WITH_OPEN_TELEMETRY", value).output()?;
 
-        assert!(output.status.success(), "AMARU_WITH_OPEN_TELEMETRY={value} should be accepted");
+        assert!(output.status.success(), "AMARU_WITH_OPEN_TELEMETRY={value} should be accepted by node run");
     }
     Ok(())
 }

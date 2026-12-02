@@ -17,18 +17,20 @@ use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf, sync::Arc, time
 use amaru_consensus::{
     block_validator::{BlockValidator, LedgerThreadJoinError, LedgerThreadStop},
     effects::{
-        ConsensusMode, ResourceBlockValidation, ResourceConsensusParameters, ResourceEraHistory, ResourceHasStakePools,
-        ResourceMeter, ResourcePoolSummaries, ResourceTxValidation, find_best_candidate,
+        ConsensusMode, ResourceBlockBuilderConstraints, ResourceBlockValidation, ResourceConsensusParameters,
+        ResourceEraHistory, ResourceHasStakePools, ResourceMeter, ResourcePoolSummaries, ResourceTxValidation,
+        StakeDistributionSource, find_best_candidate,
     },
-    performance::Performance,
+    performance::{BlockDelayWindow, Performance},
     stages::track_peers::TrackPeersMsg,
 };
 use amaru_kernel::{
     ConsensusParameters, EraHistory, GlobalParameters, HeaderHash, IsHeader, PeerCandidate, Point, Transaction,
+    cbor::WithOriginalBytes,
 };
 use amaru_ledger::{
     startup::{StartupHook, with_startup_hook},
-    state::State,
+    state::{State, volatile::VolatileFragment},
     store::{OpenErrorKind, StoreError as LedgerStoreError},
 };
 use amaru_mempool::{InMemoryMempool, MempoolConfig};
@@ -36,15 +38,15 @@ use amaru_metrics::Meter;
 use amaru_network::{connection::TokioConnections, resolve::init_resolver};
 use amaru_observability::warn;
 use amaru_ouroboros::{
-    BaseReadChainStore, ChainStore, ConnectionsResource, MempoolMsg, PoolSummaries, ResourceMempool,
-    StoreError as ChainStoreError,
+    BaseReadChainStore, ChainStore, ConnectionsResource, PoolSummaries, ResourceMempool, StoreError as ChainStoreError,
 };
+use amaru_ouroboros_traits::Mempool;
 use amaru_protocols::{
     manager::ManagerMessage,
     store_effects::{ResourceHeaderStore, ResourceParameters},
 };
 use amaru_pure_stage::{
-    BoxFuture, Name, Sender, StageGraph, StageGraphRunning,
+    BoxFuture, Name, StageGraph, StageGraphRunning,
     drop_guard::DropGuard,
     tokio::{TokioBuilder, TokioRunning},
     trace_buffer::TraceBuffer,
@@ -52,6 +54,7 @@ use amaru_pure_stage::{
 use amaru_stores::rocksdb::{RocksDB, RocksDBHistoricalStores, RocksDbConfig, consensus::RocksDBStore};
 use amaru_uplc::arena_pool::ArenaPool;
 use anyhow::anyhow;
+use futures_util::FutureExt;
 use parking_lot::Mutex;
 use thiserror::Error;
 use tokio::runtime::Handle;
@@ -59,6 +62,7 @@ use tokio::runtime::Handle;
 use crate::{
     ClearValidity,
     chain_realign::ensure_store_consistency,
+    mempool::{MempoolServices, Pool},
     realign_chain_store_to,
     stages::{
         build_stage_graph::{NodeStages, OpenedLedger, build_stage_graph},
@@ -251,11 +255,12 @@ fn launch_node(config: Config, runtime: &Handle) -> Result<NodeRunning, NodeStar
         .with_trace_buffer(trace_buffer)
         .with_global_epoch_offset(config.compute_global_clock_offset());
 
-    let node_stages = build_node(&config, config.global_parameters(), meter, &mut stage_builder)?;
+    let (node_stages, pool) = build_node(&config, config.global_parameters(), meter, &mut stage_builder)?;
     let lifecycle = stage_builder.resources().take::<NodeLifecycle>()?;
-    let mempool_sender = stage_builder.input(node_stages.mempool_stage());
+    let sender = stage_builder.input(node_stages.mempool_stage());
     let tokio_running = stage_builder.run(runtime.clone());
-    Ok(NodeRunning { tokio_running, mempool_sender, lifecycle, listen_address })
+    let (mempool, mempool_guard) = MempoolServices::new(&pool, sender, tokio_running.termination());
+    Ok(NodeRunning { tokio_running, mempool, mempool_guard, lifecycle, listen_address })
 }
 
 async fn await_readiness(running: NodeRunning, runtime: &Handle) -> Result<NodeRunning, NodeStartError> {
@@ -263,20 +268,7 @@ async fn await_readiness(running: NodeRunning, runtime: &Handle) -> Result<NodeR
         running.request_abort();
         runtime.spawn(running.shutdown());
     });
-    let readiness = tokio::select! {
-        biased;
-        result = running.lifecycle.connections.wait_for_listener() => {
-            result.map_err(|source| {
-                let address = running.listen_address;
-                if source.kind() == std::io::ErrorKind::AddrInUse {
-                    NodeStartError::AddressInUse { address }
-                } else {
-                    NodeStartError::ListenerBind { address, source }
-                }
-            })
-        }
-        () = running.termination() => Err(NodeStartError::Terminated { failures: Vec::new() }),
-    };
+    let readiness = await_listener(&running.lifecycle.connections, running.listen_address, running.termination()).await;
     let mut error = match readiness {
         Ok(address) if !running.tokio_running.is_terminated() => {
             running.listen_address = address;
@@ -303,6 +295,31 @@ async fn await_readiness(running: NodeRunning, runtime: &Handle) -> Result<NodeR
     }
 }
 
+async fn await_listener(
+    connections: &TokioConnections,
+    address: SocketAddr,
+    termination: impl Future<Output = ()>,
+) -> Result<SocketAddr, NodeStartError> {
+    let listener = connections.wait_for_listener().map(|result| {
+        result.map_err(|source| {
+            if source.kind() == std::io::ErrorKind::AddrInUse {
+                NodeStartError::AddressInUse { address }
+            } else {
+                NodeStartError::ListenerBind { address, source }
+            }
+        })
+    });
+    tokio::pin!(listener);
+    tokio::select! {
+        biased;
+        result = &mut listener => result,
+        // The bind failure may have been published after the listener poll, before manager termination.
+        () = termination => listener.now_or_never().unwrap_or_else(|| {
+            Err(NodeStartError::Terminated { failures: Vec::new() })
+        }),
+    }
+}
+
 /// Unique owner of a running node and its final shutdown result.
 ///
 /// Dropping this handle does not wait for cleanup. Call [`Self::shutdown`] and await
@@ -310,7 +327,8 @@ async fn await_readiness(running: NodeRunning, runtime: &Handle) -> Result<NodeR
 #[must_use = "call shutdown().await to release all node resources deterministically"]
 pub struct NodeRunning {
     tokio_running: TokioRunning,
-    mempool_sender: Sender<MempoolMsg>,
+    mempool: MempoolServices,
+    mempool_guard: tokio_util::sync::DropGuard,
     lifecycle: NodeLifecycle,
     listen_address: SocketAddr,
 }
@@ -321,8 +339,9 @@ impl NodeRunning {
         self.listen_address
     }
 
-    pub fn mempool_sender(&self) -> Sender<MempoolMsg> {
-        self.mempool_sender.clone()
+    /// Access the node's read-only and submission mempool services.
+    pub fn mempool(&self) -> MempoolServices {
+        self.mempool.clone()
     }
 
     pub fn trace_buffer(&self) -> &Arc<Mutex<TraceBuffer>> {
@@ -337,12 +356,18 @@ impl NodeRunning {
     ///
     /// This does not wait for cleanup; call [`Self::shutdown`] to finalize the node.
     pub fn request_abort(&self) {
+        self.mempool.close();
         self.tokio_running.request_abort();
     }
 
     /// Return a non-blocking abort callback that does not own the node's shutdown result.
     pub fn abort_callback(&self) -> impl Fn() + Send + Sync + 'static {
-        self.tokio_running.abort_callback()
+        let abort = self.tokio_running.abort_callback();
+        let mempool = self.mempool.clone();
+        move || {
+            mempool.close();
+            abort();
+        }
     }
 
     /// Stop and join every node-owned task, then close listeners and stores.
@@ -358,11 +383,12 @@ impl NodeRunning {
 
     /// Like [`Self::shutdown`], with an explicit ledger-worker wait budget.
     pub async fn shutdown_with_timeout(self, timeout: Duration) -> Result<ShutdownReport, ShutdownError> {
-        let Self { tokio_running, mempool_sender, lifecycle, listen_address: _ } = self;
+        let Self { tokio_running, mempool, mempool_guard, lifecycle, listen_address: _ } = self;
+        drop(mempool_guard);
+        drop(mempool);
         let NodeLifecycle { ledger_thread, connections, performance } = lifecycle;
 
         tokio_running.request_abort();
-        drop(mempool_sender);
         let mut unexpected_exits = match tokio_running.join().await {
             Ok(report) => {
                 report.unexpected_exits.into_iter().map(|stage| ComponentFailure::StageExited { stage }).collect()
@@ -401,7 +427,7 @@ pub fn build_node(
     global_parameters: &GlobalParameters,
     meter: Arc<Meter>,
     stage_builder: &mut impl StageGraph,
-) -> anyhow::Result<NodeStages> {
+) -> anyhow::Result<(NodeStages, Arc<Pool>)> {
     let listen_address = config
         .listen_address()
         .map_err(|error| NodeStartError::InvalidConfiguration { reason: format!("{error:#}") })?;
@@ -409,13 +435,14 @@ pub fn build_node(
     let chain_store = make_chain_store(config)?;
 
     // Make the ledger state and get its tip
-    let mut state = make_state(&config.ledger_config, Some(with_startup_hook::<RocksDB>), chain_store.clone())?;
+    let (mut state, initial_pool_summaries) =
+        make_state(&config.ledger_config, Some(with_startup_hook::<RocksDB>), chain_store.clone())?;
     state.set_observers(config.observers.clone());
     let ledger_tip = state.tip().into_owned();
     amaru_observability::info!(node::build::LEDGER_OPENED, tip = ledger_tip);
 
-    let pool_summaries = state.pool_summaries();
-    let max_epoch = pool_summaries.max_epoch();
+    let (stake_distribution_publisher, pool_summaries) = StakeDistributionSource::new(initial_pool_summaries);
+    let max_epoch = pool_summaries.snapshot().max_epoch();
     let protocol_version = state.protocol_version();
 
     // Production restarts drop the volatile ledger, so the chain store can be ahead of the
@@ -453,7 +480,7 @@ pub fn build_node(
     let consensus_parameters = Arc::new(ConsensusParameters::new(global_parameters.clone(), config.era_history()));
 
     // Register resources
-    register_resources(
+    let pool = register_resources(
         stage_builder,
         chain_store,
         global_parameters,
@@ -461,6 +488,7 @@ pub fn build_node(
         block_validator.clone(),
         consensus_parameters,
         config.era_history().clone(),
+        ledger_tip,
         meter,
         config.mempool.clone(),
         config,
@@ -478,12 +506,9 @@ pub fn build_node(
     );
 
     let track_peers_sender = node_stages.track_peers_stake_dist_sender();
-    // Weak: the callback is stored on `block_validator`, which lives in these same
-    // resources. A strong capture would leak every node (RocksDB FDs included).
-    let resources = stage_builder.resources().downgrade();
-    block_validator.set_on_stake_dist_updated(Arc::new(move |summaries| {
-        let max_epoch = summaries.max_epoch();
-        resources.put::<ResourcePoolSummaries>(Arc::new(summaries));
+    block_validator.set_on_stake_dist_updated(Arc::new(move |new_summaries| {
+        let max_epoch = new_summaries.max_epoch();
+        stake_distribution_publisher.publish(new_summaries);
         let send = async {
             if track_peers_sender.send(TrackPeersMsg::StakeDistUpdated(max_epoch)).await.is_err() {
                 amaru_observability::warn!(node::build::STAKE_DIST_NOTIFY_FAILED);
@@ -494,13 +519,14 @@ pub fn build_node(
         let rt = tokio::runtime::Builder::new_current_thread().build().expect("cannot build current thread runtime");
         rt.block_on(send);
     }));
+    block_validator.start_background_computations();
 
     // Open a port to listen for downstream peers
     stage_builder
         .preload(node_stages.manager_stage.clone(), [ManagerMessage::Listen(listen_address)])
         .map_err(|e| anyhow!(format!("{e:?}")))?;
 
-    Ok(node_stages)
+    Ok((node_stages, pool))
 }
 
 /// Parent of `tip`, used to preload forging.
@@ -527,28 +553,32 @@ fn register_resources(
     stage_graph: &mut impl StageGraph,
     chain_store: Arc<dyn ChainStore>,
     global_parameters: &GlobalParameters,
-    pool_summaries: PoolSummaries,
+    pool_summaries: StakeDistributionSource,
     block_validator: Arc<BlockValidator>,
     consensus_parameters: Arc<ConsensusParameters>,
     era_history: EraHistory,
+    ledger_tip: Point,
     meter: Arc<Meter>,
     mempool_config: MempoolConfig,
     config: &Config,
-) {
+) -> Arc<Pool> {
     stage_graph.resources().put::<ResourceHeaderStore>(chain_store);
     stage_graph.resources().put::<ResourceParameters>(global_parameters.clone());
 
     stage_graph.resources().put::<ResourceBlockValidation>(block_validator.clone());
+    stage_graph.resources().put::<ResourceBlockBuilderConstraints>(block_validator.clone());
     stage_graph.resources().put::<ResourceHasStakePools>(block_validator.clone());
     stage_graph.resources().put::<ResourceTxValidation>(block_validator.clone());
     let ledger_thread = block_validator.thread_stop();
     // NOTE: used in WorldLoop::stop() and impl Drop for World
     stage_graph.resources().put(ledger_thread.clone());
-    stage_graph.resources().put::<ResourcePoolSummaries>(Arc::new(pool_summaries));
+    stage_graph.resources().put::<ResourcePoolSummaries>(pool_summaries);
     let connections =
         Arc::new(TokioConnections::with_bind_outbound_to_listen_port(65535, config.bind_outbound_to_listen_port));
     stage_graph.resources().put::<ConnectionsResource>(connections.clone());
-    stage_graph.resources().put::<ResourceMempool<Transaction>>(Arc::new(InMemoryMempool::new(mempool_config)));
+    let mempool = Arc::new(InMemoryMempool::<WithOriginalBytes<Transaction>, VolatileFragment>::new(mempool_config));
+    mempool.set_tip(ledger_tip);
+    stage_graph.resources().put::<ResourceMempool<Transaction, VolatileFragment>>(mempool.clone());
 
     stage_graph.resources().put::<ResourceConsensusParameters>(consensus_parameters);
     stage_graph.resources().put::<ResourceEraHistory>(era_history);
@@ -577,11 +607,17 @@ fn register_resources(
         .map(PeerCandidate::from)
         .chain(config.peer_snapshot_unresolved.iter().cloned())
         .collect();
-    let performance =
-        Performance::with_peer_sources(static_peers, snapshot_candidates, Default::default(), config.peer_mix.clone());
+    let performance = Performance::with_peer_sources(
+        static_peers,
+        snapshot_candidates,
+        Default::default(),
+        config.peer_mix.clone(),
+        BlockDelayWindow::for_security_param(global_parameters.consensus_security_param),
+    );
     let join_performance = Box::new(performance.install(stage_graph.resources()));
 
     stage_graph.resources().put(NodeLifecycle { ledger_thread, connections, performance: join_performance });
+    mempool
 }
 
 /// This function migrates the database if necessary
@@ -629,7 +665,7 @@ pub fn make_state(
     config: &LedgerConfig,
     on_startup: Option<StartupHook<RocksDB>>,
     chain_store: Arc<dyn BaseReadChainStore>,
-) -> anyhow::Result<State<RocksDB, RocksDBHistoricalStores>> {
+) -> anyhow::Result<(State<RocksDB, RocksDBHistoricalStores>, PoolSummaries)> {
     let store = RocksDB::new(&config.ledger_store)
         .map_err(|error| ledger_store_error(error, StoreOpenOperation::LedgerWritable))?;
     store.set_chain_store(chain_store);
@@ -824,7 +860,7 @@ mod tests {
             let chain_config = RocksDbConfig::new(stores.path().join(network.to_string()));
 
             let running = build_and_run_node(config, &Handle::current()).await?;
-            retained.push((running.abort_callback(), running.mempool_sender()));
+            retained.push((running.abort_callback(), running.mempool()));
             assert_eq!(running.listen_address(), listen_address);
             drop(TcpStream::connect(listen_address).await?);
             let report = timeout(Duration::from_secs(15), running.shutdown()).await??;
@@ -833,9 +869,9 @@ mod tests {
             drop(TcpListener::bind(listen_address)?);
             drop(RocksDB::new(&ledger_config)?);
             drop(RocksDBStore::open(&chain_config)?);
-            for (abort, sender) in &retained {
+            for (abort, mempool) in &retained {
                 abort();
-                assert!(sender.send(MempoolMsg::NewTip(Point::Origin)).await.is_err());
+                assert_eq!(mempool.submit(&[]).await, Err(crate::MempoolError::Closed));
             }
         }
 

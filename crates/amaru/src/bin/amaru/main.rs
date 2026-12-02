@@ -17,10 +17,11 @@ use std::{process::ExitCode, time::Duration};
 use amaru::{
     exit::install_termination_signals,
     lifecycle::{RUNTIME_SHUTDOWN_TIMEOUT, set_signal_stderr_enabled},
-    observability::{Color, LocalTelemetry, ObservabilityHints, OpenTelemetryHandle, try_setup_observability},
+    observability::{Color, ObservabilityHints},
     panic::panic_handler,
     version,
 };
+use amaru_node::telemetry::{LocalTelemetry, TelemetryGuard, TelemetryHandle};
 use amaru_observability::{Level, error, event_enabled};
 use amaru_tui as tui;
 use anyhow::{Context, anyhow};
@@ -62,9 +63,10 @@ fn try_main() -> anyhow::Result<()> {
     let signals = install_termination_signals().context("failed to install signal handlers")?;
 
     let color_enabled = Color::is_enabled(cli.color);
+    let report_setup_logs = cli.command.log_options().is_some();
+    let cli::LogOptions { log_json: with_json_traces, log_export, log_otlp } = cli.log_options();
     let (with_open_telemetry, open_telemetry_signals) =
-        cli.open_telemetry.unwrap_or(cli::OpenTelemetryConfig::Disabled).into_parts();
-    let with_json_traces = cli.with_json_traces;
+        log_otlp.unwrap_or(cli::OpenTelemetryConfig::Disabled).into_parts();
     let skip_logging = cli.command.skip_logging();
     let tui_settings = cli.command.tui_settings();
     // Capture observability hints before the command is consumed into a Runnable.
@@ -87,8 +89,8 @@ fn try_main() -> anyhow::Result<()> {
         None
     };
 
-    let OpenTelemetryHandle { meter, teardown } = if skip_logging {
-        OpenTelemetryHandle::default()
+    let TelemetryHandle { meter, teardown } = if skip_logging {
+        TelemetryHandle::default()
     } else {
         // OpenTelemetry batch exporters require a current Tokio runtime.
         let _enter = rt.enter();
@@ -96,18 +98,21 @@ fn try_main() -> anyhow::Result<()> {
             metrics_observer: Some(tui.metrics_observer()),
             capture_layer: Some(tui.tracing_layer()),
         });
-        let handle = try_setup_observability(
+        let handle = amaru::observability::try_setup_observability_reporting(
             with_open_telemetry,
             open_telemetry_signals,
             with_json_traces,
             local,
             color_enabled,
             &ListenAddressHint(listen_address.as_deref()),
-            &cli.log_output,
+            &log_export,
+            report_setup_logs,
         )
         .context("failed to configure observability")?;
         // Record precise binary identity in operator logs as soon as tracing is live.
-        version::log_build_version();
+        if report_setup_logs {
+            version::log_build_version();
+        }
         handle
     };
 
@@ -142,15 +147,12 @@ impl ObservabilityHints for ListenAddressHint<'_> {
     }
 }
 
-fn run_teardown_with_timeout(
-    teardown: Box<dyn FnOnce() -> anyhow::Result<()> + Send>,
-    timeout: Duration,
-) -> anyhow::Result<()> {
+fn run_teardown_with_timeout(teardown: TelemetryGuard, timeout: Duration) -> anyhow::Result<()> {
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let handle = std::thread::Builder::new()
         .name("amaru-otel-teardown".into())
         .spawn(move || {
-            let result = teardown();
+            let result = teardown.shutdown();
             let _ = done_tx.send(result);
         })
         .context("failed to spawn observability teardown thread")?;

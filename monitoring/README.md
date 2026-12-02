@@ -4,14 +4,14 @@ Amaru emits metrics, logs, and spans through [OpenTelemetry](https://opentelemet
 
 To turn on monitoring, use the following CLI options when running the application:
 
-- `--with-open-telemetry` (or env variable `AMARU_WITH_OPEN_TELEMETRY`) to export OpenTelemetry metrics, logs, and spans
-- `--with-json-traces` (or env variable `AMARU_WITH_JSON_TRACES`) to enable JSON traces on stdout
+- `--log-otlp` (or env variable `AMARU_LOG_OTLP`) to export OpenTelemetry metrics, logs, and spans
+- `--log-json` (or env variable `AMARU_LOG_JSON`) to enable JSON traces on stdout
 
 By default, enabling OpenTelemetry exports all three signals. Pass a comma-separated subset of `metrics`, `traces`, and
 `logs` to construct and export only those signals. For example:
 
 ```console
-amaru --with-open-telemetry=traces node run
+amaru node run --log-otlp=traces
 ```
 
 Disabled signal providers are not constructed, so their signal-specific endpoints do not need to be available. An
@@ -19,19 +19,19 @@ empty list or an unknown signal causes startup to fail instead of silently enabl
 
 ## Extra log files
 
-`--log-output PATH:FILTER` (or `AMARU_LOG_OUTPUT`) adds a file. Repeat the flag for one file per occurrence. The value is split at the first colon, so a filter may contain `::`. A path ending in `.ndjson` uses the same JSON format as `--with-json-traces`, one object per line; any other path is the usual text log. The file is created or truncated. Span close lines include `time.busy` and `time.idle`. The terminal, TUI, and OpenTelemetry output are unchanged.
+`--log-export PATH:FILTER` (or `AMARU_LOG_EXPORT`) adds a file. Repeat the flag for one file per occurrence. The value is split at the first colon, so a filter may contain `::`. A path ending in `.ndjson` uses the same JSON format as `--log-json`, one object per line; any other path is the usual text log. The file is created or truncated. Span close lines include `time.busy` and `time.idle`. The terminal, TUI, and OpenTelemetry output are unchanged.
 
 External effects record a debug span on the target `amaru_pure_stage::effect` (span name `effect`, field `type_name`). The filter `amaru_pure_stage::effect=debug` does not turn on the rest of the `amaru_pure_stage` logs:
 
 ```bash
-amaru --log-output effects.ndjson:amaru_pure_stage::effect=debug node run
+amaru node run --log-export effects.ndjson:amaru_pure_stage::effect=debug
 ```
 
 ## Filtering traces
 
 Trace spans and log events can be filtered by target and severity using two environment variables:
 
-- `AMARU_TRACE`: for any event emitted by the OpenTelemetry layer (enabled both by `--with-open-telemetry` and `--with-json-traces`);
+- `AMARU_TRACE`: for any event emitted by the OpenTelemetry layer (enabled both by `--log-otlp` and `--log-json`);
 - `AMARU_LOG`: for any event emitted to stdout;
 
 > [!TIP]
@@ -74,9 +74,9 @@ Header announcement, block request, block delivery, and local adoption are event
 AMARU_LOG=info,amaru::blockperf=debug
 ```
 
-`AMARU_LOG=off,amaru::blockperf=debug` prints only those events. `header.announced` is emitted for the first three distinct peers of a header hash, with `rank` 1, 2, or 3. A header that is already stored does not start a new rank-1 line; a later peer is logged only while that header is still within those three announcements and has not yet been adopted. `block.requested` lists the peers asked for that body. `block.received` names each delivering peer with its arrival rank. `block.adopted` records local adoption and, when known, the first peer that delivered the body. Each line includes `slot_latency_ms`, milliseconds since that block's slot began. `block.received` also includes `fetch_latency_ms`, milliseconds since the request was sent to that peer.
+`AMARU_LOG=off,amaru::blockperf=debug` prints only those events. `header.announced` is emitted for the first three distinct peers of a header hash, with `rank` 1, 2, or 3. A header that is already stored does not start a new rank-1 line; a later peer is logged only while that header is still within those three announcements and has not yet been adopted. `block.requested` lists the peers asked for that body. `block.received` names each delivering peer with its arrival rank and the raw block `size` in bytes. `block.adopted` records local adoption and, when known, the first peer that delivered the body. Each line includes `slot` and `block_height` when they are known (`block.requested` omits them if the ask is recorded before the header), and `slot_latency_ms`, milliseconds since that block's slot began. `block.received` also includes `fetch_latency_ms`, milliseconds since the request was sent to that peer. `block.adopted` is recorded for every block placed on the best chain, including each block between a fork and the new tip. `tip.adopt` is the console progress line and includes `adopt_kind`: `roll_forward` when the tip extends the previous best, or `fork_switch` when the new tip replaced it. A fork switch logs only that new tip.
 
-While the adopted chain is more than 60 seconds from the wall clock these lines are debug, and `tip.adopt` is limited to one info line per second. Once the adopted tip is within 60 seconds they are info, and every adoption is printed. A change between sync and live is logged at info as `tip.mode`. `chainsync.chain_lagging` is logged when near-now headers keep arriving for a minute and the adopted tip is not getting closer to the wall clock. It stays quiet while sync is still adopting faster than 10 blocks per second, and during the minute in which sync is finishing.
+The four `amaru::blockperf` lines are always debug, while syncing and while live. `tip.adopt` is limited to one info line per second while the adopted chain is more than 60 seconds from the wall clock; the rest are debug and counted in `suppressed`. Once the adopted tip is within 60 seconds, every new tip is one info line. At startup, `node.run` on target `amaru::node` names this binary's version, the node-to-node versions offered, the network, and the node-to-node listen addresses. `submit_api` is the address that API bound, and is omitted when the API is disabled. The `amaru::cli` span `node.run` remains the full configuration dump. A change between sync and live is logged at info as `tip.mode`. `chainsync.chain_lagging` is logged when near-now headers keep arriving for a minute and the adopted tip is not getting closer to the wall clock. It stays quiet while sync is still adopting faster than 10 blocks per second, and during the minute in which sync is finishing. It also stays quiet when the adopted tip has reached the height of the header seen at the previous check, so long gaps between blocks are not reported.
 
 ### By tag
 
@@ -164,7 +164,7 @@ Application metrics are exported by the collector at `http://localhost:8889/metr
 
 Amaru recognizes the following environment variables for its OpenTelemetry configuration:
 
-- `AMARU_WITH_OPEN_TELEMETRY`: Set to `true` to export all signals, `false` to disable OpenTelemetry, or a comma-separated
+- `AMARU_LOG_OTLP`: Set to `true` to export all signals, `false` to disable OpenTelemetry, or a comma-separated
   subset of `metrics`, `traces`, and `logs` to export only those signals.
 - `OTEL_SERVICE_NAME`: Sets the [service.name](https://opentelemetry.io/docs/specs/semconv/registry/attributes/service/#service-name) key used to identify metrics, logs, and spans. Defaults to `amaru`.
 - `OTEL_SERVICE_INSTANCE_ID`: Sets the [service.instance.id](https://opentelemetry.io/docs/specs/semconv/registry/attributes/service/#service-instance-id) key used to identify this specific amaru instance

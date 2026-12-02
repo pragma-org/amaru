@@ -17,7 +17,8 @@ use std::{collections::BTreeMap, ops::Deref};
 use stacksafe::{StackSafe, stacksafe};
 
 use crate::{
-    Bytes, Hash, Hasher, NonEmptyVec, cbor, from_cbor, size::DATUM, to_cbor, utils::string::blanket_try_from_hex_bytes,
+    Bytes, Hash, Hasher, NonEmptyVec, cbor, data_structures::non_empty_vec, from_cbor, size::DATUM, to_cbor,
+    utils::string::blanket_try_from_hex_bytes,
 };
 
 mod bigint;
@@ -187,7 +188,7 @@ impl PlutusData {
     }
 
     pub fn bytes(bytes: Vec<u8>) -> Self {
-        Self::new(PlutusDataTree::BoundedBytes(bytes.into()))
+        Self::new(PlutusDataTree::BoundedBytes(BoundedBytes::from(bytes)))
     }
 
     #[stacksafe]
@@ -225,7 +226,7 @@ enum PlutusDataTree {
     Map(Vec<(PlutusData, PlutusData)>),
     Array(Vec<PlutusData>),
     BigInt(BigInt),
-    BoundedBytes(Bytes),
+    BoundedBytes(BoundedBytes),
 }
 
 // NOTE: Dubious choices of encoding in this encoder?
@@ -271,7 +272,7 @@ impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for PlutusDataTree {
                 e.encode_with(i, ctx)?;
             }
             Self::BoundedBytes(bytes) => {
-                cbor::encode_bytestring(e, bytes)?;
+                e.encode_with(bytes, ctx)?;
             }
         };
 
@@ -285,13 +286,10 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for PlutusData
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         match d.datatype()? {
             cbor::data::Type::Tag => {
-                let mut probe = d.probe();
-                let tag = probe.tag()?;
-
-                if tag == cbor::IanaTag::PosBignum.tag() || tag == cbor::IanaTag::NegBignum.tag() {
+                if is_bignum_tag(d) {
                     Ok(Self::BigInt(d.decode_with(ctx)?))
                 } else {
-                    match tag.as_u64() {
+                    match d.probe().tag()?.as_u64() {
                         (121..=127) | (1280..=1400) | 102 => Ok(Self::Constr(d.decode_with(ctx)?)),
                         _ => Err(cbor::decode::Error::message("unknown tag for plutus data tag")),
                     }
@@ -314,7 +312,7 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for PlutusData
             | cbor::data::Type::I64
             | cbor::data::Type::Int => Ok(Self::BigInt(d.decode_with(ctx)?)),
 
-            cbor::data::Type::Bytes | cbor::data::Type::BytesIndef => Ok(Self::BoundedBytes(decode_bounded_bytes(d)?)),
+            cbor::data::Type::Bytes | cbor::data::Type::BytesIndef => Ok(Self::BoundedBytes(d.decode_with(ctx)?)),
 
             any => Err(cbor::decode::Error::message(format!("bad cbor data type ({any:?}) for plutus data"))),
         }
@@ -327,16 +325,50 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for PlutusData
 
 pub use amaru_minicbor_extra::MAX_BOUNDED_BYTES_CHUNK;
 
-/// Decode a Plutus data byte string, accepting both the definite-length form and the
-/// indefinite-length (chunked) form as long as no piece exceeds [`MAX_BOUNDED_BYTES_CHUNK`].
-pub fn decode_bounded_bytes(d: &mut cbor::Decoder<'_>) -> Result<Bytes, cbor::decode::Error> {
-    let mut bytes = Vec::new();
-    for chunk in d.bytes_iter()? {
-        let chunk = chunk?;
-        amaru_minicbor_extra::assert_bounded_chunk(chunk)?;
-        bytes.extend_from_slice(chunk);
+/// A Plutus data byte string: the payload of a byte-string datum and of a big integer.
+///
+/// The decoder accepts both the definite-length form and the indefinite-length (chunked) form, as
+/// long as no piece exceeds [`MAX_BOUNDED_BYTES_CHUNK`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+#[repr(transparent)]
+pub struct BoundedBytes(Bytes);
+
+impl From<Vec<u8>> for BoundedBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(Bytes::from(bytes))
     }
-    Ok(Bytes::from(bytes))
+}
+
+impl Deref for BoundedBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<'b, C> cbor::Decode<'b, C> for BoundedBytes {
+    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+        let mut bytes = Vec::new();
+        for chunk in d.bytes_iter()? {
+            let chunk = chunk?;
+            amaru_minicbor_extra::assert_bounded_chunk(chunk)?;
+            bytes.extend_from_slice(chunk);
+        }
+        Ok(Self::from(bytes))
+    }
+}
+
+impl<C> cbor::Encode<C> for BoundedBytes {
+    fn encode<W: cbor::encode::Write>(
+        &self,
+        e: &mut cbor::Encoder<W>,
+        _ctx: &mut C,
+    ) -> Result<(), cbor::encode::Error<W::Error>> {
+        cbor::encode_bytestring(e, self)?;
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -349,12 +381,8 @@ pub fn decode_bounded_bytes(d: &mut cbor::Decoder<'_>) -> Result<Bytes, cbor::de
 // the original bytes, we only need to store the original envelope, and defer to the `inner` plutus
 // data for each item original bytes.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
 pub struct PlutusDataSet {
-    // FIXME: wrong serde 'skip' & default.
-    // This looks wrong; we cannot skip bytes here. Should be fixed once the note above is adressed.
-    #[serde(skip, default = "crate::Bytes::default")]
-    original_bytes: Bytes,
+    encoding_metadata: non_empty_vec::EncodingMetadata,
     inner: NonEmptyVec<MemoizedPlutusData>,
 }
 
@@ -364,20 +392,20 @@ impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for PlutusDataSet {
         e: &mut cbor::Encoder<W>,
         ctx: &mut C,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
-        self.inner.encode(e, ctx)
+        self.inner.reencode(e, ctx, &self.encoding_metadata)
     }
 }
 
 impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for PlutusDataSet {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        let (inner, bytes) = cbor::tee(d, |d| NonEmptyVec::<MemoizedPlutusData>::decode(d, ctx))?;
-        Ok(Self { original_bytes: Bytes::from(bytes.to_vec()), inner })
+        let (inner, encoding_metadata) = NonEmptyVec::<MemoizedPlutusData>::decode_with_metadata(d, ctx)?;
+        Ok(Self { inner, encoding_metadata })
     }
 }
 
 impl PlutusDataSet {
-    pub fn original_bytes(&self) -> &[u8] {
-        &self.original_bytes
+    pub fn original_bytes(&self) -> Vec<u8> {
+        to_cbor(self)
     }
 }
 
@@ -422,8 +450,8 @@ mod variable_encoding_plutus_data {
 
     use super::PlutusData;
     use crate::{
-        Bytes, MemoizedPlutusData, cbor,
-        plutus_data::{BigInt, Constr, VariableEncodingConstr, any_bounded_bytes},
+        MemoizedPlutusData, cbor,
+        plutus_data::{BigInt, BoundedBytes, Constr, VariableEncodingConstr, any_bounded_bytes},
         utils::cbor::{CborArray, CborMap},
     };
 
@@ -432,7 +460,7 @@ mod variable_encoding_plutus_data {
         Constr(VariableEncodingConstr<VariableEncodingPlutusData>),
         Map(CborMap<VariableEncodingPlutusData, VariableEncodingPlutusData>),
         BigInt(BigInt),
-        BoundedBytes(Bytes),
+        BoundedBytes(BoundedBytes),
         Array(CborArray<VariableEncodingPlutusData>),
     }
 
@@ -492,7 +520,7 @@ mod variable_encoding_plutus_data {
                     e.encode_with(a, ctx)?;
                 }
                 Self::BoundedBytes(a) => {
-                    cbor::encode_bytestring(e, a)?;
+                    e.encode_with(a, ctx)?;
                 }
                 Self::Array(a) => {
                     e.encode_with(a, ctx)?;
@@ -566,8 +594,8 @@ mod tests {
     use super::*;
     use crate::Depth;
 
-    pub fn any_bounded_bytes() -> impl Strategy<Value = Bytes> {
-        any::<Vec<u8>>().prop_map(Bytes::from)
+    pub fn any_bounded_bytes() -> impl Strategy<Value = BoundedBytes> {
+        any::<Vec<u8>>().prop_map(BoundedBytes::from)
     }
 
     impl Arbitrary for MemoizedPlutusData {
@@ -585,7 +613,7 @@ mod tests {
 
         fn arbitrary_with(Depth(depth): Self::Parameters) -> Self::Strategy {
             let int = any::<BigInt>().prop_map(PlutusData::int);
-            let bytes = any_bounded_bytes().prop_map(Vec::from).prop_map(PlutusData::bytes);
+            let bytes = any::<Vec<u8>>().prop_map(PlutusData::bytes);
 
             if depth == 0 {
                 return prop_oneof![int, bytes].boxed();
@@ -605,11 +633,11 @@ mod tests {
     }
 
     pub fn biguint(bs: &[u8]) -> PlutusData {
-        PlutusData::int(BigInt::BigUInt(Bytes::from(bs.to_vec())))
+        PlutusData::int(BigInt::BigUInt(BoundedBytes::from(bs.to_vec())))
     }
 
     pub fn bignint(bs: &[u8]) -> PlutusData {
-        PlutusData::int(BigInt::BigNInt(Bytes::from(bs.to_vec())))
+        PlutusData::int(BigInt::BigNInt(BoundedBytes::from(bs.to_vec())))
     }
 
     pub fn bytes(bs: &[u8]) -> PlutusData {
@@ -740,6 +768,18 @@ mod tests {
         #[test_case([vec![0xc3], chunked(&[64, 1])].concat() => matches Ok(PlutusDataTree::BigInt(BigInt::BigNInt(_))))]
         #[test_case([vec![0xc3], chunked(&[1, 65])].concat() => matches Err(_))]
         fn decode_bounded_bytes_limit(bytes: Vec<u8>) -> Result<PlutusDataTree, cbor::decode::Error> {
+            cbor::from_cbor_no_leftovers(&bytes).map(|plutus_data: MemoizedPlutusData| plutus_data.data.into_inner())
+        }
+
+        #[test_case(vec![0xc2, 0x41, 0x01] => matches Ok(PlutusDataTree::BigInt(BigInt::BigUInt(_))))]
+        #[test_case(vec![0xc3, 0x41, 0x00] => matches Ok(PlutusDataTree::BigInt(BigInt::BigNInt(_))))]
+        #[test_case(vec![0xd8, 0x02, 0x41, 0x01] => matches Err(_))]
+        #[test_case(vec![0xd8, 0x03, 0x41, 0x00] => matches Err(_))]
+        #[test_case(vec![0xdb, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x41, 0x01] => matches Err(_))]
+        #[test_case(vec![0xdb, 0, 0, 0, 0, 0, 0, 0, 0x03, 0x41, 0x00] => matches Err(_))]
+        #[test_case(vec![0xd9, 0x00, 0x79, 0x80] => matches Ok(PlutusDataTree::Constr(_)))]
+        #[test_case(vec![0xdb, 0, 0, 0, 0, 0, 0, 0, 0x79, 0x80] => matches Ok(PlutusDataTree::Constr(_)))]
+        fn decode_bignum_tag_head(bytes: Vec<u8>) -> Result<PlutusDataTree, cbor::decode::Error> {
             cbor::from_cbor_no_leftovers(&bytes).map(|plutus_data: MemoizedPlutusData| plutus_data.data.into_inner())
         }
 

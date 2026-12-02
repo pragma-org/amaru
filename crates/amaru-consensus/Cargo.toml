@@ -10,13 +10,14 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
+readme.workspace = true
+exclude = ["/README.md"]
 rust-version.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
 [features]
 default = []
-profiling = ["dep:pprof"]
 test-utils = ["proptest", "dep:tracing-subscriber", "dep:pretty_assertions", "amaru-ouroboros/test-utils"]
 
 [dependencies]
@@ -54,6 +55,7 @@ hex.workspace = true
 pretty_assertions.workspace = true
 proptest.workspace = true
 rand.workspace = true
+test-case.workspace = true
 criterion.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }
 tracing-subscriber.workspace = true
@@ -63,8 +65,6 @@ amaru-mempool.workspace = true
 amaru-ouroboros = { workspace = true, features = ["test-utils"] }
 amaru-ouroboros-traits = { workspace = true, features = ["test-utils"] }
 
-[target.'cfg(unix)'.dependencies]
-pprof = { version = "0.15", features = ["flamegraph"], optional = true }
 
 [[bench]]
 name = "stage_msgs"

@@ -26,6 +26,7 @@ use amaru_consensus::stages::{
     validate_block::{self, ValidateBlock, ValidateBlockMsg},
 };
 use amaru_kernel::{ConsensusParameters, Epoch, EraHistory, GlobalParameters, HeaderHash, Point, ProtocolVersion};
+use amaru_ledger::state::volatile::VolatileFragment;
 use amaru_observability::{TraceContext, amaru::consensus::node::INITIALIZE, debug_span};
 use amaru_ouroboros::MempoolMsg;
 use amaru_protocols::{
@@ -83,11 +84,11 @@ pub fn build_stage_graph(
 ) -> NodeStages {
     let ledger_tip = opened.tip;
     let ledger_parent = opened.parent;
-    let protocol_version = opened.protocol_version;
+    let protocol_version = ProtocolVersion::new(opened.protocol_version.major(), u32::from(config.software_tag));
     let span = debug_span!(consensus::node::INITIALIZE);
     let trace_context: TraceContext<INITIALIZE> = (&span).into();
     let peer_mailbox = peer_mailbox_size(config.target_upstream_peers, config.target_downstream_peers);
-    let manager = stage_graph.stage_with_mailbox_size("manager", manager::stage, peer_mailbox);
+    let manager = stage_graph.stage_with_mailbox_size("manager", manager::stage::<VolatileFragment>, peer_mailbox);
     let peer_selection = stage_graph.stage_with_mailbox_size("peer_selection", peer_selection::stage, peer_mailbox);
     let peer_selection_ref = peer_selection.sender();
 
@@ -97,7 +98,8 @@ pub fn build_stage_graph(
         .with_tx_submission_params(config.tx_submission_responder_params)
         .with_blockfetch_pipeline_n(config.blockfetch_pipeline_n)
         .with_max_inbound(config.target_downstream_peers)
-        .with_share_request_delays(config.share_request_initial_delay, config.share_request_interval);
+        .with_share_request_delays(config.share_request_initial_delay, config.share_request_interval)
+        .with_peer_sharing(config.peer_sharing);
     let peer_selection = stage_graph.wire_up(
         peer_selection,
         PeerSelection::new(
@@ -139,6 +141,7 @@ pub fn build_stage_graph(
         let sender = forge.sender();
         (forge, sender, credentials)
     });
+    let forge_stage = forge.as_ref().map(|(stage, _, _)| stage.sender());
 
     let mut adopt =
         AdoptChain::new(manager.sender(), block_source_sender.clone(), mempool_stage.clone(), k, ledger_tip);
@@ -234,7 +237,7 @@ pub fn build_stage_graph(
     let manager_stage = stage_graph
         .wire_up(
             manager,
-            Manager::new(
+            Manager::<VolatileFragment>::new(
                 config.network_magic,
                 manager_config,
                 Arc::new(era_history.clone()),
@@ -243,7 +246,7 @@ pub fn build_stage_graph(
             ),
         )
         .without_state();
-    NodeStages { manager_stage, mempool_stage, track_peers_stake_dist_sender }
+    NodeStages { manager_stage, mempool_stage, forge_stage, track_peers_stake_dist_sender }
 }
 
 /// This data types encapsulates stage references that we need to export in order to
@@ -252,6 +255,7 @@ pub fn build_stage_graph(
 pub struct NodeStages {
     pub manager_stage: StageRef<ManagerMessage>,
     pub mempool_stage: StageRef<MempoolMsg>,
+    pub forge_stage: Option<StageRef<ForgeBlockMsg>>,
     /// Sender to notify track_peers when a new stake distribution becomes available in the ledger.
     /// Created via stage_graph.input().
     pub track_peers_stake_dist_sender: Sender<TrackPeersMsg>,
@@ -264,6 +268,10 @@ impl NodeStages {
 
     pub fn mempool_stage(&self) -> StageRef<MempoolMsg> {
         self.mempool_stage.clone()
+    }
+
+    pub fn forge_stage(&self) -> Option<StageRef<ForgeBlockMsg>> {
+        self.forge_stage.clone()
     }
 
     pub fn track_peers_stake_dist_sender(&self) -> Sender<TrackPeersMsg> {

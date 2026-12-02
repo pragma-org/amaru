@@ -13,7 +13,7 @@ The dashboard starts by default when Amaru runs in an interactive terminal on Li
 
 - Flag `--tui-off` is set
 - Environment variable `AMARU_TUI_OFF` is set to `true`
-- JSON traces are enabled
+- JSON logs are enabled with `--log-json` or `AMARU_LOG_JSON`
 - Environment variable `TERM` is set to `dumb`
 
 When the TUI is disabled, logs go to standard output. That mode is recommended when running with systemd or Docker.
@@ -34,7 +34,7 @@ Every time it starts, Amaru loads some initial stake distributions from disk bef
 
 The page tabs `[Amaru] [Cardano] [Config]` sit in the top-left corner of the frame. Click a tab, or press `Tab`/`Shift+Tab` to cycle through the pages.
 
-The center shows `AMARU` followed by the node version and commit. For example, `10.11.20260807 (493bffb)`.
+The center shows `AMARU` followed by the node version and commit. For example, `10.11.20261127 (2c94ba0)`.
 
 The bottom-right corner lists the keys that work right now, written as `<key> ACTION`. The list changes with the mode. If you forget a key, look there.
 

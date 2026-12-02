@@ -9,15 +9,17 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 | name | kind | levels | public | description | required fields | optional fields |
 | --- | --- | --- | --- | --- | --- | --- |
-| `adopted` | `event` | debug, info | public | The block was adopted locally. \`peer\` is the first peer that delivered the body, when a delivery was recorded. \`slot_latency_ms\` is milliseconds since the onset of this block's slot. | header_hash | peer, slot_latency_ms |
-| `received` | `event` | debug, info | public | A distinct peer delivered this block body. \`rank\` is 1 for the first delivery, then 2, 3, … in arrival order. \`slot_latency_ms\` is milliseconds since the onset of this block's slot. \`fetch_latency_ms\` is milliseconds since the request was sent to this peer. | peer, header_hash, rank | slot_latency_ms, fetch_latency_ms |
-| `requested` | `event` | debug, info | public | Peers asked to fetch this block body. \`peers\` is a comma-separated list of socket addresses, sorted. \`slot_latency_ms\` is milliseconds since the onset of this block's slot. | header_hash, peers | slot_latency_ms |
+| `adopted` | `event` | debug | public | A block placed on the best chain. A fork switch includes each block from the fork up to the new tip. Chain selection may already have reported the tip; a second report emits nothing. \`peer\` is the first peer that delivered the body, when a delivery was recorded. \`slot_latency_ms\` is milliseconds since the onset of this block's slot. Whether the move extended the chain or switched forks is \`adopt_kind\` on \`consensus::tip::ADOPT\`, which logs only the new tip. | header_hash, slot, block_height | peer, slot_latency_ms |
+| `received` | `event` | debug | public | A distinct peer delivered this block body. \`rank\` is 1 for the first delivery, then 2, 3, … in arrival order. \`size\` is the raw block length in bytes. \`slot_latency_ms\` is milliseconds since the onset of this block's slot. \`fetch_latency_ms\` is milliseconds since the request was sent to this peer. | peer, header_hash, rank, slot, block_height, size | slot_latency_ms, fetch_latency_ms |
+| `requested` | `event` | debug | public | Peers asked to fetch this block body. \`peers\` is a comma-separated list of socket addresses, sorted. \`slot\` and \`block_height\` are omitted when this ask is recorded before any header for the hash has supplied them (may happen after node restart). \`slot_latency_ms\` is milliseconds since the onset of this block's slot. | header_hash, peers | slot, block_height, slot_latency_ms |
 
 <details><summary>event: `adopted`</summary>
 
 | field | type | required |
 | --- | --- | --- |
 | `header_hash` | `string` | ✓ |
+| `slot` | `integer` | ✓ |
+| `block_height` | `integer` | ✓ |
 | `peer` | `string` |  |
 | `slot_latency_ms` | `integer` |  |
 
@@ -30,6 +32,9 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | `peer` | `string` | ✓ |
 | `header_hash` | `string` | ✓ |
 | `rank` | `integer` | ✓ |
+| `slot` | `integer` | ✓ |
+| `block_height` | `integer` | ✓ |
+| `size` | `integer` | ✓ |
 | `slot_latency_ms` | `integer` |  |
 | `fetch_latency_ms` | `integer` |  |
 
@@ -41,6 +46,8 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | --- | --- | --- |
 | `header_hash` | `string` | ✓ |
 | `peers` | `string` | ✓ |
+| `slot` | `integer` |  |
+| `block_height` | `integer` |  |
 | `slot_latency_ms` | `integer` |  |
 
 </details>
@@ -49,7 +56,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 | name | kind | levels | public | description | required fields | optional fields |
 | --- | --- | --- | --- | --- | --- | --- |
-| `announced` | `event` | debug, info | public | One of the first three distinct peers to announce this header while it is still being collected. A header that is already stored does not start a new line, and a header that has been adopted is not announced again. \`rank\` is 1, 2, or 3 in arrival order. Later peers are not logged. \`slot_latency_ms\` is milliseconds since the onset of this block's slot. | peer, header_hash, rank | slot_latency_ms |
+| `announced` | `event` | debug | public | One of the first three distinct peers to announce this header while it is still being collected. A header that is already stored does not start a new line, and a header that has been adopted is not announced again. \`rank\` is 1, 2, or 3 in arrival order. Later peers are not logged. \`slot\` is the header's slot. \`block_height\` is its block number. \`slot_latency_ms\` is milliseconds since the onset of this block's slot. | peer, header_hash, rank, slot, block_height | slot_latency_ms |
 
 <details><summary>event: `announced`</summary>
 
@@ -58,6 +65,8 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | `peer` | `string` | ✓ |
 | `header_hash` | `string` | ✓ |
 | `rank` | `integer` | ✓ |
+| `slot` | `integer` | ✓ |
+| `block_height` | `integer` | ✓ |
 | `slot_latency_ms` | `integer` |  |
 
 </details>
@@ -449,20 +458,6 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 </details>
 
-## target: `amaru::bootstrap::snapshots`
-
-| name | kind | levels | public | description | required fields | optional fields |
-| --- | --- | --- | --- | --- | --- | --- |
-| `import` | `event` | info | public | Import all snapshots | count |  |
-
-<details><summary>event: `import`</summary>
-
-| field | type | required |
-| --- | --- | --- |
-| `count` | `integer` | ✓ |
-
-</details>
-
 ## target: `amaru::bootstrap::stake_pools`
 
 | name | kind | levels | public | description | required fields | optional fields |
@@ -748,114 +743,6 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 </details>
 
-## target: `amaru::cli::dev::ledger`
-
-| name | kind | levels | public | description | required fields | optional fields |
-| --- | --- | --- | --- | --- | --- | --- |
-| `convert` | `event` | info | public | Convert a cardano-node snapshot into an Amaru ledger database. | input, db_ledger, network |  |
-| `reset` | `event` | info | public | Reset an Amaru ledger database to a snapshot epoch. | epoch, db_ledger, network |  |
-| `snapshot_not_found` | `event` | warn | public | A ledger snapshot to remove does not exist. | epoch |  |
-| `snapshot_removed` | `event` | info | public | A ledger snapshot was removed. | epoch |  |
-
-<details><summary>event: `convert`</summary>
-
-| field | type | required |
-| --- | --- | --- |
-| `input` | `string` | ✓ |
-| `db_ledger` | `string` | ✓ |
-| `network` | `string` | ✓ |
-
-</details>
-
-<details><summary>event: `reset`</summary>
-
-| field | type | required |
-| --- | --- | --- |
-| `epoch` | `integer` | ✓ |
-| `db_ledger` | `string` | ✓ |
-| `network` | `string` | ✓ |
-
-</details>
-
-<details><summary>event: `snapshot_not_found`</summary>
-
-| field | type | required |
-| --- | --- | --- |
-| `epoch` | `integer` | ✓ |
-
-</details>
-
-<details><summary>event: `snapshot_removed`</summary>
-
-| field | type | required |
-| --- | --- | --- |
-| `epoch` | `integer` | ✓ |
-
-</details>
-
-## target: `amaru::cli::dev::ledger::nonces`
-
-| name | kind | levels | public | description | required fields | optional fields |
-| --- | --- | --- | --- | --- | --- | --- |
-| `get` | `event` | info | public | Look up the nonces associated with a block. | block, db_chain, network |  |
-| `set` | `event` | info | public | Set the nonces associated with a block. | block, db_chain, network |  |
-
-<details><summary>event: `get`</summary>
-
-| field | type | required |
-| --- | --- | --- |
-| `block` | `string` | ✓ |
-| `db_chain` | `string` | ✓ |
-| `network` | `string` | ✓ |
-
-</details>
-
-<details><summary>event: `set`</summary>
-
-| field | type | required |
-| --- | --- | --- |
-| `block` | `string` | ✓ |
-| `db_chain` | `string` | ✓ |
-| `network` | `string` | ✓ |
-
-</details>
-
-## target: `amaru::cli::dev::ledger::state`
-
-| name | kind | levels | public | description | required fields | optional fields |
-| --- | --- | --- | --- | --- | --- | --- |
-| `import` | `event` | info | public | Import ledger state snapshots. | count, db_ledger, network |  |
-| `list` | `event` | info | public | List ledger state snapshots. | db_ledger, network |  |
-| `remove` | `event` | info | public | Removing ledger state | db_ledger, network |  |
-
-<details><summary>event: `import`</summary>
-
-| field | type | required |
-| --- | --- | --- |
-| `count` | `integer` | ✓ |
-| `db_ledger` | `string` | ✓ |
-| `network` | `string` | ✓ |
-
-</details>
-
-<details><summary>event: `list`</summary>
-
-| field | type | required |
-| --- | --- | --- |
-| `db_ledger` | `string` | ✓ |
-| `network` | `string` | ✓ |
-
-</details>
-
-<details><summary>event: `remove`</summary>
-
-| field | type | required |
-| --- | --- | --- |
-| `db_ledger` | `string` | ✓ |
-| `network` | `string` | ✓ |
-
-</details>
-
 ## target: `amaru::cli::last_block`
 
 | name | kind | levels | public | description | required fields | optional fields |
@@ -1004,6 +891,20 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | --- | --- | --- |
 | `reason` | `string` | ✓ |
 | `error` | `string` |  |
+
+</details>
+
+## target: `amaru::cli::pool::schedule`
+
+| name | kind | levels | public | description | required fields | optional fields |
+| --- | --- | --- | --- | --- | --- | --- |
+| `speculative_nonce` | `event` | warn | public | The requested leader schedule uses a nonce derived before the epoch was observed on-chain. | epoch |  |
+
+<details><summary>event: `speculative_nonce`</summary>
+
+| field | type | required |
+| --- | --- | --- |
+| `epoch` | `integer` | ✓ |
 
 </details>
 
@@ -1471,7 +1372,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 | name | kind | levels | public | description | required fields | optional fields |
 | --- | --- | --- | --- | --- | --- | --- |
-| `chain_lagging` | `event` | error | public | Near-now headers have been arriving for a minute and the adopted tip is not getting closer to the wall clock. Sync that is still adopting faster than 10 blocks per second does not raise this. Emitted at most once a minute. | peer, live_slot, our_slot, lag |  |
+| `chain_lagging` | `event` | error | public | Near-now headers have been arriving for a minute and the adopted tip is not getting closer to the wall clock. Sync that is still adopting faster than 10 blocks per second does not raise this, nor does a tip that has reached the height of the header seen at the previous check. Emitted at most once a minute. | peer, live_slot, our_slot, lag |  |
 | `initialized` | `event` | info | public | A chainsync session with an upstream peer was initialized | peer, conn_id |  |
 | `intersect_found` | `event` | info | public | An intersection with the peer's chain was found | peer, conn_id, current, highest, tip_height |  |
 | `intersect_not_found` | `event` | info | public | No intersection with the peer's chain was found, so chainsync with it stops | peer, highest |  |
@@ -1633,11 +1534,34 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 | name | kind | levels | public | description | required fields | optional fields |
 | --- | --- | --- | --- | --- | --- | --- |
-| `forge_failed` | `event` | error | public | Forging the header or storing it failed. The node shuts down. Step ∈ {sign_header, validate_header, store_header, store_block}. | slot, step, error |  |
+| `block_body` | `event` | debug, info | public | The non-empty block body selected for the current forge attempt. | slot, tx_count, size_bytes, ex_units, ref_scripts_size |  |
+| `build_block` | `span` |  | public | Transaction selection for building blocks | slot |  |
+| `forge_failed` | `event` | error | public | Forging the header or storing it failed. The node shuts down. Step ∈ {sign_header, validate_header, store_header, store_block, seal_block}. | slot, step, error |  |
 | `forged` | `event` | info | public | A block was forged and stored, and its tip sent to chain selection. | slot, header_hash, parent |  |
 | `kes_period` | `event` | info | public | The in-memory KES key moved to a new period. | period |  |
-| `missed_slot` | `event` | warn | public | A led slot was not forged. Reason ∈ {ocert_not_yet_valid, ocert_expired, tip_ahead, not_led, woke_late, parent_not_stored}. | slot, reason |  |
+| `missed_slot` | `event` | warn | public | A led slot was not forged. Reason ∈ {ocert_not_yet_valid, ocert_expired, tip_ahead, not_led, woke_late, parent_not_stored, ledger_tip_changed}. | slot, reason |  |
 | `schedule` | `event` | debug, info | public | Leader schedules still held, with how many led slots remain in each epoch and how many of k blocks since freeze have been adopted. \`next_slot\` is the UTC onset of the next armed led slot, \`YYYY-MM-DDTHH:MM:SS.ffffffZ\`. | slots, freeze_depth, settled | next_slot |
+| `take_for_forge_failed` | `event` | error | public | Selecting transactions for block forging failed; an empty block is forged instead. | slot, step, error |  |
+
+<details><summary>event: `block_body`</summary>
+
+| field | type | required |
+| --- | --- | --- |
+| `slot` | `integer` | ✓ |
+| `tx_count` | `integer` | ✓ |
+| `size_bytes` | `integer` | ✓ |
+| `ex_units` | `string` | ✓ |
+| `ref_scripts_size` | `integer` | ✓ |
+
+</details>
+
+<details><summary>span: `build_block`</summary>
+
+| field | type | required |
+| --- | --- | --- |
+| `slot` | `integer` | ✓ |
+
+</details>
 
 <details><summary>event: `forge_failed`</summary>
 
@@ -1687,17 +1611,13 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 </details>
 
-## target: `amaru::consensus::kes`
-
-| name | kind | levels | public | description | required fields | optional fields |
-| --- | --- | --- | --- | --- | --- | --- |
-| `legacy_key_envelope` | `event` | trace | public | Loaded a legacy KES signing-key text envelope; new keys should use raw binary files | path |  |
-
-<details><summary>event: `legacy_key_envelope`</summary>
+<details><summary>event: `take_for_forge_failed`</summary>
 
 | field | type | required |
 | --- | --- | --- |
-| `path` | `string` | ✓ |
+| `slot` | `integer` | ✓ |
+| `step` | `string` | ✓ |
+| `error` | `string` | ✓ |
 
 </details>
 
@@ -1792,7 +1712,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 | name | kind | levels | public | description | required fields | optional fields |
 | --- | --- | --- | --- | --- | --- | --- |
-| `adopt` | `event` | debug, info | public | Adopt a tip as the next tip in the best chain | slot, header_hash, block_height, max_block_height, suppressed |  |
+| `adopt` | `event` | debug, info | public | The new best-chain tip, for the console. A fork switch logs only this tip. \`adopt_kind\` ∈ {roll_forward, fork_switch}. While syncing, at most one line per second is info; the rest are debug and counted in \`suppressed\`. While live, every new tip is info. | slot, header_hash, block_height, max_block_height, suppressed, adopt_kind |  |
 | `mode` | `event` | info | public | The node switched between catching up and live. \`mode\` and \`previous\` ∈ {sync, live}. | mode, previous, slot |  |
 
 <details><summary>event: `adopt`</summary>
@@ -1804,6 +1724,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | `block_height` | `integer` | ✓ |
 | `max_block_height` | `integer` | ✓ |
 | `suppressed` | `integer` | ✓ |
+| `adopt_kind` | `string` | ✓ |
 
 </details>
 
@@ -1814,6 +1735,21 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | `mode` | `string` | ✓ |
 | `previous` | `string` | ✓ |
 | `slot` | `integer` | ✓ |
+
+</details>
+
+## target: `amaru::io::envelope`
+
+| name | kind | levels | public | description | required fields | optional fields |
+| --- | --- | --- | --- | --- | --- | --- |
+| `legacy` | `event` | trace | public | Loaded a legacy cardano-cli text envelope | envelope_type, path |  |
+
+<details><summary>event: `legacy`</summary>
+
+| field | type | required |
+| --- | --- | --- |
+| `envelope_type` | `string` | ✓ |
+| `path` | `string` | ✓ |
 
 </details>
 
@@ -2303,7 +2239,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | name | kind | levels | public | description | required fields | optional fields |
 | --- | --- | --- | --- | --- | --- | --- |
 | `block` | `span` |  | public | Block-related rules and other preflight checks |  |  |
-| `phase_one` | `span` |  | public | All phase one validations |  | preflight_micros, certificates_micros, collateral_micros, collateral_return_micros, donation_micros, fees_micros, inputs_micros, metadata_micros, mint_micros, outputs_micros, proposals_micros, scripts_micros, signatures_micros, validity_interval_micros, votes_micros, withdrawals_micros |
+| `phase_one` | `span` |  | public | All phase one validations |  | preflight_micros, certificates_micros, fees_micros, inputs_micros, metadata_micros, mint_micros, outputs_micros, proposals_micros, scripts_micros, signatures_micros, treasury_micros, validity_interval_micros, votes_micros, withdrawals_micros |
 | `phase_two` | `span` |  | public | Initialize script context and cost models for phase-2 validations, common to all scripts |  | script_context_micros |
 
 <details><summary>span: `phase_one`</summary>
@@ -2312,9 +2248,6 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | --- | --- | --- |
 | `preflight_micros` | `integer` |  |
 | `certificates_micros` | `integer` |  |
-| `collateral_micros` | `integer` |  |
-| `collateral_return_micros` | `integer` |  |
-| `donation_micros` | `integer` |  |
 | `fees_micros` | `integer` |  |
 | `inputs_micros` | `integer` |  |
 | `metadata_micros` | `integer` |  |
@@ -2323,6 +2256,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | `proposals_micros` | `integer` |  |
 | `scripts_micros` | `integer` |  |
 | `signatures_micros` | `integer` |  |
+| `treasury_micros` | `integer` |  |
 | `validity_interval_micros` | `integer` |  |
 | `votes_micros` | `integer` |  |
 | `withdrawals_micros` | `integer` |  |
@@ -2345,7 +2279,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | `initial_begin` | `event` | info | public | Start computing one of the initial stake distributions loaded on startup | epoch |  |
 | `initial_progress` | `event` | info | public | Report progress for one of the initial stake distributions loaded on startup | epoch, progress |  |
 | `initial_ready` | `event` | info | public | Finished computing all initial stake distributions loaded on startup | epochs |  |
-| `rotate` | `event` | info | public | Rotate stake distributions at an epoch boundary | available_stake_distributions |  |
+| `rotate` | `event` | info | public | Rotate stake distributions after background calculation during the epoch. | new_stake_distribution |  |
 | `snapshot` | `event` | info | public | Snapshot of the stake distribution taken at an epoch boundary | accounts, dreps, pools, active_stake, pools_voting_stake, dreps_voting_stake | cc_update |
 
 <details><summary>span: `compute`</summary>
@@ -2385,7 +2319,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 | field | type | required |
 | --- | --- | --- |
-| `available_stake_distributions` | `string` | ✓ |
+| `new_stake_distribution` | `integer` | ✓ |
 
 </details>
 
@@ -2877,6 +2811,24 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 </details>
 
+## target: `amaru::node`
+
+| name | kind | levels | public | description | required fields | optional fields |
+| --- | --- | --- | --- | --- | --- | --- |
+| `run` | `event` | info | public | The node process is up. Stable identity for this run, separate from the \`amaru::cli\` configuration dump. \`version\` is this binary. \`n2n_versions\` is the node-to-node versions offered, lowest first. \`listen_addrs\` is the bound node-to-node peer listeners. \`submit_api\` is the bound HTTP submit API address. It is absent when that API is disabled. | version, n2n_versions, network, listen_addrs | submit_api |
+
+<details><summary>event: `run`</summary>
+
+| field | type | required |
+| --- | --- | --- |
+| `version` | `string` | ✓ |
+| `n2n_versions` | `array` | ✓ |
+| `network` | `string` | ✓ |
+| `listen_addrs` | `array` | ✓ |
+| `submit_api` | `string` |  |
+
+</details>
+
 ## target: `amaru::node::build`
 
 | name | kind | levels | public | description | required fields | optional fields |
@@ -3004,8 +2956,8 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | `accept_failed` | `event` | debug, error | public | An inbound connection could not be accepted. Reason ∈ {aborted, error}. | reason | error |
 | `child_died` | `event` | info | public | A mini-protocol stage running on a connection died | peer, conn_id, child |  |
 | `child_stopped` | `event` | info | public | A mini-protocol stage running on a connection stopped upon request | peer, conn_id, child |  |
-| `handshake_query_reply` | `event` | info | public | The peer answered a version query instead of negotiating | version_table |  |
-| `handshake_refused` | `event` | error | public | The peer refused our proposed protocol versions | reason |  |
+| `handshake_query_reply` | `event` | info | public | The handshake ended with a version query instead of a negotiation | peer, conn_id, role, version_table |  |
+| `handshake_refused` | `event` | error | public | The handshake ended without an agreed version. \`reason\` is our refusal as responder, and the peer's refusal (or why we rejected its acceptance) as initiator. | peer, conn_id, role, reason |  |
 
 <details><summary>event: `accept_failed`</summary>
 
@@ -3040,6 +2992,9 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 | field | type | required |
 | --- | --- | --- |
+| `peer` | `string` | ✓ |
+| `conn_id` | `integer` | ✓ |
+| `role` | `string` | ✓ |
 | `version_table` | `string` | ✓ |
 
 </details>
@@ -3048,6 +3003,9 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 | field | type | required |
 | --- | --- | --- |
+| `peer` | `string` | ✓ |
+| `conn_id` | `integer` | ✓ |
+| `role` | `string` | ✓ |
 | `reason` | `string` | ✓ |
 
 </details>
@@ -3132,11 +3090,11 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | `connect_failed` | `event` | info | public | An outbound connection attempt failed | peer, error |  |
 | `connected` | `event` | info | public | An outbound connection to a peer was established | peer, conn_id |  |
 | `connection_died` | `span` |  | public | A peer connection has died | peer, conn_id, role |  |
-| `connection_died_handled` | `event` | info | public | A dead connection was reconciled with the peer's remaining state. Outcome ∈ {peer_removed, kept_for_outbound, retries_suppressed, reconnect_scheduled}. | peer, outcome |  |
+| `connection_died_handled` | `event` | info | public | A dead connection was reconciled with the peer's remaining state. Outcome ∈ {peer_removed, kept_for_outbound, kept_for_inbound}. | peer, conn_id, outcome |  |
 | `disconnect_ignored` | `event` | debug, info | public | A disconnect request could not be carried out. Reason ∈ {not_connected, connection_not_found, peer_already_removed, before_handshake, rejected_duplicate}. | peer, reason | conn_id |
 | `disconnecting` | `event` | debug, info | public | A connection is being closed on request. Direction ∈ {inbound, outbound}. | peer, conn_id, direction |  |
 | `duplicate_terminated` | `event` | info | public | A duplicate connection is terminated after its handshake completed | peer, conn_id |  |
-| `handshake_completed` | `event` | info | public | The handshake completed on a connection | peer, conn_id, role, full_duplex, advertisable |  |
+| `handshake_completed` | `event` | info | public | The handshake completed on a connection. \`peer_sharing\` ∈ {Enabled, Disabled}. \`full_duplex\` is the inverse of \`initiator_only_diffusion_mode\`. | peer, conn_id, role, full_duplex, advertisable, n2n_version, initiator_only_diffusion_mode, peer_sharing |  |
 | `inbound_refused` | `event` | info | public | An inbound handshake was refused because the inbound cap is full | peer, conn_id |  |
 | `local_use_applied` | `event` | info | public | The connection finished converging to this local use | peer, conn_id, local_use |  |
 | `remove` | `span` |  | public | A peer was removed from the manager | peer |  |
@@ -3218,6 +3176,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | field | type | required |
 | --- | --- | --- |
 | `peer` | `string` | ✓ |
+| `conn_id` | `integer` | ✓ |
 | `outcome` | `string` | ✓ |
 
 </details>
@@ -3260,6 +3219,9 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | `role` | `string` | ✓ |
 | `full_duplex` | `boolean` | ✓ |
 | `advertisable` | `boolean` | ✓ |
+| `n2n_version` | `integer` | ✓ |
+| `initiator_only_diffusion_mode` | `boolean` | ✓ |
+| `peer_sharing` | `string` | ✓ |
 
 </details>
 
@@ -3643,6 +3605,42 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 </details>
 
+## target: `amaru::setup::clock`
+
+| name | kind | levels | public | description | required fields | optional fields |
+| --- | --- | --- | --- | --- | --- | --- |
+| `drift` | `event` | warn | public | The wall clock is not trustworthy for slot timing. Reason ∈ {unsynchronized, max_error_exceeded}. | reason, max_error_millis, threshold_millis, hint |  |
+| `synchronized` | `event` | info | public | The kernel reports the wall clock as NTP-synchronized within the tolerated error bound | max_error_millis, threshold_millis |  |
+| `unknown` | `event` | warn | public | The kernel NTP state could not be queried | error |  |
+
+<details><summary>event: `drift`</summary>
+
+| field | type | required |
+| --- | --- | --- |
+| `reason` | `string` | ✓ |
+| `max_error_millis` | `integer` | ✓ |
+| `threshold_millis` | `integer` | ✓ |
+| `hint` | `string` | ✓ |
+
+</details>
+
+<details><summary>event: `synchronized`</summary>
+
+| field | type | required |
+| --- | --- | --- |
+| `max_error_millis` | `integer` | ✓ |
+| `threshold_millis` | `integer` | ✓ |
+
+</details>
+
+<details><summary>event: `unknown`</summary>
+
+| field | type | required |
+| --- | --- | --- |
+| `error` | `string` | ✓ |
+
+</details>
+
 ## target: `amaru::setup::file_descriptors`
 
 | name | kind | levels | public | description | required fields | optional fields |
@@ -3675,6 +3673,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | --- | --- | --- | --- | --- | --- | --- |
 | `consensus_died` | `event` | error | public | The consensus pipeline stopped while the node was still running |  |  |
 | `ledger_still_closing` | `event` | warn | public | Ledger cleanup is still running after the soft shutdown timeout | status, phase |  |
+| `shutdown` | `event` | info | public | The node process is stopping. Sessions still open at this line close as a restart of this process. \`reason\` ∈ {node_restart}. | reason |  |
 | `termination_signal` | `event` | warn | public | A termination signal was received; the node is shutting down |  |  |
 
 <details><summary>event: `ledger_still_closing`</summary>
@@ -3683,6 +3682,14 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | --- | --- | --- |
 | `status` | `string` | ✓ |
 | `phase` | `string` | ✓ |
+
+</details>
+
+<details><summary>event: `shutdown`</summary>
+
+| field | type | required |
+| --- | --- | --- |
+| `reason` | `string` | ✓ |
 
 </details>
 

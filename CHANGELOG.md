@@ -35,150 +35,256 @@ Other guiding principles:
   ```
 -->
 
-## v10.11.20261022 _[unreleased; planned for 2026-10-22]_
+## [v10.11.20261127](https://github.com/pragma-org/amaru/releases/tag/v10.11.20261127)
 
 ### Added
 
-- **amaru**: `amaru peer probe <TARGET>... [OPTIONS]` checks TCP connect, N2N handshake (default max version 15), tip, peer-share, and optional keep-alive ping RTT. Targets are repeated arguments: `IP:PORT`, `HOSTNAME:PORT` (A/AAAA), or a bare DNS name for CIP-0155 SRV (`_cardano._tcp.<name>`). An SRV name expands to every usable record (priority order) and each resolved peer is probed. `--timeout` (default `5s`) is a per-target wall clock from TCP connect; multi-sample `--ping` adds the inter-ping gaps to that budget. `--retry` also covers step timeouts (handshake/protocol) and wall-clock expiry; each attempt gets a fresh timeout budget. Put targets before options; optional-value flags use `=` (e.g. `--ping=5`). Use `--peer-check` to handshake each shared peer on its own session; optional extras are `ping`, `tip`, and `peer-share`.
-- **amaru**: conformance reports for uplc, uplc turbo, ledger rules and cbor decoding as release artifacts.
+- **amaru**: `amaru pool create` generates cold keys and an issue counter offline, with optional payment and owner/reward stake key pairs. Prints the pool ID and generated verification keys and addresses as JSON to stdout; payment keys without stake keys produce an enterprise address with no staking rights. Existing output files are never replaced.
+- **amaru**: generate pool cold keys and an issue counter offline with `amaru pool cold create`, then create operational certificates with `amaru pool cert create`. Keys are raw bytes; counters and certificates are binary CBOR. Legacy cardano-cli envelopes remain accepted as inputs.
+- **amaru**: `--peers-sharing-off` (`AMARU_PEERS_SHARING_OFF`) turns peer sharing off, for example on a block producer that only connects to its own relays. The node then offers peer sharing as disabled in the handshake, so it neither asks peers for addresses nor answers their requests. ([#1632](https://github.com/pragma-org/amaru/issues/1632))
+- **amaru**: `amaru transaction sign` signs binary CBOR Conway transactions offline with one or more payment, stake, or pool cold signing keys, supplied as raw 32-byte seeds or cardano-cli text envelopes.
+- **amaru-node**: embedded applications can submit transactions, inspect mempool contents, and subscribe to insertion and removal events. Slow subscribers are notified when they miss events.
+- **amaru-consensus**: `cardano_node_metrics_forks_counter` counts the times the adopted chain switched to a fork and rolled back at least one block. The metric appears after the first such switch.
+- **amaru-protocols**: the connection manager reports `cardano_node_metrics_connectionManager_duplexConns_int`, the number of connections whose handshake agreed on full duplex.
+- **amaru-consensus**: block propagation is reported with the cardano-node metric names. `cardano_node_metrics_blockfetchclient_blockdelay_real` is the time in seconds from a block's slot start to the reception of its body. `cardano_node_metrics_blockfetchclient_blockdelay_cdfOne_real`, `cdfThree_real` and `cdfFive_real` are the shares of recent blocks received within 1, 3 and 5 seconds. `cardano_node_metrics_blockfetchclient_lateblocks_counter` counts blocks received more than 5 seconds after their slot start. As in cardano-node, blocks are ignored after startup until one arrives within 20 seconds of its slot start, and every fetched block counts after that. The shares cover the last k/2 blocks. The shares appear once 45 blocks have been measured.
 
 ### Changed
 
-- **amaru-protocols**: handshake decode accepts legacy peer-sharing wire value `2` (`PeerSharingPrivate` on NtN v11/v12) as enabled, matching newer Haskell interop so gOuroboros/Dingo `QueryReply` tables no longer fail to decode.
-- **amaru-uplc**: rework uplc turbo benchmarks and uplc conformance to emit JSON results aggregated into a report. Both datasets have also been cleaned up and reorganised more logically.
+- **amaru**: block propagation lines include the block slot and height. `block.received` also includes the raw block size in bytes. `tip.adopt` includes `adopt_kind`: `roll_forward` or `fork_switch`.
+- **amaru**: `header.announced`, `block.requested`, `block.received`, and `block.adopted` are always debug, including while the node is live. `block.adopted` is recorded for every block placed on the best chain, including the blocks between a fork and the new tip. `tip.adopt` logs only the new tip: while syncing, at most one info line per second; once live, one info line per block.
+- **amaru**: `node run` logs `node.run` at info once the peer listener is bound and, when enabled, the submit API has bound. The line names this binary's version, the node-to-node versions offered, the network, and the node-to-node listen addresses. `submit_api` is the address that API bound, and is omitted when the API is disabled. Port 0 is replaced by the assigned port. A failed submit API bind does not emit this line. The versions and listen addresses are lists. The configuration dump stays on the `amaru::cli` span of the same name.
+- **amaru**: a completed handshake logs the negotiated node-to-node version, whether diffusion is initiator-only, and whether peer sharing is enabled. `connection_died_handled` includes `conn_id`. Orderly shutdown of `node run` logs `lifecycle.shutdown` with `reason=node_restart` before connections are closed.
+- **amaru**: `amaru pool schedule inspect` also reports the pool id and the epoch nonce the schedule was computed with.
+- **amaru-protocols**: `connection.handshake_refused` and `connection.handshake_query_reply` carry `peer`, `conn_id` and `role`, so a refused handshake can be traced to a remote address and a direction. ([#1634](https://github.com/pragma-org/amaru/issues/1634))
+- **amaru**: loading a legacy cardano-cli text envelope emits `envelope.legacy` under `amaru::io` at trace level with its envelope type and path, including VRF keys, certificates, and counters. Raw key and binary CBOR files do not emit this event.
 
 ### Fixed
 
-- **amaru**: `peer probe` Accept sessions offer full-duplex version data and pre-buffer both mux directions (same as an outbound node), so handshakes and follow-up tip/ping/peer-share against peers that return their local `VersionData` (for example gOuroboros/Dingo) no longer fail with `version data is not the agreed record` or an immediate mux exit.
+- **amaru-node**: mempool validation now carries each accepted transaction's ledger state into the next validation, preventing conflicting transactions from being admitted together and allowing valid transaction chains.
+- **amaru-consensus**: only block producers report `cardano_node_metrics_currentKESPeriod_int`, from the wall-clock KES period of their forging key. Relays no longer export it, so monitoring tools no longer show KES information for a node that cannot forge.
+- **amaru**: `node run` can start on macOS when the system DNS configuration includes an IPv6 nameserver with an interface suffix such as `%en0`.
+- **amaru**: `chainsync.chain_lagging` is no longer logged for a node at the tip when two checks in a row fall in a long gap between blocks. The check stays quiet once the adopted tip has reached the height of the header seen at the previous check. ([#1631](https://github.com/pragma-org/amaru/issues/1631))
+- **amaru-consensus**: chain selection breaks a tie between two tips of the same height on the VRF output of the header, as cardano-node does, instead of on the leader value derived from it. ([#1650](https://github.com/pragma-org/amaru/issues/1650))
+- **amaru-node**: the HTTP submit API rejects transaction bodies larger than 64 KiB with 413, rejects trailing CBOR data with 400, and returns 503 when the node has stopped.
+
+
+
+## [v10.11.20261112](https://github.com/pragma-org/amaru/releases/tag/v10.11.20261112)
+
+### Added
+
+- **amaru**: `amaru pool schedule inspect` exports a pool's schedule, stake share, and absolute and relative slots as JSON. It reads the nonce and stake from the chain and ledger databases, uses the selected built-in network, and formats times in the local timezone by default or UTC with `--time-utc`.
+
+### Changed
+
+- **amaru**: logging options are now scoped to `node run` and `mithril sync`. Use `--log-json`, `--log-export`, and `--log-otlp` (or `AMARU_LOG_JSON`, `AMARU_LOG_EXPORT`, and `AMARU_LOG_OTLP`); the previous option and environment names remain accepted as (now deprecated) aliases.
+- **amaru**: commands without logging options no longer emit startup filter, observability, or build-version events.
+
+### Fixed
+
+- **amaru-kernel**: support more ways to decode rational numbers for protocol versions 10 and 11.
+- **amaru-consensus**: don't revalidate invalid transactions received by the node unless the ledger tip changes.
+- **amaru-protocols**: log an invalid transaction from a peer at the `DEBUG` level.
+
+## [v10.11.20261112](https://github.com/pragma-org/amaru/releases/tag/v10.11.20261112)
+
+### Added
+
+- **amaru**: `amaru pool schedule inspect` exports a pool's schedule, stake share, and absolute and relative slots as JSON. It reads the nonce and stake from the chain and ledger databases, uses the selected built-in network, and formats times in the local timezone by default or UTC with `--time-utc`.
+
+### Changed
+
+- **amaru**: logging options are now scoped to `node run` and `mithril sync`. Use `--log-json`, `--log-export`, and `--log-otlp` (or `AMARU_LOG_JSON`, `AMARU_LOG_EXPORT`, and `AMARU_LOG_OTLP`); the previous option and environment names remain accepted as (now deprecated) aliases.
+- **amaru**: commands without logging options no longer emit startup filter, observability, or build-version events.
+
+### Fixed
+
+- **amaru-kernel**: support more ways to decode rational numbers for protocol versions 10 and 11.
+- **amaru-consensus**: don't revalidate invalid transactions received by the node unless the ledger tip changes.
+- **amaru-protocols**: log an invalid transaction from a peer at the `DEBUG` level.
+
+## [v10.11.20261105](https://github.com/pragma-org/amaru/releases/tag/v10.11.20261105)
+
+### Added
+
+- **amaru**: `amaru node run` warns at startup when the operating system does not report the wall clock as NTP-synchronized, or when its error bound exceeds 500 ms. Linux and macOS only. ([#1369](https://github.com/pragma-org/amaru/issues/1369))
+- **amaru**: block forging now selects transactions from the mempool in insertion order. A transaction is skipped when it would exceed a block constraint (maximum body size, maximum execution units, or maximum reference script size). ([#1568](https://github.com/pragma-org/amaru/pull/1568))
+- **amaru**: implement CIP-203, using producer ID 65 with a custom payload defined in [edr-040](engineering-decision-records/040-cip-0203-block-producer-identifer.md). [#1360][]
+- **amaru**: forged block headers identify Amaru and its release day in the protocol version minor, following CIP-0203 (producer id `65`, payload defined in `docs/cip-0203/README.md`). Pass `--software-tag-off` (or set `AMARU_SOFTWARE_TAG_OFF=true`) to emit the CIP-0203 opt-out value `255` instead. [#1360][]
+- **amaru**: add a new CLI dev command `software-tag` that can be used to decode a protocol version, or display the current tag this binary would forge blocks with. [#1360][]
+
+### Changed
+
+- **amaru**: incoming peer connections now listen on port 3001 by default (previously 3000). Set `--peers-listen-on` or `AMARU_PEERS_LISTEN_ON` to retain a different port.
+- **amaru**: with OpenTelemetry enabled, metrics are now exported every second by default (previously every 60 seconds), including when running interactively with the TUI. Set `OTEL_METRIC_EXPORT_INTERVAL` (milliseconds) to use a different interval. The generated environment files (`/etc/default/amaru`, `/etc/sysconfig/amaru`, `.env.example`) now list it.
+- **amaru-ledger**: the `phase_one` trace no longer has the `collateral_micros`, `collateral_return_micros` and `donation_micros` fields. Collateral checks are now timed under `inputs_micros` and `fees_micros`, the collateral return under `outputs_micros`, and the treasury donation under the new `treasury_micros` field, together with the declared treasury value check. `votes_micros` is now also recorded for transactions marked as failing phase-two validation.
+- **amaru**: block forging is no longer restricted to test networks.
+
+### Fixed
+
+- **amaru-metrics**: the `amaru_consensus_*_duration_microseconds` histograms have buckets from 0.5 ms to 30 s. They used the OpenTelemetry default boundaries (0 to 10,000), meant for milliseconds, so nearly every header and block timing fell in the overflow bucket and percentiles could not be computed.
+- **amaru-ledger**: a transaction or block carrying a witness whose verification key is not a valid Ed25519 point no longer crashes the node.
+- **amaru-ouroboros**: align leader eligibility with the Cardano node at fixed-point rounding and threshold boundaries, for both block production and header validation. ([#1577](https://github.com/pragma-org/amaru/issues/1577))
+- **amaru-ledger**: transactions whose witness set includes the datum for a collateral-return datum hash are accepted.
+- **amaru-ledger**: transactions marked as failing phase-two validation now require the same signatures and scripts for their certificates, votes and proposals as any other transaction. ([#1004][])
+- **amaru-ledger**: blocks are no longer rejected when a transaction marked as failing phase-two validation withdraws from an unregistered account, withdraws less than the full reward balance, or withdraws from an account with no DRep delegation.
+- **amaru-ledger**: accept valid reference scripts whose UPLC version is not yet executable under the current protocol, while retaining version checks during execution. But, reject unavailable Plutus version upon deserialising.
+- **amaru-kernel**: blocks and transactions that the Cardano node rejects are now rejected too, when a Plutus integer writes its bignum tag on more than one byte, when a reference script is followed by extra bytes, or when a transaction output or its redeemers write their map length on 8 bytes.
+- **amaru-kernel**: Byron addresses are rejected when their derivation path or network magic attribute is malformed, and accepted when their payload writes its array length on more bytes than needed, as the Cardano node does.
+- **amaru-kernel**: from protocol version 9, pointer addresses are rejected when the slot does not fit in 32 bits, when the transaction or certificate index does not fit in 16 bits, or when bytes follow the pointer, as the Cardano node does.
+- **amaru-protocols**: the connection manager reports `cardano_node_metrics_connectionManager_inboundConns_int`, `_outboundConns_int` and `_unidirectionalConns_int`. The gauges were defined but never recorded, so dashboards and tools such as gLiveView could not show how many peers a node is connected to.
+- **amaru-consensus**: block producers report `cardano_node_metrics_remainingKESPeriods_int`, `cardano_node_metrics_operationalCertificateStartKESPeriod_int` and `cardano_node_metrics_operationalCertificateExpiryKESPeriod_int` from their operational certificate and the wall-clock KES period, as cardano-node does. The ledger used to report `maxKESEvolutions` minus the absolute KES period, which read 0 on every public network. Nodes without forging credentials no longer export these metrics. ([#1561](https://github.com/pragma-org/amaru/issues/1561))
+- **amaru-plutus**: a transaction that runs a Plutus script is now rejected when an input, a reference input or an output is at a Byron address. ([#1550](https://github.com/pragma-org/amaru/pull/1550))
+- **amaru-plutus**: a transaction that runs a Plutus V1 script is now rejected when a reference input carries an inline datum. ([#1550](https://github.com/pragma-org/amaru/pull/1550))
+- **amaru-ledger**: a governance proposal that sets the desired number of stake pools to zero is now rejected from protocol version 11, as the Cardano node does. It used to be accepted. ([#1550](https://github.com/pragma-org/amaru/pull/1550))
+- **amaru-ledger**: a governance proposal that sets the cost of UTxO storage per byte to zero is now accepted at protocol version 9, the Conway bootstrap phase, as the Cardano node does. It used to be rejected. ([#1550](https://github.com/pragma-org/amaru/pull/1550))
+- **amaru-ledger**: a transaction spending a script-locked input by datum hash is rejected when that datum is missing from its witness set, even if a reference input carries the same datum inline.
+- **amaru-ledger**: potential integer overflow around fee and asset quantities, when summing up user-provided values.
+
+## [v10.11.20261029](https://github.com/pragma-org/amaru/releases/tag/v10.11.20261029)
+
+ ### Added
+
+- **amaru**: `amaru pool cert inspect` prints the pool ID, sequence number, KES period, and KES verification key from an operational certificate.
+- **amaru**: `amaru pool kes period` shows the current KES period and how many periods remain before key rotation is required.
+- **amaru**: `amaru pool id inspect` derives the pool ID from a cold verification key file.
+- **amaru**: `amaru pool vrf create --signing-key PATH --verification-key PATH` generates raw binary VRF keys for block production without replacing existing files. The node automatically accepts raw signing keys and cardano-cli JSON text envelopes.
+- **amaru**: `amaru pool vrf inspect --verification-key PATH` prints the VRF key hash from a raw verification key generated by `amaru pool vrf create`.
+
+### Changed
+
+- **amaru**: KES key pairs are generated with `amaru pool kes create`. The former `amaru keys kes create` command is removed.
+- **amaru**: logs, errors and `amaru dev chain dump` show stake pool IDs in bech32 (`pool1…`) rather than hex.
+- **amaru-uplc**: release builds now explicitly use the faster LGPL-licensed Malachite backend for integer arithmetic, while regular builds continue to use Dashu. See `THIRD_PARTY_NOTICES.md` for the applicable notices.
+- **amaru-uplc**: rework uplc turbo benchmarks and uplc conformance to emit JSON results aggregated into a report. Both datasets have also been cleaned up and reorganised more logically.
+- **amaru-uplc**: turn runtime arguments into a chain of pointers, rather than a vec.
+
+### Fixed
+
+- **amaru**: Linux (musl) release binaries no longer segfault at startup or shutdown. They are linked with a pinned zig 0.15.2, because zig 0.17 lets libc allocations bypass jemalloc.
+- **amaru-node**: startup reliably reports listener bind errors, including an occupied port, when the network manager exits immediately after the failed bind.
+- **amaru-ledger**: transactions whose Plutus redeemers declare execution units summing past 2^64 are rejected, instead of wrapping the totals.
+- **amaru-ledger**: reject transactions that delegate stake or votes from an unregistered stake credential, or that update an unregistered DRep.
+- **amaru-ledger**: transactions without redeemers are rejected when a collateral input lacks its owner's signature.
+- **amaru-ledger**: transactions spending a Byron redemption-address input or naming one as collateral are rejected for a missing witness.
+- **amaru-ledger**: treasury donations from transactions that fail phase-two script validation are no longer credited to the treasury.
+- **amaru-uplc**: prevent byte-string builtin results from retaining global-allocator buffers after an evaluation arena is reset, reducing memory growth across repeated script evaluations.
+- **amaru-uplc**: optimize out unnecessary allocations of empty vectors.
 - **amaru-kernel**: fixed the decoding of port, constitution, `invalid_transactions` and `pool_metadata` content hash.
 - **amaru-uplc**: move machine version checks to parsing-time instead of execution-time to match Haskell's behavior.
 - **amaru-uplc**: fix 'is_constr_case_available' check wrongly assuming min protocol version 10.
-- **amaru-uplc**: refresh cost models and associate them to _semantics_ instead of _plutus version_.
-- **amaru-kernel**: by definition, a transaction output cannot be at a reward address.
+- **amaru-uplc**: lazily discharge UPLC machine final value, avoiding extra (unpaid) runtime cost when not needed.
+- **amaru-ledger**: a transaction whose fee or outputs add up to 2^63 lovelace or more is rejected as not value-conserved, instead of crashing the node.
+- **amaru-kernel**: implement the same faulty logic as the Haskell node for decoding invalid transactions in Conway.
+- **amaru-kernel**: check the uniqueness of the Plutus scripts during decoding.
 
-## v10.11.20261015 _[unreleased; planned for 2026-10-15]_
+## [v10.11.20261022](https://github.com/pragma-org/amaru/releases/tag/v10.11.20261022)
 
 ### Added
 
-- **amaru-tui**: double-click a value to copy it, or drag across a row to copy those characters. A peer address copies as `ip:port`. The screen stays still during the drag. On this Mac the text goes to the clipboard. Over tmux it also goes to the tmux paste buffer.
-- **amaru**: `amaru keys kes create --signing-key PATH --verification-key PATH` generates cardano-cli compatible KES key files without replacing existing files.
 - **amaru**: `--log-output PATH:FILTER` (or `AMARU_LOG_OUTPUT`) writes an extra log file without replacing the terminal, the TUI, or OpenTelemetry. Repeat the flag for more files. The value is split at the first colon. A path ending in `.ndjson` uses the same JSON format as `--with-json-traces`, one object per line; any other path is text. Span close lines include busy and idle time. `amaru --log-output effects.ndjson:amaru_pure_stage::effect=debug node run` records how long each external effect runs.
-  `try_setup_observability` and `setup_observability` take those file specs as an extra argument.
-- **amaru**: header forward, fetch wait, block fetch, and fork switch are spans on `amaru::network`, parented on the `roll_forward.process` span. Blockperf lines for a header carry that span's trace id. A rejected header logs its lifecycle once.
+- **amaru**: `amaru dev env generate` to generate a (curated) list of environment variables available for Amaru main commands, acting as a configuration file.
 - **amaru**: `amaru keys kes create --signing-key PATH --verification-key PATH` generates raw binary KES key files without replacing existing files. Use `--key-format=compatible` for cardano-cli JSON text envelopes. The node accepts either KES signing-key format automatically.
-- **amaru**: `amaru keys kes create --signing-key PATH --verification-key PATH` generates raw binary KES key files without replacing existing files. The node also accepts legacy cardano-cli KES signing-key text envelopes.
+- **amaru**: `snapshot epochs` lists available starting epochs from published bootstrap snapshots, in ascending order, for use with `node bootstrap --epoch`.
+- **amaru**: conformance reports for uplc, uplc turbo, ledger rules and cbor decoding as release artifacts.
+- **amaru**: header forward, fetch wait, block fetch, and fork switch are spans on `amaru::network`, parented on the `roll_forward.process` span. Blockperf lines for a header carry that span's trace id. A rejected header logs its lifecycle once.
+- **amaru**: on preprod, preview, and other testnets, `amaru node run` forges blocks when given `--operator-kes`, `--operator-vrf`, and `--operator-cert` (unencrypted cardano-cli files). Mainnet refuses those flags. Omitting them leaves the node a follower. Startup fails when the certificate's cold signature does not verify, or when its sequence number is not the chain's counter for that pool or exactly one ahead.
+- **amaru-bootstrap**: embedding applications can observe canonical bootstrap stages through a public API.
 - **amaru-node**: Mithril sync shows block ingestion count, speed, and estimated time remaining in the terminal.
+- **amaru-node**: embedding applications can run cancellable Mithril synchronization through a public API.
+- **amaru-pure-stage**: a stage can try to send without waiting (`Queued`, `Full`, or `Gone`), and each stage can set its own mailbox size. The default stays 10. A call reports `NotAdmitted` when the deadline fired before the request was queued, and `TimedOut` when the request was queued and no reply came before the deadline.
+- **amaru-tui**: double-click a value to copy it, or drag across a row to copy those characters. A peer address copies as `ip:port`. The screen stays still during the drag. On this Mac the text goes to the clipboard. Over tmux it also goes to the tmux paste buffer.
 
 ### Changed
 
+- **amaru**: Debian and RPM environment files now list every supported node setting with its description, default, and expected type.
+- **amaru**: a connection reports the remote peer's temperature (`none`, `maintenance`, or `diffusion`) when it changes, and the `connected` trace includes the local temperature. A share reply includes this node's listen address. A duplex inbound connection at maintenance runs peer-sharing. A peer that stays silent after a non-blocking transaction-id request is disconnected.
+- **amaru**: a connection with nothing running locally and no remote initiator protocols is closed. A one-way connection that has already shown a remote initiator closes on the next cold round. Until that first initiator, and for a duplex connection, both sides stay up for 30 seconds after they go cold. Chain-sync `RequestNext` counts as the remote peer running chain-sync, the same as finding an intersection.
+- **amaru**: a failed outbound connection attempt times out after 2 seconds. Each failure adds a large connection penalty, so healthier peers are dialed first. When no healthier peer can fill an open slot, the penalized peer is dialed anyway. A peer is not dialed again within 2 seconds of a connect attempt or a connection failure. ([#1428](https://github.com/pragma-org/amaru/issues/1428))
 - **amaru**: align command-line with the guidelines from EDR-0019; as a consequence, many options (and their corresponding environment variables) have been renamed. However, aliases are in place so that existing scripts or usage of Amaru should keep working. Yet, old options and variables are now deprecated and will be remove in the future.
+- **amaru**: block fetch asks further peers 30ms, 80ms, and 150ms after the first request, until every block in that request has arrived. A peer that returns only a prefix does not stop the later asks, and a slow first announcer no longer waits out the 5s fetch timeout before anyone else is asked. ([#1423](https://github.com/pragma-org/amaru/issues/1423))
+- **amaru**: chainsync roll-forward completion is included in debug traces, with the header height and the peer's tip height.
+- **amaru**: completed terminal progress bars disappear and are replaced by a log summarizing the completed work.
+- **amaru**: outbound connections bind to the listen port. `--peers-ephemeral-outbound-port` leaves the local port to the kernel. If the listen port cannot be reused, the connect falls back to an ephemeral port.
 - **amaru**: remove legacy commands that were deprecated and hidden away months ago.
-- **amaru**: the operational certificate for block forging is passed with `--operator-cert` (or `AMARU_OPERATOR_CERT`). The legacy `--operational-certificate` and `AMARU_OPERATIONAL_CERTIFICATE` are still accepted.
 - **amaru**: the connection manager and peer selection each keep one extra mailbox slot per allowed upstream and downstream peer, on top of the default of 10. The mux mailbox holds 24 messages. The chain-sync initiator mailbox holds the pipeline depth plus 4. A block-fetch handler mailbox stays at 10 unless its pipeline is deeper than 3.
 - **amaru**: the connection manager refuses a new inbound handshake once `max_inbound` live inbound connections exist. The default is 10, and the node sets it from the downstream peer target.
+- **amaru**: the operational certificate for block forging is passed with `--operator-cert` (or `AMARU_OPERATOR_CERT`). The legacy `--operational-certificate` and `AMARU_OPERATIONAL_CERTIFICATE` are still accepted.
+- **amaru-kernel**: use RustCrypto hash implementations for BLAKE2b, SHA-2, SHA-3, Keccak, and RIPEMD.
+- **amaru-protocols**: block-fetch peer timeouts are logged as warnings instead of errors.
+- **amaru-tui**: each chainsync peer row shows the signed gap from that peer's latest roll-forward (`ChainSync`) and advertised tip (`Adopted`) to this node's adopted height. Positive means the peer is ahead.
+- **amaru-tui**: each peer row shows a header announcement score. The first peer to announce a header scores 6, the second scores 3, and the third scores 1.
 - **amaru-tui**: the peer table's Adopt column is the time from receiving the block to adopting it. Each peer row shows the share of recent live arrivals within 1s, 3s, and 5s.
 - **amaru-tui**: the peers title shows maintenance peers as a dimmer `+N` after each diffusion count, as in `10+3 up / 8+1 dn`. A side with no maintenance peers shows only the diffusion count.
-- **amaru-tui**: each peer row shows a header announcement score. The first peer to announce a header scores 6, the second scores 3, and the third scores 1.
-- **amaru-tui**: each chainsync peer row shows the signed gap from that peer's latest roll-forward (`ChainSync`) and advertised tip (`Adopted`) to this node's adopted height. Positive means the peer is ahead.
-- **amaru**: chainsync roll-forward completion is included in debug traces, with the header height and the peer's tip height.
-- **amaru**: a connection reports the remote peer's temperature (`none`, `maintenance`, or `diffusion`) when it changes, and the `connected` trace includes the local temperature. A share reply includes this node's listen address. A duplex inbound connection at maintenance runs peer-sharing. A peer that stays silent after a non-blocking transaction-id request is disconnected.
-- **amaru**: outbound connections bind to the listen port. `--peers-ephemeral-outbound-port` leaves the local port to the kernel. If the listen port cannot be reused, the connect falls back to an ephemeral port.
-- **amaru**: a connection with nothing running locally and no remote initiator protocols is closed. A one-way connection that has already shown a remote initiator closes on the next cold round. Until that first initiator, and for a duplex connection, both sides stay up for 30 seconds after they go cold. Chain-sync `RequestNext` counts as the remote peer running chain-sync, the same as finding an intersection.
+- **amaru-uplc**: rework uplc turbo benchmarks and uplc conformance to emit JSON results aggregated into a report. Both datasets have also been cleaned up and reorganised more logically.
+
+### Removed
+
+- **amaru**: remove the `amaru dev ledger` command group, including `convert`, `states`, `nonces`, and the hidden `reset` command. Use `amaru node rollback --epoch` to reset to an epoch.
 
 ### Fixed
 
-- **amaru**: ledger shutdown warns after 10 seconds and waits up to 60 seconds by default. Timeouts identify pending work, and embedders can retry cleanup before reusing stores.
-- **amaru-tui**: on a large terminal the dashboard keeps the full height and uses at most 65,536 characters. The columns past that stay blank.
+- **amaru**: `amaru mithril sync` requires `--network` or `AMARU_NETWORK`; it no longer defaults to preprod.
+- **amaru**: `cardano-cli ping` from cardano-cli 11.2 onwards completes the handshake again. That client offers node-to-node version 16 alongside versions 14 and 15; version 16 is kept as raw CBOR and the node still agrees version 15. ([#1425](https://github.com/pragma-org/amaru/issues/1425))
+- **amaru**: `chainsync.chain_lagging` is logged when near-now headers have been arriving for a minute and the adopted tip is not getting closer to the wall clock. It stays quiet while sync is still adopting faster than 10 blocks per second, including while sync is finishing. ([#1396](https://github.com/pragma-org/amaru/issues/1396))
+- **amaru**: a VRF signing key from `cardano-cli conway node key-gen-VRF` loads. The file is the 32-byte seed followed by the verification key.
+- **amaru**: a block fetch that cannot hand its request to a peer now hits that request's timeout and continues, instead of waiting forever and leaving the node stuck. ([#1453][])
 - **amaru**: a fork switch logs each block it adopts. Those blocks, other than the new tip, are recorded as validated headers, so a later chain prune does not report them as pruned.
-- **amaru**: startup no longer logs `db_chain.initialize` when the chain store does not contain the ledger tip. The process still exits with the mismatch error.
-- **amaru**: the trace catalog describes an unknown pool retirement, an unknown reward reset, a DRep registration without a deposit, an unknown DRep removal, and an unknown DRep expiry refresh as those skips.
 - **amaru**: a fork switch that is replaced reports its own duration. A different fork's span is no longer reused.
-- **amaru-tui**: a chainsync roll-forward replaces that peer's advertised tip, including when the new tip is lower. A tip one block behind the header it just sent still shows the header height.
-- **amaru**: adopting a block records its header lifecycle as valid. A chain-selection notice that is still queued when the node stops no longer leaves that block without one.
-- **amaru-tui**: the peers view keeps one row per live connection, including use reported before that connection is adopted. A closed connection is removed.
-- **amaru**: the death of an outbound bearer rejected as a duplicate no longer counts as a failed dial, and does not add connection malus, while that peer still has a live connection.
+- **amaru**: a notice that an old connection died is not counted as a failed dial when a later dial to that peer is already in progress.
 - **amaru**: a peer that does not answer a share request within 60 seconds drops that connection. The node does not ask again on it.
+- **amaru**: adopting a block records its header lifecycle as valid. A chain-selection notice that is still queued when the node stops no longer leaves that block without one.
+- **amaru**: after a chain switch, a block forged in the adopted block's slot extends that block's parent.
+- **amaru**: block fetch reads which connections may initiate from the peer resource. A connection no longer sends that fact to the connection manager, so a full tip burst cannot deadlock the two.
+- **amaru**: block propagation can be followed on its own. `AMARU_LOG=off,amaru::blockperf=info` prints, for each block, the first three peers that announced the header (`header.announced`, with rank), the peers asked for the body (`block.requested`), each peer that delivered the body in arrival order (`block.received`), and local adoption (`block.adopted`). The logging is at DEBUG level while syncing. ([#1396](https://github.com/pragma-org/amaru/issues/1396))
 - **amaru**: chainsync stops when a peer has no intersection, and when a peer rolls back to a point this node does not have. The rollback waits 180 seconds before that peer is used upstream again. Neither case bans the peer.
+- **amaru**: ledger shutdown warns after 10 seconds and waits up to 60 seconds by default. Timeouts identify pending work, and embedders can retry cleanup before reusing stores.
 - **amaru**: once a demotion period has elapsed, peer selection clears it even when the upstream slots are full, and does not keep running a full selection round every second.
 - **amaru**: only a failed connect or a dial that never finishes holds off the next dial. Starting a dial, or a connection that closed, does not. A replacement dial after a close is not cancelled when that same close is seen again.
-- **amaru**: a notice that an old connection died is not counted as a failed dial when a later dial to that peer is already in progress.
-- **amaru**: block fetch reads which connections may initiate from the peer resource. A connection no longer sends that fact to the connection manager, so a full tip burst cannot deadlock the two.
-- **amaru-protocols**: fixed transition of the initiator from Diffusion to Maintenance so that churned connections are not forcibly closed.
-- **amaru**: `amaru mithril sync` requires `--network` or `AMARU_NETWORK`; it no longer defaults to preprod.
-- **amaru-mithril**: snapshot downloads use less CPU to track progress as the number of immutable files grows.
-- **amaru-ledger**: DReps registered and deregistered within one block no longer produce spurious "unknown drep" errors during persistence.
-
-## v10.11.20261008 _[unreleased; planned for 2026-10-08]_
-
-### Added
-
-- **amaru**: `snapshot epochs` lists available starting epochs from published bootstrap snapshots, in ascending order, for use with `node bootstrap --epoch`.
-- **amaru-pure-stage**: a stage can try to send without waiting (`Queued`, `Full`, or `Gone`), and each stage can set its own mailbox size. The default stays 10. A call reports `NotAdmitted` when the deadline fired before the request was queued, and `TimedOut` when the request was queued and no reply came before the deadline.
-
-### Changed
-
-- **amaru**: completed terminal progress bars disappear and are replaced by a log summarizing the completed work.
-- **amaru-protocols**: block-fetch peer timeouts are logged as warnings instead of errors.
-
-### Fixed
-
-- **amaru**: a block fetch that cannot hand its request to a peer now hits that request's timeout and continues, instead of waiting forever and leaving the node stuck. ([#1453][])
+- **amaru**: report errors on stderr when tracing isn't available on specific commands.
+- **amaru**: starting with many upstream peers no longer panics when connection attempts fail together, or when many name lookups fail or many peers are demoted at the same time. ([#1428](https://github.com/pragma-org/amaru/issues/1428))
+- **amaru**: startup no longer logs `db_chain.initialize` when the chain store does not contain the ledger tip. The process still exits with the mismatch error.
+- **amaru**: the death of an outbound bearer rejected as a duplicate no longer counts as a failed dial, and does not add connection malus, while that peer still has a live connection.
+- **amaru**: the trace catalog describes an unknown pool retirement, an unknown reward reset, a DRep registration without a deposit, an unknown DRep removal, and an unknown DRep expiry refresh as those skips.
+- **amaru-consensus**: a node whose ledger and chain store are both still at origin no longer stops block fetch during startup recovery. Recovery still stops when the ledger is at origin but the chain store already has a candidate.
+- **amaru-kernel**: by definition, a transaction output cannot be at a reward address.
 - **amaru-kernel**: fix some decoding gaps and made all the decoders conformant w.r.t the [`cbor-dataset` repository](https://github.com/r2rationality/cardano-cbor-dataset/pull/1).
+- **amaru-kernel**: fixed the decoding of port, constitution, `invalid_transactions` and `pool_metadata` content hash.
 - **amaru-kernel**: fixed the ordering of multi assets.
+- **amaru-ledger**: DReps registered and deregistered within one block no longer produce spurious "unknown drep" errors during persistence.
+- **amaru-mithril**: snapshot downloads use less CPU to track progress as the number of immutable files grows.
+- **amaru-node**: `amaru mithril sync --until-slot` downloads immutable files only through the chunk containing the requested slot.
+- **amaru-node**: `amaru mithril sync` can resume from stores created by `amaru node bootstrap`, including stores whose chain has no adopted best tip yet.
+- **amaru-node**: node startup rejects incompatible ledger and adopted-chain tips and reports that recovery or rebootstrap is required.
 - **amaru-node**: shutdown cancels and joins the rewards worker before reporting cleanup complete. A worker that cannot stop within the ledger shutdown timeout reports incomplete cleanup.
+- **amaru-node**: startup fails when the chain store is missing the ledger tip header. A bootstrap snapshot stores that tip without its parent block. Forging in the snapshot tip's own slot is skipped when that parent header is absent.
 - **amaru-node**: startup reports ledger lock contention separately from other `LOCK` file errors, retains the underlying error for embedders, and identifies whether a read-only check or writable open failed. Lock errors no longer suggest deleting the `LOCK` file.
+- **amaru-protocols**: BlockFetch rejects requests whose endpoint slot does not match the requested block hash.
+- **amaru-protocols**: a connection stays up when a peer starts a mini-protocol this node will serve before that protocol's handler is registered. On a connection this node accepted, that includes a handshake that arrives before the handshake handler is registered.
+- **amaru-protocols**: chainsync no longer closes the connection when a peer pipelines headers. The ingress buffer for that protocol was 5760 bytes (the handshake and peer-sharing limit) instead of 462000 bytes. Block-fetch, tx-submission, and keep-alive now use the same ingress limits as cardano-node.
+- **amaru-protocols**: fixed transition of the initiator from Diffusion to Maintenance so that churned connections are not forcibly closed.
 - **amaru-stores**: immutable epoch snapshots allow concurrent readers, avoiding database lock failures during restarts and bootstrap handoffs.
+- **amaru-tui**: a chainsync roll-forward replaces that peer's advertised tip, including when the new tip is lower. A tip one block behind the header it just sent still shows the header height.
+- **amaru-tui**: on a large terminal the dashboard keeps the full height and uses at most 65,536 characters. The columns past that stay blank.
+- **amaru-tui**: the peers view keeps one row per live connection, including use reported before that connection is adopted. A closed connection is removed.
 - **amaru-uplc**: bound `writeBits` input at pv11.
 - **amaru-uplc**: correctly cost strings at pv10.
 - **amaru-uplc**: do not allow case on constants at v10.
 - **amaru-uplc**: do not run scripts with disallowed plutus language versions.
 - **amaru-uplc**: evaluate `shiftByteString` and `rotateByteString` when arg is outside i64 bounds at pv10.
+- **amaru-uplc**: fix 'is_constr_case_available' check wrongly assuming min protocol version 10.
 - **amaru-uplc**: fix a costing bug when working with some polymorphic types.
 - **amaru-uplc**: fix a panic when shiftByteString is called with a whole byte shift.
+- **amaru-uplc**: lazily size builtin arguments depending on the costing function; instead of systematically doing it upfront. Mean and median VM execution time reduced by ~20% thanks to this.
+- **amaru-uplc**: move machine version checks to parsing-time instead of execution-time to match Haskell's behavior.
 - **amaru-uplc**: prevent a crash by wrapping negative consByteString input modulo 256 for Plutus V1/v2. This matches the Haskell behavior.
 - **amaru-uplc**: prevent a crash when using integers outside [0, 2^64) in constrData.
+- **amaru-uplc**: refresh cost models and associate them to _semantics_ instead of _plutus version_.
 - **amaru-uplc**: reject flat encoded values with extraneous tags.
 - **amaru-uplc**: reject out of range indexByteString and indexArray indices.
-- **amaru-uplc**: saturate dropList cost instead of panicking beyond a u64.
-
-## v10.11.20261001 _[unreleased; planned for 2026-10-01]_
-
-### Added
-
-- **amaru**: on preprod, preview, and other testnets, `amaru node run` forges blocks when given `--operator-kes`, `--operator-vrf`, and `--operator-cert` (unencrypted cardano-cli files). Mainnet refuses those flags. Omitting them leaves the node a follower. Startup fails when the certificate's cold signature does not verify, or when its sequence number is not the chain's counter for that pool or exactly one ahead.
-- **amaru-bootstrap**: embedding applications can observe canonical bootstrap stages through a public API.
-- **amaru-node**: embedding applications can run cancellable Mithril synchronization through a public API.
-- **amaru**: `amaru dev env generate` to generate a (curated) list of environment variables available for Amaru main commands, acting as a configuration file.
-
-### Changed
-
-- **amaru**: a failed outbound connection attempt times out after 2 seconds. Each failure adds a large connection penalty, so healthier peers are dialed first. When no healthier peer can fill an open slot, the penalized peer is dialed anyway. A peer is not dialed again within 2 seconds of a connect attempt or a connection failure. ([#1428](https://github.com/pragma-org/amaru/issues/1428))
-- **amaru**: block fetch asks further peers 30ms, 80ms, and 150ms after the first request, until every block in that request has arrived. A peer that returns only a prefix does not stop the later asks, and a slow first announcer no longer waits out the 5s fetch timeout before anyone else is asked. ([#1423](https://github.com/pragma-org/amaru/issues/1423))
-- **amaru**: Debian and RPM environment files now list every supported node setting with its description, default, and expected type.
-- **amaru-kernel**: use RustCrypto hash implementations for BLAKE2b, SHA-2, SHA-3, Keccak, and RIPEMD.
-
-### Fixed
-
-- **amaru**: a VRF signing key from `cardano-cli conway node key-gen-VRF` loads. The file is the 32-byte seed followed by the verification key.
-- **amaru-protocols**: chainsync no longer closes the connection when a peer pipelines headers. The ingress buffer for that protocol was 5760 bytes (the handshake and peer-sharing limit) instead of 462000 bytes. Block-fetch, tx-submission, and keep-alive now use the same ingress limits as cardano-node.
-- **amaru-protocols**: a new connection no longer drops when the peer's first chainsync (and other mini-protocol) segments arrive in the same burst as the handshake accept. Those segments are held until the handlers are registered, instead of being rejected as an unknown protocol.
-- **amaru-consensus**: a node whose ledger and chain store are both still at origin no longer stops block fetch during startup recovery. Recovery still stops when the ledger is at origin but the chain store already has a candidate.
-- **amaru**: starting with many upstream peers no longer panics when connection attempts fail together, or when many name lookups fail or many peers are demoted at the same time. ([#1428](https://github.com/pragma-org/amaru/issues/1428))
-- **amaru**: `cardano-cli ping` from cardano-cli 11.2 onwards completes the handshake again. That client offers node-to-node version 16 alongside versions 14 and 15; version 16 is kept as raw CBOR and the node still agrees version 15. ([#1425](https://github.com/pragma-org/amaru/issues/1425))
-- **amaru**: block propagation can be followed on its own. `AMARU_LOG=off,amaru::blockperf=info` prints, for each block, the first three peers that announced the header (`header.announced`, with rank), the peers asked for the body (`block.requested`), each peer that delivered the body in arrival order (`block.received`), and local adoption (`block.adopted`). The logging is at DEBUG level while syncing. ([#1396](https://github.com/pragma-org/amaru/issues/1396))
-- **amaru**: `chainsync.chain_lagging` is logged when near-now headers have been arriving for a minute and the adopted tip is not getting closer to the wall clock. It stays quiet while sync is still adopting faster than 10 blocks per second, including while sync is finishing. ([#1396](https://github.com/pragma-org/amaru/issues/1396))
-- **amaru-node**: `amaru mithril sync` can resume from stores created by `amaru node bootstrap`, including stores whose chain has no adopted best tip yet.
-- **amaru-node**: `amaru mithril sync --until-slot` downloads immutable files only through the chunk containing the requested slot.
-- **amaru-node**: node startup rejects incompatible ledger and adopted-chain tips and reports that recovery or rebootstrap is required.
-- **amaru-protocols**: BlockFetch rejects requests whose endpoint slot does not match the requested block hash.
-- **amaru-protocols**: a connection stays up when a peer starts a mini-protocol this node will serve before that protocol's handler is registered. On a connection this node accepted, that includes a handshake that arrives before the handshake handler is registered.
-- **amaru-node**: startup fails when the chain store is missing the ledger tip header or that header's parent.
-- **amaru**: after a chain switch, a block forged in the adopted block's slot extends that block's parent.
-- **amaru-node**: startup fails when the chain store is missing the ledger tip header. A bootstrap snapshot stores that tip without its parent block. Forging in the snapshot tip's own slot is skipped when that parent header is absent.
-- **amaru**: report errors on stderr when tracing isn't available on specific commands.
-- **amaru-uplc**: lazily size builtin arguments depending on the costing function; instead of systematically doing it upfront. Mean and median VM execution time reduced by ~20% thanks to this.
 - **amaru-uplc**: reject out-of-range integer arguments to arithmetic Plutus builtins under the current ledger semantics, matching the Cardano reference evaluator.
 - **amaru-uplc**: reject weak Ed25519 identity tuples and uncompressed secp256k1 public keys in Plutus signature builtins.
+- **amaru-uplc**: saturate dropList cost instead of panicking beyond a u64.
 
 ## [v10.11.20260925](https://github.com/pragma-org/amaru/releases/tag/v10.11.20260925)
 
@@ -218,7 +324,6 @@ Other guiding principles:
 
 - **amaru**: make Mithril synchronization resume safely from verified immutable files and reject stale snapshots before replay.
 - **amaru**: on restart, blocks that an earlier run marked invalid are re-validated. A false reject no longer leaves the node idle on a shorter stored chain while replay of the honest chain is ignored as duplicate headers.
-- **amaru-kernel**: deeply nested native scripts no longer crash the node while their block is decoded.
 - **amaru-kernel**: recursive data types (`NativeScript`, `PlutusData`, `Metadatum`) are now stack-safe and do not cause stack overflow when decoding deeply nested structures.
 - **amaru-kernel**: reject Plutus data byte strings and bignum payloads longer than 64 bytes, in a definite-length encoding or in any chunk of an indefinite-length one.
 - **amaru-kernel**: reject block headers whose KES signature is not exactly 448 bytes.
@@ -377,7 +482,6 @@ Other guiding principles:
 - **amaru-bootstrap**: new crate owning cold-start snapshot download/import (S3/CDN, archives, chain-store seeding). Product CLI re-exports it for compatibility.
 - **amaru-observability**: shared `TelemetryCaptureLayer` / `subscribe_telemetry` for schema-oriented in-process event subscription (used by the TUI and embedders).
 - **amaru-ledger**: `LedgerObservers` with `on_block` / `LedgerBlockEvent` (adopt + tip-first undo on successful fork switch) and opt-in `on_ledger_snapshot` (full `StakeSummary` by reference before slim in-memory retention).
-- **amaru-observability**: schema field transport now preserves JSON primitives (`bool`/`number`/`string`) and encodes other values as CBOR (`record_bytes`); console/JSON layers decode CBOR for structured output (including real JSON arrays/objects). OTEL logs use a project-owned bridge that maps CBOR fields to nested `AnyValue` maps/lists rather than opaque bytes.
 - **amaru-consensus**: add more debug events for the txsubmission stage ([#1173](https://github.com/pragma-org/amaru/issues/1173))
 
 ### Changed
@@ -436,7 +540,6 @@ Other guiding principles:
 - **amaru-ledger**: populate `recently_pruned_proposals` when importing a cardano-node snapshot.
 - **amaru-ledger**: debit the treasury when enacted withdrawals are paid out at the epoch boundary ([#1118][])
 - **amaru-ledger**: preserve the `Ratified` status of proposals pruned during ratification ([#1118][])
-- **amaru-kernel**: reduce memory footprint of various types on the critical path.
 - **amaru-ledger**: when a leader changes it reward account, the rewards owed to the previous account must return to the treasury ([#1125](https://github.com/pragma-org/amaru/pull/1125)).
 - **amaru-consensus**: fix peer_selection to only schedule a single cool-down timer and thus properly bound priority mailbox usage. ([#1112](https://github.com/pragma-org/amaru/issues/1112))
 - **amaru-ledger**: validate provided treasury value matches actual treasury value (ConwayTreasuryValueMismatch) ([#1025][], [#888][])
@@ -465,7 +568,6 @@ Other guiding principles:
 - **amaru-ledger**: track account unregistrations to avoid O(n) scan on all accounts during epoch transition calculations.
 - **amaru-ledger**: add phase-one conformance coverage for `TooManyCollateralInputs`, `ScriptsNotPaidUTxO` and `IncorrectTotalCollateralField`, and move the fixture that was filed under `InsufficientCollateral` while expecting `ValueNotConservedUTxO` to the directory matching its predicate.
 - **amaru**: consolidate the monitoring stack.
-- **amaru-consensus**: skip the validation of headers whose evolved nonces are already stored, to avoid unnecessary rechecks when getting the same header from different peers. ([#1087][])
 
 ### Fixed
 
@@ -496,8 +598,6 @@ Other guiding principles:
 
 - **amaru**: no more `--force` flag on `node bootstrap`; if chain or ledger directories already exist, bootstrap aborts and asks the operator to remove them manually. ([#1062](https://github.com/pragma-org/amaru/pull/1062))
 - **amaru**: no more separate `amaru-ledger` binary; associated commands have been moved into the main `amaru` binary under `amaru dev ledger`. ([#1064](https://github.com/pragma-org/amaru/pull/1064))
-
-- **amaru-ledger**: add stateful checks on withdrawals (drep delegation requirements + existence of credentials) ([#1011][], [#890][])
 
 ### Fixed
 
@@ -541,10 +641,6 @@ Other guiding principles:
 ### Added
 
 - **amaru-ledger**: keep treasury donations as first-class ledger state, so protocol pots and derived summaries retain the corresponding accounting information. ([#1010][])
-- **amaru-ledger**: validate the minimum transaction fee during phase-one. ([#820][])
-- **amaru-ledger**: enforce the per-transaction and per-block limits on the total size of reference scripts. ([#820][])
-
-## [v10.10.20260709](https://github.com/pragma-org/amaru/releases/tag/v10.10.20260709)
 
 ### Changed
 
@@ -653,6 +749,7 @@ Other guiding principles:
 [#988]: https://github.com/pragma-org/amaru/pull/988
 [#996]: https://github.com/pragma-org/amaru/pull/996
 [#1000]: https://github.com/pragma-org/amaru/pull/1000
+[#1004]: https://github.com/pragma-org/amaru/issues/1004
 [#1005]: https://github.com/pragma-org/amaru/pull/1005
 [#1009]: https://github.com/pragma-org/amaru/pull/1009
 [#1010]: https://github.com/pragma-org/amaru/pull/1010
@@ -694,4 +791,5 @@ Other guiding principles:
 [#1138]: https://github.com/pragma-org/amaru/pull/1138
 [#1139]: https://github.com/pragma-org/amaru/pull/1139
 [#1143]: https://github.com/pragma-org/amaru/pull/1143
+[#1360]: https://github.com/pragma-org/amaru/issues/1360
 [#1453]: https://github.com/pragma-org/amaru/issues/1453

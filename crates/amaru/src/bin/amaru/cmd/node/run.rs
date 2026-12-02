@@ -15,6 +15,7 @@
 use std::{
     collections::BTreeSet,
     io::{IsTerminal, Write},
+    net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -29,11 +30,13 @@ use amaru::{
     metrics::track_system_metrics,
     version,
 };
-use amaru_kernel::{ByteSize, EraHistory, GlobalParameters, NetworkName, PEER_SNAPSHOT_NETWORKS, utils::duration};
+use amaru_kernel::{
+    ByteSize, EraHistory, GlobalParameters, NetworkName, PEER_SNAPSHOT_NETWORKS, SoftwareTag, utils::duration,
+};
 use amaru_mempool::MempoolConfig;
 use amaru_metrics::Meter;
 use amaru_node::{
-    DEFAULT_PEERS_MAX_DOWNSTREAM, DEFAULT_PEERS_MAX_UPSTREAM,
+    DEFAULT_PEERS_MAX_DOWNSTREAM, DEFAULT_PEERS_MAX_UPSTREAM, MempoolServices,
     peer_snapshot::{embedded_configs_commit, load_embedded_peer_snapshot, load_peer_snapshot},
     stages::{
         build_node::build_and_run_node,
@@ -41,9 +44,8 @@ use amaru_node::{
     },
 };
 use amaru_observability::{error, info, info_record, info_span, warn};
-use amaru_ouroboros::MempoolMsg;
-use amaru_protocols::tx_submission::ResponderParams;
-use amaru_pure_stage::{Sender, trace_buffer::TraceBuffer};
+use amaru_protocols::{protocol_messages::version_number::VersionNumber, tx_submission::ResponderParams};
+use amaru_pure_stage::trace_buffer::TraceBuffer;
 use amaru_stores::rocksdb::RocksDbConfig;
 use amaru_tui as tui;
 use anyhow::{Context, anyhow};
@@ -98,8 +100,7 @@ pub struct Args {
 
     /// KES signing key, as raw bytes (legacy cardano-cli `kes.skey` text envelopes are also accepted).
     ///
-    /// Together with `--operator-vrf` and `--operator-cert`, the node forges
-    /// blocks. Preprod, preview, and other testnets only. Mainnet refuses these flags.
+    /// Together with `--operator-vrf` and `--operator-cert`, the node forges blocks.
     #[arg(
         long,
         value_name = amaru::value_names::FILEPATH,
@@ -110,7 +111,7 @@ pub struct Args {
     )]
     operator_kes: Option<PathBuf>,
 
-    /// Operational certificate, as an unencrypted cardano-cli `node.cert` text envelope.
+    /// Operational certificate, as binary CBOR or a legacy cardano-cli `node.cert` text envelope.
     ///
     /// The file includes the cold verification key. No separate cold-key file is read.
     #[arg(
@@ -123,7 +124,7 @@ pub struct Args {
     )]
     operator_cert: Option<PathBuf>,
 
-    /// VRF signing key, as an unencrypted cardano-cli `vrf.skey` text envelope.
+    /// VRF signing key, as a raw 32-byte seed or an unencrypted cardano-cli `vrf.skey` text envelope.
     #[arg(
         long,
         value_name = amaru::value_names::FILEPATH,
@@ -133,6 +134,18 @@ pub struct Args {
         alias = "vrf-signing-key-file",
     )]
     operator_vrf: Option<PathBuf>,
+
+    /// Mark forged blocks as opted out of CIP-0203 producer identification, instead of naming
+    /// Amaru and its release day.
+    #[arg(
+        long,
+        env = amaru::env_vars::SOFTWARE_TAG_OFF,
+        action = ArgAction::SetTrue,
+        default_value_t = false,
+        display_order = 0,
+        help_heading = "Block forging options",
+    )]
+    software_tag_off: bool,
 
     /// Upstream peer addresses to synchronize from.
     ///
@@ -216,6 +229,21 @@ pub struct Args {
     )]
     peers_removal_cooldown: Duration,
 
+    /// Do not share peer addresses with peers, nor ask them for theirs.
+    ///
+    /// For a block producer that connects only to its own relays (`--peer`). Sharing is turned
+    /// off in the handshake, so peers do not send share requests either.
+    #[arg(
+        long,
+        env = amaru::env_vars::PEERS_SHARING_OFF,
+        action = ArgAction::SetTrue,
+        default_value_t = false,
+        display_order = 0,
+        help_heading = "Peers options",
+        alias = "no-peer-sharing",
+    )]
+    peers_sharing_off: bool,
+
     /// Path to a Cardano ledger peer snapshot JSON file (`bigLedgerPools`).
     ///
     /// Supplies stake-weighted big-ledger relays for peer selection at cold start,
@@ -251,6 +279,9 @@ pub struct Args {
         alias = "peer-mix"
     )]
     peers_mix: String,
+
+    #[command(flatten, next_help_heading = "Log options")]
+    log: crate::cli::LogOptions,
 
     /// Disable the embedded terminal dashboard, even in an interactive terminal.
     #[arg(
@@ -356,6 +387,10 @@ pub struct Args {
 }
 
 impl Args {
+    pub(crate) fn log_options(&self) -> crate::cli::LogOptions {
+        self.log.clone()
+    }
+
     pub fn peers_listen_on(&self) -> &str {
         &self.peers_listen_on
     }
@@ -422,6 +457,7 @@ impl tui::RuntimeSettingsSource for Args {
             "peers_max_upstream" => Some(self.peers_max_upstream.to_string()),
             "peers_mix" => Some(self.peers_mix.clone()),
             "peers_removal_cooldown" => Some(duration::format(&self.peers_removal_cooldown)),
+            "peers_sharing_off" => Some(self.peers_sharing_off.to_string()),
             "peers_snapshot" => Some(peers_snapshot_value(self)),
             "pid_export" => Some(
                 self.pid_export
@@ -470,6 +506,46 @@ fn peers_snapshot_value(args: &Args) -> String {
 
 const SUBMIT_API_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// One identity line. The `amaru::cli` span of the same name remains the configuration dump.
+///
+/// Call once the peer listener is bound. When the submit API is enabled, call only after
+/// that listener has bound, and pass the address it bound. A failed bind does not call this.
+fn note_node_started(network: NetworkName, listen_addr: SocketAddr, submit_api: Option<SocketAddr>) {
+    let versions = offered_n2n_versions();
+    let addrs = listen_addrs(listen_addr);
+    let submit_api = submit_api.map(|addr| addr.to_string());
+    info!(
+        node::RUN,
+        version = version::display_version(),
+        n2n_versions = versions.as_slice(),
+        network,
+        listen_addrs = addrs.as_slice(),
+        submit_api = @submit_api,
+    );
+}
+
+/// Node-to-node versions this process offers, lowest first.
+fn offered_n2n_versions() -> Vec<u64> {
+    VersionNumber::SUPPORTED.iter().map(|version| version.as_u64()).collect()
+}
+
+/// Bound node-to-node peer listeners. The submit API address is a separate field.
+fn listen_addrs(peer: SocketAddr) -> Vec<String> {
+    vec![peer.to_string()]
+}
+
+/// One process-stop marker. Sessions still open at this line close as `node_restart`.
+///
+/// The mutex is held until the line is emitted. Callers abort only after this returns,
+/// so sockets are not dropped before the line.
+fn note_node_shutdown(logged: &Mutex<bool>) {
+    let mut logged = logged.lock();
+    if !*logged {
+        info!(setup::lifecycle::SHUTDOWN, reason = "node_restart");
+        *logged = true;
+    }
+}
+
 pub(crate) fn runnable(args: Args) -> Runnable {
     Runnable::soft(RuntimeKind::Node, move |shutdown, meter| run(args, meter, shutdown))
 }
@@ -481,24 +557,43 @@ async fn run(args: Args, meter: Meter, shutdown: ShutdownHandle) -> anyhow::Resu
     let trace_dump_path = config.trace_dump_path.clone();
     let submit_api_address = config.submit_api_address()?;
     pre_flight_checks()?;
+    amaru_clock::check();
 
     let meter = Arc::new(meter);
     let metrics = track_system_metrics(meter.clone())?;
     config.meter = Some(meter);
+    let network = config.network();
     // Explicit handle: node stages must run on this process's Tokio runtime.
+    // Readiness includes the bound peer listener.
     let running = build_and_run_node(config, &tokio::runtime::Handle::current()).await?;
+    // The peer listener is bound. With the submit API off, this is the identity line.
+    // With it on, the line waits until that listener has bound.
+    if submit_api_address.is_none() {
+        note_node_started(network, running.listen_address(), None);
+    }
 
     // Main-thread signal path can abort stages without scheduling this future.
-    shutdown.register_abort(running.abort_callback());
+    // Log the generation close before that abort drops sockets.
+    let shutdown_logged = Arc::new(Mutex::new(false));
+    shutdown.register_abort({
+        let abort = running.abort_callback();
+        let shutdown_logged = Arc::clone(&shutdown_logged);
+        move || {
+            note_node_shutdown(&shutdown_logged);
+            abort();
+        }
+    });
     if shutdown.is_cancelled() {
+        note_node_shutdown(&shutdown_logged);
         running.request_abort();
     }
 
     let exit = shutdown.token();
-    let submit_api_handle = match start_submit_api(submit_api_address, running.mempool_sender(), &exit).await {
-        Ok(handle) => handle,
+    let submit_api = match start_submit_api(submit_api_address, running.mempool(), &exit).await {
+        Ok(started) => started,
         Err(err) => {
             let trace_buffer = running.trace_buffer().clone();
+            note_node_shutdown(&shutdown_logged);
             running.request_abort();
             dump_trace_buffer_to_file(trace_dump_path.as_deref(), &trace_buffer);
 
@@ -511,6 +606,12 @@ async fn run(args: Args, meter: Meter, shutdown: ShutdownHandle) -> anyhow::Resu
             return Err(err);
         }
     };
+    // A signal during bind already emitted `lifecycle.shutdown`. Skip the identity line then.
+    if let Some((_, bound)) = submit_api.as_ref()
+        && !shutdown.is_cancelled()
+    {
+        note_node_started(network, running.listen_address(), Some(*bound));
+    }
 
     let term = running.termination();
     let exit_for_term = exit.clone();
@@ -528,10 +629,11 @@ async fn run(args: Args, meter: Meter, shutdown: ShutdownHandle) -> anyhow::Resu
     exit.cancelled().await;
 
     let trace_buffer = running.trace_buffer().clone();
+    note_node_shutdown(&shutdown_logged);
     running.request_abort();
     dump_trace_buffer_to_file(trace_dump_path.as_deref(), &trace_buffer);
 
-    if let Some(handle) = submit_api_handle {
+    if let Some((handle, _)) = submit_api {
         match tokio::time::timeout(SUBMIT_API_JOIN_TIMEOUT, handle).await {
             Ok(Ok(())) => {}
             Ok(Err(err)) => {
@@ -560,17 +662,20 @@ async fn run(args: Args, meter: Meter, shutdown: ShutdownHandle) -> anyhow::Resu
 }
 
 /// Start an HTTP API endpoint to allow local users to post CBOR-serialized transactions.
+///
+/// `Ok(None)` means the API is disabled. `Ok(Some((handle, addr)))` is the server task and
+/// the address it bound, which differs from `address` when the port was zero.
 async fn start_submit_api(
     address: Option<std::net::SocketAddr>,
-    mempool_sender: Sender<MempoolMsg>,
+    mempool: MempoolServices,
     exit: &CancellationToken,
-) -> anyhow::Result<Option<tokio::task::JoinHandle<()>>> {
+) -> anyhow::Result<Option<(tokio::task::JoinHandle<()>, std::net::SocketAddr)>> {
     let Some(addr) = address else {
         return Ok(None);
     };
     let shutdown = exit.child_token();
-    let (handle, _) = amaru_node::submit_api::start(addr, mempool_sender, shutdown).await?;
-    Ok(Some(handle))
+    let (handle, local_addr) = amaru_node::submit_api::start(addr, mempool, shutdown).await?;
+    Ok(Some((handle, local_addr)))
 }
 
 fn dump_trace_buffer_to_file(path: Option<&Path>, trace_buffer: &Arc<Mutex<TraceBuffer>>) {
@@ -625,6 +730,7 @@ fn parse_args(args: Args) -> anyhow::Result<Config> {
         args.operator_kes.as_deref(),
         args.operator_vrf.as_deref(),
         args.operator_cert.as_deref(),
+        amaru_kernel::protocol_version::DEFAULT,
     )?;
 
     let db_ledger = args.db_ledger.into_path_buf(network);
@@ -753,11 +859,13 @@ fn parse_args(args: Args) -> anyhow::Result<Config> {
         trace_buffer_max_size,
         trace_dump_path: args.trace_buffer_dump,
         peer_removal_cooldown: args.peers_removal_cooldown,
+        peer_sharing: !args.peers_sharing_off,
         peer_mix: args.peers_mix.parse().context("invalid --peers-mix")?,
         mempool,
         tx_submission_responder_params: tx_submission_params,
         forging_credentials: forging_credentials
             .map(|credentials| Arc::new(credentials) as Arc<dyn amaru_ouroboros::ForgingCredentials>),
+        software_tag: if args.software_tag_off { SoftwareTag::OptOut } else { amaru::version::software_tag() },
         ..Config::default()
     })
 }
@@ -825,4 +933,20 @@ fn pre_flight_checks() -> Result<(), PreFlightError> {
 #[cfg(not(unix))]
 fn pre_flight_checks() -> Result<(), PreFlightError> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listen_addrs_lists_only_the_peer_listener() {
+        let peer: SocketAddr = "0.0.0.0:3001".parse().unwrap();
+        assert_eq!(listen_addrs(peer), vec!["0.0.0.0:3001".to_string()]);
+    }
+
+    #[test]
+    fn offered_n2n_versions_lists_every_supported_version() {
+        assert_eq!(offered_n2n_versions(), vec![11, 12, 13, 14, 15]);
+    }
 }

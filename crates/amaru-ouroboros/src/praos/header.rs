@@ -31,10 +31,6 @@ use thiserror::Error;
 use crate::{kes, vrf};
 
 /// The certified natural max value represents 2^256 in praos consensus
-///
-/// TODO: Ideally, we should replace the use of dashu  with num-bigint
-/// since it has become our weapon of choice within Amaru. Mixing maths libraries is
-/// a recipe for mistakes.
 #[expect(clippy::expect_used)]
 static CERTIFIED_NATURAL_MAX: LazyLock<FixedDecimal> = LazyLock::new(|| {
     FixedDecimal::from_str("115792089237316195423570985008687907853269984665640564039457584007913129639936")
@@ -90,7 +86,7 @@ pub fn assert_all<'a>(
     let issuer = ed25519::VerifyingKey::try_from(&header.body().issuer_verification_key[..])
         .map_err(|_| AssertHeaderError::InvalidEd25519PublicKey)?;
 
-    let declared_vrf_key: &'a [u8; vrf::PublicKey::SIZE] = header.body().vrf_verification_key.as_array();
+    let declared_vrf_key: &'a vrf::PublicKey = &header.body().vrf_verification_key;
 
     let (registered_vrf_key, leader_relative_stake): (Hash<{ vrf::PublicKey::HASH_SIZE }>, FixedDecimal) = {
         let leader_relative_stake = if pool_summary.active_stake == 0 {
@@ -101,27 +97,22 @@ pub fn assert_all<'a>(
         (pool_summary.vrf, leader_relative_stake)
     };
 
-    let active_slot_coeff = consensus_parameters.active_slot_coeff();
     let slot_to_kes_period = consensus_parameters.slot_to_kes_period(absolute_slot);
     let max_kes_evolutions = consensus_parameters.max_kes_evolutions();
 
     Ok(vec![
         Box::new(move || {
-            AssertKnownLeaderVrfError::new(registered_vrf_key, &vrf::PublicKey::from(declared_vrf_key))?;
+            AssertKnownLeaderVrfError::new(registered_vrf_key, declared_vrf_key)?;
             Ok(())
         }),
         Box::new(move || {
-            AssertVrfProofError::new(
-                absolute_slot,
-                epoch_nonce,
-                &vrf::PublicKey::from(declared_vrf_key),
-                &header.body().vrf_result,
-            )?;
+            AssertVrfProofError::new(absolute_slot, epoch_nonce, declared_vrf_key, &header.body().vrf_result)?;
             Ok(())
         }),
         Box::new(move || {
+            let consensus_parameters = consensus_parameters.clone(); // Cheap Arc clone.
             AssertLeaderStakeError::new(
-                &active_slot_coeff,
+                consensus_parameters.active_slot_coeff_ln_complement(),
                 &leader_relative_stake,
                 &FixedDecimal::from(vrf::Derivation::Leader.derive_tagged_vrf_output(header.vrf_output()).as_slice()),
             )?;
@@ -141,7 +132,7 @@ pub fn assert_all<'a>(
                 slot_to_kes_period,
                 opcert.operational_cert_kes_period,
                 header.body(),
-                &kes::PublicKey::from(opcert.operational_cert_hot_verification_key.as_array()),
+                &kes::PublicKey::from(opcert.operational_cert_kes_verification_key.as_array()),
                 &kes::Signature::from(header.signature().as_array()),
                 max_kes_evolutions,
             )?;
@@ -273,11 +264,11 @@ pub enum AssertLeaderStakeError {
 impl AssertLeaderStakeError {
     /// Asserts that the leader had enough stake to produce a block.
     pub fn new(
-        active_slot_coeff: &FixedDecimal,
+        active_slot_coeff_ln_complement: &FixedDecimal,
         leader_relative_stake: &FixedDecimal,
         certified_leader_vrf: &FixedDecimal,
     ) -> Result<(), Self> {
-        if meets_leader_threshold(active_slot_coeff, leader_relative_stake, certified_leader_vrf) {
+        if meets_leader_threshold(active_slot_coeff_ln_complement, leader_relative_stake, certified_leader_vrf) {
             Ok(())
         } else {
             Err(Self::InsufficientLeaderStake)
@@ -287,28 +278,31 @@ impl AssertLeaderStakeError {
 
 /// Praos leadership test over the raw VRF output of a slot, before the `Leader` tag is applied.
 pub(crate) fn is_leader(
-    active_slot_coeff: &FixedDecimal,
+    active_slot_coeff_ln_complement: &FixedDecimal,
     leader_relative_stake: &FixedDecimal,
     vrf_output: &[u8],
 ) -> bool {
     let certified = FixedDecimal::from(vrf::Derivation::Leader.derive_tagged_vrf_output(vrf_output).as_slice());
-    meets_leader_threshold(active_slot_coeff, leader_relative_stake, &certified)
+    meets_leader_threshold(active_slot_coeff_ln_complement, leader_relative_stake, &certified)
 }
 
 fn meets_leader_threshold(
-    active_slot_coeff: &FixedDecimal,
+    active_slot_coeff_ln_complement: &FixedDecimal,
     leader_relative_stake: &FixedDecimal,
     certified_leader_vrf: &FixedDecimal,
 ) -> bool {
-    if active_slot_coeff >= FixedDecimal::one() {
+    // NOTE: All pools meets threshold when f >= 1
+    //
+    // If the active_slot_coeff is greater or equal to 1, the ln complement is undefined, which we
+    // represent as being zero. In this (degenerate) situation, all pools are considered meeting the
+    // threshold at every slot.
+    if active_slot_coeff_ln_complement == &FixedDecimal::ZERO {
         return true;
     }
     let denominator = CERTIFIED_NATURAL_MAX.deref() - certified_leader_vrf;
     let recip_q = CERTIFIED_NATURAL_MAX.deref() / &denominator;
-    let c = (FixedDecimal::one() - active_slot_coeff).ln();
-    let x = (leader_relative_stake * &c).neg();
-    let ordering = x.exp_cmp(1000, 3, &recip_q);
-    match ordering.estimation {
+    let x = (leader_relative_stake * active_slot_coeff_ln_complement).neg();
+    match x.exp_cmp(&recip_q) {
         ExpOrdering::LT => true,
         ExpOrdering::GT | ExpOrdering::UNKNOWN => false,
     }
@@ -404,7 +398,7 @@ impl AssertOperationalCertificateError {
 
         // The opcert message is a concatenation of the KES verification key, the sequence number, and the kes period
         let mut message = Vec::new();
-        message.extend_from_slice(&certificate.operational_cert_hot_verification_key[..]);
+        message.extend_from_slice(&certificate.operational_cert_kes_verification_key[..]);
         message.extend_from_slice(&certificate.operational_cert_sequence_number.to_be_bytes());
         message.extend_from_slice(&u64::from(certificate.operational_cert_kes_period).to_be_bytes());
 
@@ -417,6 +411,66 @@ mod tests {
     use serde_json;
 
     use super::*;
+
+    #[test]
+    fn leader_thresholds_match_node() {
+        let scale = FixedDecimal::from_str("10000000000000000000000000000000000").unwrap();
+        let from_raw = |s: &str| &FixedDecimal::from_str(s).unwrap() / &scale;
+        let coeff = FixedDecimal::one() / &FixedDecimal::from(20u64);
+        // Generated with the pinned Haskell sources named in the header; cross-checked with Pallas 99678214.
+        let mut rows = include_str!("../../tests/data/leader-thresholds.tsv").lines();
+        assert!(rows.next().unwrap().starts_with("# Cardano "));
+        let mut count = 0;
+        for row in rows {
+            count += 1;
+            let columns: Vec<_> = row.split('\t').collect();
+            let [
+                numerator,
+                denominator,
+                natural,
+                eligible,
+                sigma_raw,
+                log_raw,
+                reciprocal_raw,
+                exponent_raw,
+                ordering,
+                _iterations,
+            ] = columns.as_slice()
+            else {
+                panic!("malformed leadership row {count}: {row}");
+            };
+            let expected_eligible = eligible.parse::<bool>().unwrap();
+            let expected_ordering = match *ordering {
+                "ABOVE" => ExpOrdering::GT,
+                "BELOW" => ExpOrdering::LT,
+                "MAX_REACHED" => ExpOrdering::UNKNOWN,
+                _ => panic!("unknown ordering in leadership row {count}: {row}"),
+            };
+            let sigma = &FixedDecimal::from(numerator.parse::<u64>().unwrap())
+                / &FixedDecimal::from(denominator.parse::<u64>().unwrap());
+            let certified = FixedDecimal::from_str(natural).unwrap();
+            let c = (FixedDecimal::one() - &coeff).ln();
+            let q = CERTIFIED_NATURAL_MAX.deref() / &(CERTIFIED_NATURAL_MAX.deref() - &certified);
+            let x = -&(&sigma * &c);
+            for (name, actual, expected) in [
+                ("sigma", &sigma, sigma_raw),
+                ("log", &c, log_raw),
+                ("reciprocal", &q, reciprocal_raw),
+                ("exponent", &x, exponent_raw),
+            ] {
+                assert_eq!(actual, &from_raw(expected), "{name}, leadership row {count}: {row}");
+            }
+            assert_eq!(x.exp_cmp(&q), expected_ordering, "comparison, leadership row {count}: {row}");
+            let expected =
+                if expected_eligible { Ok(()) } else { Err(AssertLeaderStakeError::InsufficientLeaderStake) };
+            assert_eq!(
+                AssertLeaderStakeError::new(&c, &sigma, &certified),
+                expected,
+                "eligibility, leadership row {count}: {row}"
+            );
+        }
+        assert_eq!(count, 16);
+    }
 
     #[test]
     fn test_assert_header_error_serialization_roundtrip() {

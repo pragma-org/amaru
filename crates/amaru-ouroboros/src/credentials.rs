@@ -12,32 +12,96 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! In-process block-producer secrets for a testnet trial.
+//! Block-producer credentials and offline transaction signing keys.
 //!
-//! The KES signing key, VRF signing key, and operational certificate are read from the
-//! unencrypted text envelopes cardano-cli already writes. The cold key stays in
-//! the certificate file; it is not loaded on its own.
+//! Keys are raw bytes and operational certificates are binary CBOR. Legacy cardano-cli
+//! text envelopes are also accepted. The certificate includes the cold verification key;
+//! the cold signing key stays offline.
 
-use std::{fmt, fs, path::Path, sync::Mutex};
+use std::{fmt, path::Path, sync::Mutex};
 
 use amaru_kernel::{
     Bytes, Ed25519Signature, Hash, Header, HeaderBody, HeaderHash, KesPeriod, KesSignature, NetworkName,
-    OperationalCert, Point, ProtocolVersion, VerificationKey, VrfCert, cardano::fixed_bytes::FixedBytes, cbor, ed25519,
-    protocol_version::PROTOCOL_VERSION_12, size::BLOCK_BODY,
+    OperationalCert, Point, ProtocolVersion, TransactionId, VerificationKey, VerificationKeyWitness, VrfCert,
+    cardano::fixed_bytes::FixedBytes, cbor, ed25519, size::BLOCK_BODY,
 };
 use amaru_ouroboros_traits::{ChainStore, ForgingCredentials, ForgingCredentialsError, IssuerFields, StoreError};
-use serde::Deserialize;
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 use crate::{
+    envelope::{HasEnvelope, ReadEnvelopeError, read_cbor_or_envelope, read_key_file},
     kes,
     praos::header::AssertOperationalCertificateError,
-    vrf::{self, SecretKeyError as VrfKeyError},
+    vrf,
 };
 
 const OPERATIONAL_CERTIFICATE_ENVELOPE: &str = "NodeOperationalCertificate";
 
-/// Block-producer secrets loaded from cardano-cli files and held in this process.
+/// An Ed25519 payment signing key for authorizing spending funds. Its seed is wiped on drop.
+pub struct PaymentSigningKey(ed25519::SigningKey);
+
+impl PaymentSigningKey {
+    /// Raw 32-byte signing seed.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        self.0.as_bytes()
+    }
+
+    /// The payment verification key.
+    pub fn verification_key(&self) -> VerificationKey {
+        VerificationKey::from(self.0.verifying_key().to_bytes())
+    }
+}
+
+/// An Ed25519 stake signing key for authorizing stake operations. Its seed is wiped on drop.
+pub struct StakeSigningKey(ed25519::SigningKey);
+
+impl StakeSigningKey {
+    /// Raw 32-byte signing seed.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        self.0.as_bytes()
+    }
+
+    /// The stake verification key.
+    pub fn verification_key(&self) -> VerificationKey {
+        VerificationKey::from(self.0.verifying_key().to_bytes())
+    }
+}
+
+/// A non-extended Ed25519 transaction signing key. Its seed is wiped on drop.
+pub struct TransactionSigningKey(ColdSigningKey);
+
+impl TransactionSigningKey {
+    /// Load a raw 32-byte Ed25519 signing seed or a cardano-cli text envelope.
+    ///
+    /// Payment, stake, and pool cold signing keys are supported. Extended and Byron keys are not.
+    pub fn from_file(path: impl AsRef<Path>) -> Result<Self, ReadEnvelopeError> {
+        read_key_file::<32, _, _, ReadEnvelopeError>(path.as_ref(), &mut (), |seed| {
+            Ok(Self(ColdSigningKey(ed25519::SigningKey::from_bytes(seed))))
+        })
+    }
+
+    /// Sign the hash of the original transaction body.
+    pub fn witness(&self, transaction_id: TransactionId) -> VerificationKeyWitness {
+        VerificationKeyWitness {
+            verification_key: self.0.verification_key(),
+            signature: self.0.sign(transaction_id.as_slice()),
+        }
+    }
+}
+
+impl HasEnvelope for TransactionSigningKey {
+    const ACCEPTED_TYPES: &'static [&'static str] =
+        &["PaymentSigningKeyShelley_ed25519", "StakeSigningKeyShelley_ed25519", "StakePoolSigningKey_ed25519"];
+}
+
+impl<'d, C> cbor::Decode<'d, C> for TransactionSigningKey {
+    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+        d.decode_with(ctx).map(Self)
+    }
+}
+
+/// Block-producer secrets loaded from files and held in this process.
 ///
 /// The KES signing key evolves in memory and is not written back. A later
 /// operational certificate is used only after the process starts again.
@@ -45,7 +109,7 @@ pub struct InProcessCredentials {
     inner: Mutex<KesState>,
     vrf: vrf::SecretKey,
     cold: VerificationKey,
-    vrf_verification_key: VerificationKey,
+    vrf_verification_key: vrf::PublicKey,
     operational_cert: OperationalCert,
     max_kes_evolutions: u64,
 }
@@ -67,23 +131,25 @@ impl fmt::Debug for InProcessCredentials {
 }
 
 impl InProcessCredentials {
-    /// Load the three cardano-cli envelopes and check that they belong together.
+    /// Load the forging keys and certificate and check that they belong together.
     ///
     /// The KES verification key must be the certificate's hot key, and the cold
     /// signature over that key, the sequence number, and the start period must
     /// verify. The sequence compared with the chain is checked separately, once
-    /// the chain store is open.
+    /// the chain store is open. The certificate CBOR is decoded under the rules
+    /// of `protocol_version`.
     pub fn from_files(
         kes_signing_key: impl AsRef<Path>,
         vrf_signing_key: impl AsRef<Path>,
         operational_certificate: impl AsRef<Path>,
         max_kes_evolutions: u64,
+        protocol_version: ProtocolVersion,
     ) -> Result<Self, CredentialsError> {
         let mut kes = kes::SecretKey::from_file(kes_signing_key)?;
-        let vrf = vrf::SecretKey::from_file(vrf_signing_key)?;
-        let (certificate, cold) = load_operational_certificate(operational_certificate)?;
-        let hot = VerificationKey::from(*kes::PublicKey::from(&mut kes));
-        if hot != certificate.operational_cert_hot_verification_key {
+        let vrf = load_vrf_signing_key(vrf_signing_key).map_err(CredentialsError::Vrf)?;
+        let (certificate, cold) = load_operational_certificate(operational_certificate, protocol_version)?;
+        let hot = kes::PublicKey::from(&mut kes);
+        if *hot != *certificate.operational_cert_kes_verification_key {
             return Err(CredentialsError::HotKeyMismatch);
         }
         // The declared sequence compared with itself is always in range, so this
@@ -97,7 +163,7 @@ impl InProcessCredentials {
         .map_err(|error| CredentialsError::Signature(error.to_string()))?;
         Ok(Self {
             inner: Mutex::new(KesState { kes, period: certificate.operational_cert_kes_period }),
-            vrf_verification_key: VerificationKey::from(*vrf::PublicKey::from(&vrf)),
+            vrf_verification_key: vrf::PublicKey::from(&vrf),
             vrf,
             cold,
             operational_cert: certificate,
@@ -146,7 +212,6 @@ impl ForgingCredentials for InProcessCredentials {
 
 /// Load forging files when every path is set, and stay a follower when none are.
 ///
-/// Mainnet refuses the files. Preprod, preview, and other testnets accept them.
 /// Passing some of the paths and not the others fails.
 pub fn forging_credentials_from_files(
     network: NetworkName,
@@ -154,12 +219,12 @@ pub fn forging_credentials_from_files(
     kes_signing_key: Option<&Path>,
     vrf_signing_key: Option<&Path>,
     operational_certificate: Option<&Path>,
+    protocol_version: ProtocolVersion,
 ) -> Result<Option<InProcessCredentials>, CredentialsError> {
     match (network, kes_signing_key, vrf_signing_key, operational_certificate) {
         (_, None, None, None) => Ok(None),
-        (NetworkName::Mainnet, _, _, _) => Err(CredentialsError::Mainnet),
         (_, Some(kes), Some(vrf), Some(certificate)) => {
-            Ok(Some(InProcessCredentials::from_files(kes, vrf, certificate, max_kes_evolutions)?))
+            Ok(Some(InProcessCredentials::from_files(kes, vrf, certificate, max_kes_evolutions, protocol_version)?))
         }
         _ => Err(CredentialsError::PartialFlags),
     }
@@ -201,12 +266,12 @@ fn header_parented_on(parent: HeaderHash) -> Header {
             slot: 0,
             prev_hash: Some(parent),
             issuer_verification_key: VerificationKey::zeroes(),
-            vrf_verification_key: VerificationKey::zeroes(),
+            vrf_verification_key: vrf::PublicKey::zeroes(),
             vrf_result: VrfCert { output: Bytes::default(), proof: FixedBytes::zeroes() },
             block_body_size: 0,
             block_body_hash: Hash::new([0u8; BLOCK_BODY]),
             operational_cert: OperationalCert {
-                operational_cert_hot_verification_key: VerificationKey::zeroes(),
+                operational_cert_kes_verification_key: VerificationKey::zeroes(),
                 operational_cert_sequence_number: 0,
                 operational_cert_kes_period: KesPeriod::from(0),
                 operational_cert_sigma: Ed25519Signature::zeroes(),
@@ -217,44 +282,44 @@ fn header_parented_on(parent: HeaderHash) -> Header {
     )
 }
 
-fn load_operational_certificate(
+/// Certificate file: the certificate followed by the cold verification key that issued it.
+struct OperationalCertificateFile {
+    certificate: OperationalCert,
+    cold: VerificationKey,
+}
+
+impl HasEnvelope for OperationalCertificateFile {
+    const ACCEPTED_TYPES: &'static [&'static str] = &[OPERATIONAL_CERTIFICATE_ENVELOPE];
+}
+
+impl<'d, C: cbor::HasProtocolVersion> cbor::Decode<'d, C> for OperationalCertificateFile {
+    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+        match d.array()? {
+            Some(2) => {}
+            Some(len) => {
+                return Err(cbor::decode::Error::message(format!(
+                    "operational certificate CBOR must be a two-element array, found {len} elements"
+                )));
+            }
+            None => {
+                return Err(cbor::decode::Error::message(
+                    "operational certificate CBOR must be a definite two-element array",
+                ));
+            }
+        }
+        Ok(Self { certificate: d.decode_with(ctx)?, cold: d.decode_with(ctx)? })
+    }
+}
+
+/// Load an operational certificate and its cold verification key from binary CBOR or a legacy
+/// cardano-cli text envelope, decoding under the rules of `protocol_version`.
+pub fn load_operational_certificate(
     path: impl AsRef<Path>,
-) -> Result<(OperationalCert, VerificationKey), OperationalCertificateError> {
-    let bytes = fs::read(path)?;
-    let envelope: OperationalCertificateEnvelope = serde_json::from_slice(&bytes)?;
-    if envelope.r#type != OPERATIONAL_CERTIFICATE_ENVELOPE {
-        return Err(OperationalCertificateError::UnexpectedEnvelopeType {
-            expected: OPERATIONAL_CERTIFICATE_ENVELOPE,
-            found: envelope.r#type,
-        });
-    }
-    let payload = hex::decode(envelope.cbor_hex)?;
-    decode_operational_certificate(&payload)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OperationalCertificateEnvelope {
-    r#type: String,
-    cbor_hex: String,
-}
-
-fn decode_operational_certificate(
-    payload: &[u8],
-) -> Result<(OperationalCert, VerificationKey), OperationalCertificateError> {
-    let mut decoder = cbor::Decoder::new(payload);
-    let mut ctx = PROTOCOL_VERSION_12;
-    match decoder.array().map_err(OperationalCertificateError::cbor)? {
-        Some(2) => {}
-        Some(len) => return Err(OperationalCertificateError::ArrayLength(len)),
-        None => return Err(OperationalCertificateError::IndefiniteArray),
-    }
-    let certificate = decoder.decode_with(&mut ctx).map_err(OperationalCertificateError::cbor)?;
-    let cold = decoder.decode_with(&mut ctx).map_err(OperationalCertificateError::cbor)?;
-    if decoder.position() != payload.len() {
-        return Err(OperationalCertificateError::TrailingBytes(payload.len() - decoder.position()));
-    }
-    Ok((certificate, cold))
+    protocol_version: ProtocolVersion,
+) -> Result<(OperationalCert, VerificationKey), ReadEnvelopeError> {
+    let mut ctx = protocol_version;
+    let file: OperationalCertificateFile = read_cbor_or_envelope(path, &mut ctx)?;
+    Ok((file.certificate, file.cold))
 }
 
 /// Why the forging files were refused before the node serves traffic.
@@ -263,19 +328,15 @@ pub enum CredentialsError {
     #[error("KES signing key: {0}")]
     Kes(#[from] kes::KesError),
     #[error("VRF signing key: {0}")]
-    Vrf(#[from] VrfKeyError),
+    Vrf(ReadEnvelopeError),
     #[error("operational certificate: {0}")]
-    Certificate(#[from] OperationalCertificateError),
+    Certificate(#[from] ReadEnvelopeError),
     #[error("KES verification key does not match the operational certificate hot key")]
     HotKeyMismatch,
     #[error("operational certificate cold verification key is not a valid Ed25519 key")]
     ColdKey,
     #[error("operational certificate signature: {0}")]
     Signature(String),
-    #[error(
-        "block forging key files are refused on mainnet; they are available on preprod, preview, and other testnets"
-    )]
-    Mainnet,
     #[error("block forging needs --operator-kes, --operator-vrf, and --operator-cert together")]
     PartialFlags,
 }
@@ -291,40 +352,133 @@ pub enum CertificateRejected {
     ColdKey,
 }
 
-/// The operational-certificate text envelope could not be read.
-#[derive(Debug, Error)]
-pub enum OperationalCertificateError {
-    #[error("unexpected operational certificate envelope type: expected {expected}, found {found}")]
-    UnexpectedEnvelopeType { expected: &'static str, found: String },
-    #[error("operational certificate CBOR must be a definite two-element array")]
-    IndefiniteArray,
-    #[error("operational certificate CBOR must be a two-element array, found {0} elements")]
-    ArrayLength(u64),
-    #[error("operational certificate CBOR has {0} trailing bytes")]
-    TrailingBytes(usize),
-    #[error("operational certificate CBOR is malformed: {0}")]
-    Cbor(String),
-    #[error("failed to read operational certificate file: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("malformed operational certificate envelope: {0}")]
-    Envelope(#[from] serde_json::Error),
-    #[error("operational certificate hex is malformed: {0}")]
-    Hex(#[from] hex::FromHexError),
+/// Generate a cold signing key and its verification key from operating-system randomness.
+pub fn generate_cold_key_pair() -> Result<(ColdSigningKey, VerificationKey), getrandom::Error> {
+    let mut seed = Zeroizing::new([0u8; 32]);
+    getrandom::fill(&mut *seed)?;
+    let secret = ColdSigningKey(ed25519::SigningKey::from_bytes(&seed));
+    let public = secret.verification_key();
+    Ok((secret, public))
 }
 
-impl OperationalCertificateError {
-    fn cbor(error: impl ToString) -> Self {
-        Self::Cbor(error.to_string())
+/// Generate a payment signing key and its verification key from operating-system randomness.
+pub fn generate_payment_key_pair() -> Result<(PaymentSigningKey, VerificationKey), getrandom::Error> {
+    let mut seed = Zeroizing::new([0u8; 32]);
+    getrandom::fill(&mut *seed)?;
+    let secret = PaymentSigningKey(ed25519::SigningKey::from_bytes(&seed));
+    let public = secret.verification_key();
+    Ok((secret, public))
+}
+
+/// Generate a stake signing key and its verification key from operating-system randomness.
+pub fn generate_stake_key_pair() -> Result<(StakeSigningKey, VerificationKey), getrandom::Error> {
+    let mut seed = Zeroizing::new([0u8; 32]);
+    getrandom::fill(&mut *seed)?;
+    let secret = StakeSigningKey(ed25519::SigningKey::from_bytes(&seed));
+    let public = secret.verification_key();
+    Ok((secret, public))
+}
+
+/// A pool cold signing key. Its secret seed is wiped on drop.
+pub struct ColdSigningKey(ed25519::SigningKey);
+
+impl ColdSigningKey {
+    /// Raw 32-byte signing seed.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        self.0.as_bytes()
     }
+
+    /// The cold verification key identifying this pool.
+    pub fn verification_key(&self) -> VerificationKey {
+        VerificationKey::from(self.0.verifying_key().to_bytes())
+    }
+
+    /// Sign a message using the pool cold key.
+    pub fn sign(&self, message: &[u8]) -> Ed25519Signature {
+        Ed25519Signature::from(ed25519::Signer::sign(&self.0, message).to_bytes())
+    }
+}
+
+/// Load a raw VRF signing seed or a legacy cardano-cli text envelope.
+pub fn load_vrf_signing_key(path: impl AsRef<Path>) -> Result<vrf::SecretKey, ReadEnvelopeError> {
+    read_key_file::<{ vrf::SecretKey::SIZE }, _, _, _>(path.as_ref(), &mut (), |seed| Ok(vrf::SecretKey::from(seed)))
+}
+
+impl HasEnvelope for vrf::SecretKey {
+    const ACCEPTED_TYPES: &'static [&'static str] = &["VrfSigningKey_PraosVRF"];
+}
+
+/// Load a raw 32-byte cold signing seed or a legacy cardano-cli text envelope.
+pub fn load_cold_signing_key(path: impl AsRef<Path>) -> Result<ColdSigningKey, ReadEnvelopeError> {
+    read_key_file::<32, _, _, ReadEnvelopeError>(path.as_ref(), &mut (), |seed| {
+        Ok(ColdSigningKey(ed25519::SigningKey::from_bytes(seed)))
+    })
+}
+
+impl HasEnvelope for ColdSigningKey {
+    const ACCEPTED_TYPES: &'static [&'static str] = &["StakePoolSigningKey_ed25519"];
+}
+
+impl<'d, C> cbor::Decode<'d, C> for ColdSigningKey {
+    fn decode(d: &mut cbor::Decoder<'d>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+        let bytes = Zeroizing::new(cbor::decode_bytes(d)?.into_owned());
+        let seed = bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| cbor::decode::Error::message("expected a 32-byte cold signing key"))?;
+        Ok(Self(ed25519::SigningKey::from_bytes(seed)))
+    }
+}
+
+/// Payload of a `StakePoolVerificationKey_ed25519` envelope: the pool cold verification key.
+struct ColdVerificationKeyFile(VerificationKey);
+
+impl ColdVerificationKeyFile {
+    fn new(cold: VerificationKey) -> Result<Self, cbor::decode::Error> {
+        cold_verifying_key(&cold)
+            .map(|_| Self(cold))
+            .ok_or_else(|| cbor::decode::Error::message("cold verification key is not a valid Ed25519 key"))
+    }
+}
+
+impl HasEnvelope for ColdVerificationKeyFile {
+    const ACCEPTED_TYPES: &'static [&'static str] = &["StakePoolVerificationKey_ed25519"];
+}
+
+impl<'d, C: cbor::HasProtocolVersion> cbor::Decode<'d, C> for ColdVerificationKeyFile {
+    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+        Self::new(d.decode_with(ctx)?)
+    }
+}
+
+/// Load a raw 32-byte stake pool cold verification key or a legacy cardano-cli text envelope,
+/// decoding the CBOR payload under the rules of `protocol_version`.
+///
+/// Envelopes must have type `StakePoolVerificationKey_ed25519`. The key bytes are returned as a
+/// [`VerificationKey`] suitable for pool ID derivation.
+pub fn load_cold_verification_key(
+    path: impl AsRef<Path>,
+    protocol_version: ProtocolVersion,
+) -> Result<VerificationKey, ReadEnvelopeError> {
+    let mut ctx = protocol_version;
+    read_key_file::<32, _, _, ReadEnvelopeError>(path.as_ref(), &mut ctx, |raw| {
+        ColdVerificationKeyFile::new(VerificationKey::from(*raw)).map_err(ReadEnvelopeError::from)
+    })
+    .map(|key| key.0)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::{fs, path::Path};
 
-    use amaru_kernel::{IsHeader, Slot, cbor, ed25519::Signer};
+    use amaru_kernel::{
+        IsHeader, Slot, cbor,
+        ed25519::Signer,
+        protocol_version::{self, PROTOCOL_VERSION_10, PROTOCOL_VERSION_11, PROTOCOL_VERSION_12},
+    };
     use amaru_ouroboros_traits::{HeaderDraft, InMemoryChainStore, WriteChainStore, kes_message};
     use serde::Deserialize;
+    use test_case::test_case;
 
     use super::*;
     use crate::praos::header::AssertKesSignatureError;
@@ -333,6 +487,42 @@ mod tests {
 
     fn envelope(r#type: &str, cbor_hex: &str) -> String {
         format!(r#"{{"type":"{type}","description":"","cborHex":"{cbor_hex}"}}"#)
+    }
+
+    #[test_case(None; "raw seed")]
+    #[test_case(Some("PaymentSigningKeyShelley_ed25519"); "payment envelope")]
+    #[test_case(Some("StakeSigningKeyShelley_ed25519"); "stake envelope")]
+    #[test_case(Some("StakePoolSigningKey_ed25519"); "pool envelope")]
+    fn transaction_signing_key_produces_valid_witness(envelope_type: Option<&str>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transaction.skey");
+        let seed = [42u8; 32];
+        match envelope_type {
+            Some(kind) => fs::write(&path, envelope(kind, &format!("5820{}", hex::encode(seed)))).unwrap(),
+            None => fs::write(&path, seed).unwrap(),
+        }
+        let key = TransactionSigningKey::from_file(&path).unwrap();
+        let transaction_id = TransactionId::new(Hash::new([7u8; 32]));
+        let witness = key.witness(transaction_id);
+        let expected = ed25519::SigningKey::from_bytes(&seed).verifying_key();
+        assert_eq!(witness.verification_key.as_slice(), expected.as_bytes());
+        expected
+            .verify_strict(transaction_id.as_slice(), &ed25519::Signature::from_bytes(witness.signature.as_array()))
+            .unwrap();
+        if matches!(envelope_type, Some("PaymentSigningKeyShelley_ed25519" | "StakeSigningKeyShelley_ed25519")) {
+            assert!(matches!(load_cold_signing_key(&path), Err(ReadEnvelopeError::UnexpectedType { .. })));
+        }
+    }
+
+    #[test_case("PaymentExtendedSigningKeyShelley_ed25519_bip32", "5820", 32; "extended key")]
+    #[test_case("PaymentSigningKeyShelley_ed25519", "581f", 31; "short seed")]
+    #[test_case("PaymentSigningKeyShelley_ed25519", "5821", 33; "long seed")]
+    #[test_case("PaymentSigningKeyShelley_ed25519", "5820", 33; "trailing byte")]
+    fn transaction_signing_key_rejects_invalid_envelopes(kind: &str, prefix: &str, length: usize) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("invalid.skey");
+        fs::write(&path, envelope(kind, &format!("{prefix}{}", "00".repeat(length)))).unwrap();
+        assert!(TransactionSigningKey::from_file(&path).is_err());
     }
 
     /// cardano-cli writes the VRF seed followed by the verification key.
@@ -360,13 +550,13 @@ mod tests {
     fn issue(sequence: u64, start: KesPeriod) -> Issued {
         let cold = ed25519::SigningKey::from_bytes(&[9u8; 32]);
         let mut kes = kes::SecretKey::for_tests();
-        let hot = VerificationKey::from(*kes::PublicKey::from(&mut kes));
+        let hot = kes::PublicKey::from(&mut kes);
         let mut message = Vec::with_capacity(48);
         message.extend_from_slice(&hot[..]);
         message.extend_from_slice(&sequence.to_be_bytes());
         message.extend_from_slice(&u64::from(start).to_be_bytes());
         let certificate = OperationalCert {
-            operational_cert_hot_verification_key: hot,
+            operational_cert_kes_verification_key: FixedBytes::from(*hot),
             operational_cert_sequence_number: sequence,
             operational_cert_kes_period: start,
             operational_cert_sigma: Ed25519Signature::from(cold.sign(&message).to_bytes()),
@@ -408,7 +598,7 @@ mod tests {
     fn load(issued: &Issued) -> InProcessCredentials {
         let dir = tempfile::tempdir().unwrap();
         let (kes_path, vrf_path, cert_path) = write_files(dir.path(), issued);
-        InProcessCredentials::from_files(&kes_path, &vrf_path, &cert_path, MAX_EVOLUTIONS).unwrap()
+        InProcessCredentials::from_files(&kes_path, &vrf_path, &cert_path, MAX_EVOLUTIONS, PROTOCOL_VERSION_12).unwrap()
     }
 
     fn draft() -> HeaderDraft {
@@ -431,7 +621,7 @@ mod tests {
 
     fn assert_signature(credentials: &InProcessCredentials, period: KesPeriod, header: &Header) {
         let ocert = &header.body().operational_cert;
-        let hot = kes::PublicKey::from(ocert.operational_cert_hot_verification_key.as_array());
+        let hot = kes::PublicKey::from(ocert.operational_cert_kes_verification_key.as_array());
         let signature = kes::Signature::from(header.signature().as_array());
         AssertKesSignatureError::new(
             period,
@@ -493,16 +683,18 @@ mod tests {
         assert_eq!(u32::from(kes.period()), 0, "a fresh cardano-cli KES file has no period");
         assert_eq!(kes::PublicKey::from(&mut kes).as_ref(), kes_vk.as_slice());
 
-        let vrf = vrf::SecretKey::from_file(&vrf_path).unwrap();
+        let vrf = load_vrf_signing_key(&vrf_path).unwrap();
         assert_eq!(vrf::PublicKey::from(&vrf).as_ref(), vrf_vk.as_slice());
         let input = vrf::Input::from(&[11u8; vrf::Input::SIZE]);
         let proof = vrf.prove(&input);
         proof.verify(&vrf::PublicKey::from(&vrf), &input).unwrap();
 
-        let credentials = InProcessCredentials::from_files(&kes_path, &vrf_path, &cert_path, MAX_EVOLUTIONS).unwrap();
+        let credentials =
+            InProcessCredentials::from_files(&kes_path, &vrf_path, &cert_path, MAX_EVOLUTIONS, PROTOCOL_VERSION_12)
+                .unwrap();
         assert_eq!(credentials.issuer_verification_key().as_slice(), cold_vk.as_slice());
         let fields = credentials.issuer_fields();
-        assert_eq!(fields.operational_cert.operational_cert_hot_verification_key.as_slice(), kes_vk.as_slice());
+        assert_eq!(fields.operational_cert.operational_cert_kes_verification_key.as_slice(), kes_vk.as_slice());
         assert_eq!(fields.vrf_verification_key.as_slice(), vrf_vk.as_slice());
         assert_eq!(fields.operational_cert.operational_cert_sequence_number, 0);
         assert_eq!(u64::from(fields.operational_cert.operational_cert_kes_period), 7);
@@ -544,10 +736,12 @@ mod tests {
     #[test]
     fn hot_key_mismatch_fails_at_load() {
         let mut issued = issue(0, KesPeriod::from(0));
-        issued.certificate.operational_cert_hot_verification_key = VerificationKey::zeroes();
+        issued.certificate.operational_cert_kes_verification_key = FixedBytes::zeroes();
         let dir = tempfile::tempdir().unwrap();
         let (kes_path, vrf_path, cert_path) = write_files(dir.path(), &issued);
-        let err = InProcessCredentials::from_files(&kes_path, &vrf_path, &cert_path, MAX_EVOLUTIONS).unwrap_err();
+        let err =
+            InProcessCredentials::from_files(&kes_path, &vrf_path, &cert_path, MAX_EVOLUTIONS, PROTOCOL_VERSION_12)
+                .unwrap_err();
         assert!(matches!(err, CredentialsError::HotKeyMismatch), "{err}");
     }
 
@@ -557,7 +751,9 @@ mod tests {
         corrupt_signature(&mut issued.certificate);
         let dir = tempfile::tempdir().unwrap();
         let (kes_path, vrf_path, cert_path) = write_files(dir.path(), &issued);
-        let err = InProcessCredentials::from_files(&kes_path, &vrf_path, &cert_path, MAX_EVOLUTIONS).unwrap_err();
+        let err =
+            InProcessCredentials::from_files(&kes_path, &vrf_path, &cert_path, MAX_EVOLUTIONS, PROTOCOL_VERSION_12)
+                .unwrap_err();
         assert!(matches!(err, CredentialsError::Signature(_)), "{err}");
     }
 
@@ -569,47 +765,74 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("node.cert");
         fs::write(&path, wrong).unwrap();
-        let err = load_operational_certificate(&path).unwrap_err();
-        assert!(matches!(err, OperationalCertificateError::UnexpectedEnvelopeType { .. }), "{err}");
+        let err = load_operational_certificate(&path, PROTOCOL_VERSION_12).unwrap_err();
+        assert!(matches!(err, ReadEnvelopeError::UnexpectedType { .. }), "{err}");
 
         let truncated = envelope(OPERATIONAL_CERTIFICATE_ENVELOPE, "8200");
         fs::write(&path, truncated).unwrap();
-        let err = load_operational_certificate(&path).unwrap_err();
-        assert!(matches!(err, OperationalCertificateError::Cbor(_)), "{err}");
+        let err = load_operational_certificate(&path, PROTOCOL_VERSION_12).unwrap_err();
+        assert!(matches!(err, ReadEnvelopeError::Cbor(_)), "{err}");
     }
 
-    #[test]
-    fn mainnet_and_partial_flags_fail_and_no_flags_stay_a_follower() {
-        let kes = Path::new("kes.skey");
-        let vrf = Path::new("vrf.skey");
-        let cert = Path::new("node.cert");
-        let mainnet =
-            forging_credentials_from_files(NetworkName::Mainnet, MAX_EVOLUTIONS, Some(kes), Some(vrf), Some(cert));
-        assert!(matches!(mainnet, Err(CredentialsError::Mainnet)), "{mainnet:?}");
-        let partial = forging_credentials_from_files(NetworkName::Preprod, MAX_EVOLUTIONS, Some(kes), None, None);
-        assert!(matches!(partial, Err(CredentialsError::PartialFlags)), "{partial:?}");
+    #[test_case(NetworkName::Preview)]
+    #[test_case(NetworkName::Preprod)]
+    #[test_case(NetworkName::Mainnet)]
+    fn partial_flags_fail_and_no_flags_stay_a_follower(network: NetworkName) {
         assert!(
-            forging_credentials_from_files(NetworkName::Mainnet, MAX_EVOLUTIONS, None, None, None).unwrap().is_none()
+            forging_credentials_from_files(network, MAX_EVOLUTIONS, None, None, None, PROTOCOL_VERSION_12)
+                .unwrap()
+                .is_none()
         );
-        assert!(
-            forging_credentials_from_files(NetworkName::Preview, MAX_EVOLUTIONS, None, None, None).unwrap().is_none()
-        );
+
+        fn assert_partial_flags_error<T: fmt::Debug>(result: Result<T, CredentialsError>) {
+            assert!(matches!(result, Err(CredentialsError::PartialFlags)), "{result:?}");
+        }
+
+        assert_partial_flags_error(forging_credentials_from_files(
+            network,
+            MAX_EVOLUTIONS,
+            Some(Path::new("kes.skey")),
+            None,
+            None,
+            PROTOCOL_VERSION_12,
+        ));
+
+        assert_partial_flags_error(forging_credentials_from_files(
+            network,
+            MAX_EVOLUTIONS,
+            None,
+            Some(Path::new("vrf.skey")),
+            None,
+            PROTOCOL_VERSION_12,
+        ));
+
+        assert_partial_flags_error(forging_credentials_from_files(
+            network,
+            MAX_EVOLUTIONS,
+            None,
+            None,
+            Some(Path::new("node.cert")),
+            PROTOCOL_VERSION_12,
+        ));
     }
 
-    #[test]
-    fn preprod_with_the_three_files_loads_credentials() {
+    #[test_case(NetworkName::Preview)]
+    #[test_case(NetworkName::Preprod)]
+    #[test_case(NetworkName::Mainnet)]
+    fn three_files_loads_credentials(network: NetworkName) {
         let issued = issue(2, KesPeriod::from(1));
         let dir = tempfile::tempdir().unwrap();
         let (kes_path, vrf_path, cert_path) = write_files(dir.path(), &issued);
         let loaded = forging_credentials_from_files(
-            NetworkName::Preprod,
+            network,
             MAX_EVOLUTIONS,
             Some(&kes_path),
             Some(&vrf_path),
             Some(&cert_path),
+            PROTOCOL_VERSION_12,
         )
         .unwrap()
-        .expect("preprod accepts the three files");
+        .unwrap_or_else(|| panic!("{network} accepts the three files"));
         assert_eq!(loaded.issuer_verification_key(), issued.cold_vk);
         assert_eq!(loaded.issuer_fields().operational_cert.operational_cert_sequence_number, 2);
     }
@@ -677,7 +900,7 @@ mod tests {
     fn issuer_from(issued: &Issued) -> IssuerFields {
         IssuerFields {
             issuer_verification_key: issued.cold_vk,
-            vrf_verification_key: VerificationKey::from(*vrf::PublicKey::from(&vrf::SecretKey::from(&[7u8; 32]))),
+            vrf_verification_key: vrf::PublicKey::from(&vrf::SecretKey::from(&[7u8; 32])),
             operational_cert: issued.certificate.clone(),
         }
     }
@@ -701,6 +924,95 @@ mod tests {
 
         fn sign(&self, _period: KesPeriod, _message: &[u8]) -> Result<KesSignature, ForgingCredentialsError> {
             Ok(KesSignature::zeroes())
+        }
+    }
+
+    #[test]
+    fn load_cold_verification_key_from_fixture() {
+        let cold_vkey_path = forging_fixture("cold.vkey");
+        let cold =
+            load_cold_verification_key(&cold_vkey_path, PROTOCOL_VERSION_12).expect("cold.vkey fixture should load");
+        let credentials = InProcessCredentials::from_files(
+            forging_fixture("kes.skey"),
+            forging_fixture("vrf.skey"),
+            forging_fixture("node.cert"),
+            MAX_EVOLUTIONS,
+            PROTOCOL_VERSION_12,
+        )
+        .unwrap();
+        assert_eq!(cold, credentials.issuer_verification_key(), "cold.vkey must match the key embedded in node.cert");
+    }
+
+    #[test]
+    fn load_cold_verification_key_decodes_under_the_given_protocol_version() {
+        let issued = issue(0, KesPeriod::from(0));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cold.vkey");
+        let chunked = format!("5f5820{}ff", hex::encode(&issued.cold_vk[..]));
+        fs::write(&path, envelope("StakePoolVerificationKey_ed25519", &chunked)).unwrap();
+        let cold = load_cold_verification_key(&path, PROTOCOL_VERSION_12).unwrap();
+        assert_eq!(cold, issued.cold_vk);
+        let err = load_cold_verification_key(&path, PROTOCOL_VERSION_11).unwrap_err();
+        assert!(matches!(err, ReadEnvelopeError::Cbor(_)), "{err}");
+    }
+
+    #[test]
+    fn load_cold_verification_key_rejects_wrong_envelope_type() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad.vkey");
+        fs::write(&path, envelope("SomeOtherType", "5820aabbcc")).unwrap();
+        let err = load_cold_verification_key(&path, PROTOCOL_VERSION_12).unwrap_err();
+        assert!(matches!(err, ReadEnvelopeError::UnexpectedType { .. }), "{err}");
+    }
+
+    #[test]
+    fn load_cold_verification_key_rejects_an_invalid_ed25519_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad.vkey");
+        // y = 2 is not on the Ed25519 curve, so the 32 bytes cannot decompress to a point.
+        fs::write(&path, envelope("StakePoolVerificationKey_ed25519", &format!("582002{}", "00".repeat(31)))).unwrap();
+        let err = load_cold_verification_key(&path, PROTOCOL_VERSION_12).unwrap_err();
+        assert!(err.to_string().contains("not a valid Ed25519 key"), "{err}");
+    }
+
+    #[test]
+    fn load_operational_certificate_is_public_and_matches_fixture() {
+        let cert_path = forging_fixture("node.cert");
+        let (cert, cold) =
+            load_operational_certificate(&cert_path, PROTOCOL_VERSION_12).expect("node.cert fixture should load");
+        assert_eq!(cert.operational_cert_sequence_number, 0);
+        assert_eq!(u64::from(cert.operational_cert_kes_period), 7);
+        let credentials = InProcessCredentials::from_files(
+            forging_fixture("kes.skey"),
+            forging_fixture("vrf.skey"),
+            &cert_path,
+            MAX_EVOLUTIONS,
+            PROTOCOL_VERSION_12,
+        )
+        .unwrap();
+        assert_eq!(cold, credentials.issuer_verification_key());
+    }
+
+    /// Operator files are decoded at [`protocol_version::DEFAULT`], which callers do not choose.
+    /// As long as every supported version yields the same result for the files cardano-cli
+    /// actually writes, that choice cannot be observed. Once a version decodes them differently,
+    /// or stops accepting them, this breaks and the caller has to try several versions.
+    #[test]
+    fn cardano_cli_fixtures_decode_the_same_under_every_supported_protocol_version() {
+        let supported = [PROTOCOL_VERSION_10, PROTOCOL_VERSION_11, PROTOCOL_VERSION_12];
+        assert!(supported.contains(&protocol_version::DEFAULT), "the version used in production must be covered");
+        assert_eq!(*supported.first().unwrap(), protocol_version::MINIMUM_SUPPORTED);
+
+        let decoded = supported.map(|version| {
+            let (certificate, cold) = load_operational_certificate(forging_fixture("node.cert"), version)
+                .unwrap_or_else(|e| panic!("node.cert must decode at protocol version {version}: {e}"));
+            let cold_file = load_cold_verification_key(forging_fixture("cold.vkey"), version)
+                .unwrap_or_else(|e| panic!("cold.vkey must decode at protocol version {version}: {e}"));
+            (certificate, cold, cold_file)
+        });
+
+        for (version, result) in supported.iter().zip(decoded.iter()) {
+            assert_eq!(result, &decoded[0], "protocol version {version} decodes the fixtures differently");
         }
     }
 }

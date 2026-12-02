@@ -20,17 +20,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use amaru_kernel::{Block, PeerCandidate, Point, Transaction};
+use amaru_kernel::{Block, BlockBuilderConstraints, PeerCandidate, Point, Slot, Transaction};
 use amaru_ledger::{
     rules::block::BlockValidation,
-    state::State,
+    state::{State, volatile::VolatileFragment},
     store::{HistoricalStores, Store},
 };
 use amaru_metrics::ledger::LedgerMetrics;
 use amaru_observability::warn;
 use amaru_ouroboros_traits::{
-    CanValidateBlocks, CanValidateTxs, ChainStore, ForkSwitchOutcome, HasStakePools, LedgerThreadTerminated,
-    PoolSummaries, TransactionValidationError, can_validate_blocks::BlockValidationError,
+    BlockBuilderConstraintsResponse, CanReadBlockBuilderConstraints, CanValidateBlocks, CanValidateTxs, ChainStore,
+    ForkSwitchOutcome, HasStakePools, LedgerThreadTerminated, PoolSummaries, TransactionValidationError,
+    ValidationMode, can_validate_blocks::BlockValidationError,
 };
 use amaru_uplc::arena_pool::ArenaPool;
 use anyhow::anyhow;
@@ -58,9 +59,17 @@ enum LedgerRequest {
     SwitchToFork(Point, Vec<Block>, oneshot::Sender<Result<ForkSwitchOutcome, BlockValidationError>>),
     Tip(oneshot::Sender<Point>),
     VolatileTip(oneshot::Sender<Option<Point>>),
-    ValidateTx(Box<Transaction>, oneshot::Sender<Result<(), TransactionValidationError>>),
+    ValidateTx(
+        Box<Transaction>,
+        Slot,
+        Arc<Vec<VolatileFragment>>,
+        ValidationMode,
+        oneshot::Sender<Result<VolatileFragment, TransactionValidationError>>,
+    ),
     RegisteredRelayCandidates(oneshot::Sender<Result<BTreeSet<PeerCandidate>, BlockValidationError>>),
+    BlockBuilderConstraints(oneshot::Sender<BlockBuilderConstraintsResponse>),
     SetOnStakeDistUpdated(Arc<dyn Fn(PoolSummaries) + Send + Sync>),
+    StartBackgroundComputations,
 }
 
 /// Worker activity reported when ledger cleanup is still pending.
@@ -74,6 +83,7 @@ pub enum LedgerThreadPhase {
     ReadingVolatileTip,
     ValidatingTransaction,
     ReadingRelayCandidates,
+    ReadingBlockBuilderConstraints,
     UpdatingStakeDistributionCallback,
     JoiningRewards,
     ReleasingStores,
@@ -166,7 +176,7 @@ impl BlockValidator {
     ) -> std::io::Result<Self>
     where
         S: Store + Send + 'static,
-        HS: HistoricalStores + Send + 'static,
+        HS: HistoricalStores + Send + Sync + 'static,
     {
         let (sender, mut receiver) = mpsc::channel(REQUEST_QUEUE_BOUND);
         let phase = Arc::new(Mutex::new(LedgerThreadPhase::WaitingForRequests));
@@ -203,6 +213,11 @@ impl BlockValidator {
         self.send(LedgerRequest::SetOnStakeDistUpdated(callback)).unwrap_or(())
     }
 
+    /// Start any rewards and stake-distribution work eligible at the current ledger tip.
+    pub fn start_background_computations(&self) {
+        self.send(LedgerRequest::StartBackgroundComputations).unwrap_or(())
+    }
+
     fn send(&self, request: LedgerRequest) -> Result<(), LedgerThreadTerminated> {
         let sender = self.sender.lock();
         let sender = sender.as_ref().ok_or(LedgerThreadTerminated)?;
@@ -231,11 +246,24 @@ fn terminated() -> BlockValidationError {
 }
 
 #[async_trait::async_trait]
-impl CanValidateTxs for BlockValidator {
-    async fn validate_tx(&self, tx: &Transaction) -> Result<(), TransactionValidationError> {
-        self.request(|reply| LedgerRequest::ValidateTx(Box::new(tx.clone()), reply))
+impl CanValidateTxs<VolatileFragment> for BlockValidator {
+    async fn validate_tx(
+        &self,
+        tx: Transaction,
+        slot: Slot,
+        fragments: Arc<Vec<VolatileFragment>>,
+        mode: ValidationMode,
+    ) -> Result<VolatileFragment, TransactionValidationError> {
+        self.request(|reply| LedgerRequest::ValidateTx(Box::new(tx), slot, fragments, mode, reply))
             .await
             .map_err(|e| TransactionValidationError::from(anyhow::Error::new(e)))?
+    }
+}
+
+#[async_trait::async_trait]
+impl CanReadBlockBuilderConstraints for BlockValidator {
+    async fn block_builder_constraints(&self) -> Result<BlockBuilderConstraintsResponse, LedgerThreadTerminated> {
+        self.request(LedgerRequest::BlockBuilderConstraints).await
     }
 }
 
@@ -307,7 +335,7 @@ struct LedgerThread<S: Store, HS: HistoricalStores> {
     vm_eval_pool: ArenaPool,
 }
 
-impl<S: Store + Send, HS: HistoricalStores + Send + 'static> LedgerThread<S, HS> {
+impl<S: Store + Send, HS: HistoricalStores + Send + Sync + 'static> LedgerThread<S, HS> {
     fn handle(&mut self, request: LedgerRequest, phase: &Mutex<LedgerThreadPhase>) {
         match request {
             LedgerRequest::RollForwardBlock(block, reply) => {
@@ -330,18 +358,28 @@ impl<S: Store + Send, HS: HistoricalStores + Send + 'static> LedgerThread<S, HS>
                 *phase.lock() = LedgerThreadPhase::ReadingVolatileTip;
                 let _ = reply.send(self.state.volatile_tip());
             }
-            LedgerRequest::ValidateTx(tx, reply) => {
+            LedgerRequest::ValidateTx(tx, slot, fragments, mode, reply) => {
                 *phase.lock() = LedgerThreadPhase::ValidatingTransaction;
-                let _ = reply.send(self.validate_tx(&tx));
+                let _ = reply.send(self.validate_tx(*tx, slot, &fragments, mode));
             }
             LedgerRequest::RegisteredRelayCandidates(reply) => {
                 *phase.lock() = LedgerThreadPhase::ReadingRelayCandidates;
                 let _ = reply
                     .send(self.state.registered_relay_candidates().map_err(|e| BlockValidationError::new(anyhow!(e))));
             }
+            LedgerRequest::BlockBuilderConstraints(reply) => {
+                *phase.lock() = LedgerThreadPhase::ReadingBlockBuilderConstraints;
+                let _ = reply.send(BlockBuilderConstraintsResponse {
+                    tip: self.state.tip().into_owned(),
+                    constraints: BlockBuilderConstraints::from(self.state.protocol_parameters()),
+                });
+            }
             LedgerRequest::SetOnStakeDistUpdated(callback) => {
                 *phase.lock() = LedgerThreadPhase::UpdatingStakeDistributionCallback;
                 self.state.set_on_stake_dist_updated(callback);
+            }
+            LedgerRequest::StartBackgroundComputations => {
+                self.state.start_background_computations();
             }
         }
     }
@@ -359,9 +397,15 @@ impl<S: Store + Send, HS: HistoricalStores + Send + 'static> LedgerThread<S, HS>
         }
     }
 
-    fn validate_tx(&self, tx: &Transaction) -> Result<(), TransactionValidationError> {
+    fn validate_tx(
+        &self,
+        tx: Transaction,
+        slot: Slot,
+        fragments: &[VolatileFragment],
+        mode: ValidationMode,
+    ) -> Result<VolatileFragment, TransactionValidationError> {
         self.state
-            .validate_tx(tx, self.state.tip().slot_or_default(), &self.vm_eval_pool)
+            .validate_tx(&tx, slot, &self.vm_eval_pool, fragments, mode)
             .map_err(|error| TransactionValidationError::from(anyhow!(error)))
     }
 }

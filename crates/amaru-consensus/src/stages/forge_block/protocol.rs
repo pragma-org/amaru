@@ -17,10 +17,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use amaru_kernel::{Epoch, EraHistory, Header, HeaderHash, IsHeader, Nonce, ORIGIN_HASH, Point, Slot};
+use amaru_kernel::{BlockBodyParts, Epoch, EraHistory, Header, HeaderHash, IsHeader, Nonce, ORIGIN_HASH, Point, Slot};
 use amaru_observability::{debug, error, info, warn};
 use amaru_ouroboros::praos::nonce as praos_nonce;
-use amaru_ouroboros_traits::{FindCommonAncestorResult, ForgingCredentialsError, HeaderDraft, Nonces, kes_message};
+use amaru_ouroboros_traits::{
+    FindCommonAncestorResult, ForgingCredentialsError, HeaderDraft, Nonces, PoolSummary, kes_message,
+};
 use amaru_protocols::store_effects::{Store, StoreBlockEffect, StoreValidatedHeaderEffect};
 use amaru_pure_stage::{
     Effects, Instant, define_messages, define_role, define_role_tag, make_states, on_receive, typestate::prelude::*,
@@ -30,19 +32,22 @@ use super::{
     ForgeBlock, ForgeData, FreezeWatch,
     calc::{
         FORGE_LEAD_OFFSET, ForgeWindow, MissedSlotReason, choose_parent, decide_freeze, forge_window,
-        format_utc_timestamp, freeze_depth, instant_for_relative, lead_fire_at, ocert_miss, parent_to_extend,
-        schedule_settled, wait_until_onset,
+        format_utc_timestamp, freeze_depth, instant_for_relative, kes_metrics, lead_fire_at, ocert_miss,
+        parent_to_extend, schedule_settled, wait_until_onset,
     },
-    effects::{LeaderScheduleEffect, SignHeaderEffect, SignHeaderError, TakeForForgeEffect},
+    effects::{
+        GetStakeDistributionEffect, LeaderScheduleEffect, SignHeaderEffect, SignHeaderError, TakeForForgeEffect,
+        TakeForForgeError,
+    },
     schedule::{EpochSchedule, Schedule as Schedules},
 };
 use crate::{
-    effects::{ConsensusMode, QueryConsensusModeEffect, ValidateHeaderEffect},
+    effects::{ConsensusMode, Metrics, MetricsOps, QueryConsensusModeEffect, ValidateHeaderEffect},
     performance::{OpenHeaderForwardEffect, Performance},
     stages::select_chain::SelectChainMsg,
 };
 
-make_states!(pub Live as LiveIn { Idle(IdleIn); Signing(!), Window(!) });
+make_states!(pub Live as LiveIn { Idle(IdleIn); Signing(!), Window(!), AfterTake(!) });
 
 /// Witness for the second half of forging. Not a mailbox message: `DueLead`
 /// finishes into [`Signing`] and receives this immediately, so the effect
@@ -56,6 +61,12 @@ struct Missed;
 /// Witness that the forge window has been checked. Not a mailbox message.
 struct Proceed;
 
+/// Witness selecting the signing branch after transaction selection.
+struct Forge;
+
+/// Witness selecting the missed-slot branch when the ledger tip changed.
+struct Skip;
+
 define_role_tag!(pub ToSelectChain);
 define_role!(pub SelectChainOut, ToSelectChain, SelectChainMsg);
 
@@ -64,6 +75,7 @@ define_messages! {
     pub enum ForgeBlockMsg {
         AdoptedTip { tip: Point, parent: Point },
         DueLead { slot: Slot, generation: u64 },
+        LeaderStake { epoch: Epoch, nonce: Nonce, pool_summary: Option<PoolSummary>, from: Slot, until: Slot },
         LeaderSchedule { schedule: EpochSchedule },
     }
 }
@@ -90,7 +102,7 @@ impl From<ForgeTip> for SelectChainMsg {
 on_receive!(Idle as IdleIn {
     AdoptedTip => {
         Clock,
-        Repeat<Detach<LeaderScheduleEffect>>,
+        Repeat<Detach<GetStakeDistributionEffect>>,
         Repeat<CancelSchedule>,
         Repeat<Schedule<DueLead>>
         => Idle
@@ -103,15 +115,25 @@ on_receive!(Idle as IdleIn {
     LeaderSchedule => {
         Clock, Repeat<CancelSchedule>, Repeat<Schedule<DueLead>> => Idle
     }
+    LeaderStake => {
+        Detach<LeaderScheduleEffect>, Clock, Repeat<CancelSchedule>, Repeat<Schedule<DueLead>> => Idle
+        | Clock, Repeat<CancelSchedule>, Repeat<Schedule<DueLead>> => Idle
+    }
 });
 
 on_receive!(Window, Proceed =>
-    External<TakeForForgeEffect>,
+    External<TakeForForgeEffect>
+    => AfterTake
+    | Repeat<CancelSchedule>, Repeat<Schedule<DueLead>> => Idle
+);
+
+on_receive!(AfterTake, Forge =>
     External<SignHeaderEffect>,
     Repeat<Terminate> // KES signing failed
     => Signing
-    | Repeat<CancelSchedule>, Repeat<Schedule<DueLead>> => Idle
 );
+
+on_receive!(AfterTake, Skip => Repeat<CancelSchedule>, Repeat<Schedule<DueLead>> => Idle);
 
 on_receive!(Signing, Missed => Repeat<CancelSchedule>, Repeat<Schedule<DueLead>> => Idle);
 
@@ -179,6 +201,10 @@ pub async fn stage(
             let idle = handle_leader_schedule(&mut data, idle, schedule, eff).await;
             ForgeBlock { live: idle.into(), data }
         }
+        Ok(LiveIn::Idle(idle, IdleIn::LeaderStake(stake))) => {
+            let idle = handle_leader_stake(&mut data, idle, stake, eff).await;
+            ForgeBlock { live: idle.into(), data }
+        }
         Err((live, _msg)) => ForgeBlock { live, data },
     }
 }
@@ -193,6 +219,10 @@ async fn handle_adopted_tip(
     state.adopted_tip = tip.tip;
     state.adopted_parent = tip.parent;
     let (now, session) = idle.receive(&tip, eff.clone()).clock().await;
+    // The KES metrics depend on the forging key, so they are recorded here rather than by the ledger.
+    if let Some(metrics) = kes_metrics(&state.consensus_parameters, &state.issuer, now) {
+        Metrics::new(&eff).record(metrics.into()).await;
+    }
 
     let mut to_schedule: BTreeSet<Epoch> = BTreeSet::new();
     if state.adopted_tip != Point::Origin
@@ -255,10 +285,30 @@ async fn handle_adopted_tip(
             continue;
         };
 
-        let effect = LeaderScheduleEffect::new(epoch, nonce, state.pool, from, until);
-        session = session.detach(effect, |schedule| LeaderSchedule { schedule }.into()).await;
+        let effect = GetStakeDistributionEffect::new(epoch.saturating_sub(2), state.pool);
+        session = session
+            .detach(effect, move |pool_summary| LeaderStake { epoch, nonce, pool_summary, from, until }.into())
+            .await;
     }
     let mode = eff.external(QueryConsensusModeEffect).await;
+    finish_with_next_lead!(session, state, now, mode)
+}
+
+async fn handle_leader_stake(state: &mut ForgeData, idle: Idle, msg: LeaderStake, eff: Effects<ForgeBlockMsg>) -> Idle {
+    let session = idle.receive(&msg, eff.clone());
+
+    // Because this handler comes after a `GetStakeDistributionEffect`, things may have change. So
+    // verify that there's still a pending schedule required for that (epoch, nonce) couple before
+    // firing the effect.
+    let (now, session) = if state.schedule.is_pending(msg.epoch, msg.nonce) {
+        let effect = LeaderScheduleEffect::new(msg.epoch, msg.nonce, msg.pool_summary, msg.from, msg.until);
+        session.detach(effect, |schedule| LeaderSchedule { schedule }.into()).await.clock().await
+    } else {
+        session.clock().await
+    };
+
+    let mode = eff.external(QueryConsensusModeEffect).await;
+
     finish_with_next_lead!(session, state, now, mode)
 }
 
@@ -346,14 +396,34 @@ async fn handle_due_lead(state: &mut ForgeData, idle: Idle, lead: DueLead, eff: 
     let block_number = u64::from(parent_point.block_height()) + 1;
     let kes_period = state.consensus_parameters.slot_to_kes_period(slot);
 
-    let (forged, session) = session.external(TakeForForgeEffect::new(parent_hash, slot)).await;
+    let (block_body_parts, session) = session.external(TakeForForgeEffect::new(parent_hash, slot)).await;
+    let block_body_parts = match block_body_parts {
+        Ok(block_body_parts) => block_body_parts,
+        Err(TakeForForgeError::TipsChanged { .. }) => {
+            warn!(consensus::forge::MISSED_SLOT, slot, reason = MissedSlotReason::LedgerTipChanged.as_str());
+            let session = session.finish().receive(&Skip, eff.clone());
+            let mode = eff.external(QueryConsensusModeEffect).await;
+            return finish_with_next_lead!(session, state, now, mode);
+        }
+        Err(error) => {
+            error!(
+                consensus::forge::TAKE_FOR_FORGE_FAILED,
+                slot,
+                step = "take_transactions",
+                error = error.to_string()
+            );
+            BlockBodyParts::empty()
+        }
+    };
+    let session = session.finish().receive(&Forge, eff.clone());
+    let commitment = block_body_parts.commitment();
     let header_body = HeaderDraft {
         block_number,
         slot,
         prev_hash: Some(parent_hash),
         vrf_result: cert,
-        block_body_size: forged.size,
-        block_body_hash: forged.hash,
+        block_body_size: commitment.size,
+        block_body_hash: commitment.hash,
         protocol_version: state.protocol_version,
     }
     .body(&state.issuer);
@@ -385,10 +455,10 @@ async fn handle_due_lead(state: &mut ForgeData, idle: Idle, lead: DueLead, eff: 
 
     let header_hash = header.hash();
     let header_point = header.point();
-    let block = match forged.seal(&header, state.consensus_parameters.era_history()) {
+    let block = match block_body_parts.try_into_block(&header, state.consensus_parameters.era_history()) {
         Ok(block) => block,
         Err(error) => {
-            error!(consensus::forge::FORGE_FAILED, slot, step = "store_block", error = error.to_string());
+            error!(consensus::forge::FORGE_FAILED, slot, step = "seal_block", error = error.to_string());
             eff.terminate().await;
         }
     };

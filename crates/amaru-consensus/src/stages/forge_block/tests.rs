@@ -25,13 +25,13 @@ use amaru_kernel::{
 use amaru_observability::tracing::Level;
 use amaru_ouroboros::{kes, praos::header::AssertKesSignatureError};
 use amaru_ouroboros_traits::{
-    BaseReadChainStore, DiagnosticChainStore, ForgingCredentials, Nonces, WriteChainStore,
+    BaseReadChainStore, DiagnosticChainStore, ForgingCredentials, Nonces, PoolSummary, WriteChainStore,
     in_memory_chain_store::InMemoryChainStore,
 };
 use amaru_pure_stage::simulation::Run;
 
 use super::{
-    ForgeBlockMsg, FreezeWatch,
+    ForgeBlockMsg, FreezeWatch, LeaderStake,
     protocol::{AdoptedTip, DueLead},
     schedule::{EpochSchedule, Schedule},
     test_setup::{TestCredentials, TestPrep, setup, setup_until_sleeping, test_prep, vrf_key},
@@ -43,8 +43,25 @@ fn ready_schedule(epoch: Epoch, slots: Range<Slot>) -> Schedule {
     let always = FixedDecimal::one();
     let mut schedule = Schedule::default();
     schedule.request(epoch, nonce);
-    schedule.install(EpochSchedule::compute(epoch, nonce, slots, always, always, &vrf_key()));
+    schedule.install(EpochSchedule::compute(epoch, nonce, slots, always, &FixedDecimal::ZERO, &vrf_key()));
     schedule
+}
+
+#[test]
+fn adopted_tip_reports_the_kes_state_of_the_forging_key() {
+    let prep = test_prep();
+    let msg = ForgeBlockMsg::from(AdoptedTip { tip: Point::Origin, parent: Point::Origin });
+    let (_running, _guards, _logs, _stage) = setup(&prep, msg);
+
+    let recorded = prep.metrics.lock().unwrap();
+    let kes = recorded
+        .iter()
+        .find_map(|event| if let amaru_metrics::MetricsEvent::KesMetrics(kes) = event { Some(*kes) } else { None })
+        .expect("the forge stage records the KES state on an adopted tip");
+    // test_prep's certificate starts at KES period 0 and preprod allows 62 evolutions.
+    assert_eq!(kes.operational_certificate_start_kes_period, 0);
+    assert_eq!(kes.operational_certificate_expiry_kes_period, 62);
+    assert!(kes.remaining_kes_periods <= 62);
 }
 
 #[test]
@@ -83,11 +100,9 @@ fn lead_slot_before_certificate_start_is_a_miss() {
     let msg = ForgeBlockMsg::from(DueLead { slot, generation: 0 });
     let (running, _guards, mut logs, stage) = setup(&prep, msg);
 
-    logs.assert_and_remove(Level::WARN, &["ocert_not_yet_valid"]).assert_no_remaining_at([
-        Level::INFO,
-        Level::WARN,
-        Level::ERROR,
-    ]);
+    logs.assert_and_remove(Level::WARN, &["ocert_not_yet_valid"])
+        .assert_and_remove(Level::INFO, &["forge.block_body"])
+        .assert_no_remaining_at([Level::INFO, Level::WARN, Level::ERROR]);
 
     let state = running.get_state(&stage).cloned().unwrap().data;
     assert!(state.next_lead.is_none());
@@ -112,6 +127,27 @@ fn stale_lead_slot_does_not_forge() {
 }
 
 #[test]
+fn stale_stake_distribution_does_not_replace_the_pending_schedule() {
+    let mut prep = test_prep();
+    let epoch = start_in_era().epoch;
+    let current = Nonce::from([2; 32]);
+    prep.state.data.schedule.request(epoch, current);
+    let msg = LeaderStake {
+        epoch,
+        nonce: Nonce::from([1; 32]),
+        pool_summary: Some(PoolSummary { vrf: ORIGIN_HASH, active_stake: 1, stake: 1 }),
+        from: start_in_era().slot,
+        until: start_in_era().slot + 1,
+    }
+    .into();
+    let (running, _guards, mut logs, stage) = setup(&prep, msg);
+
+    logs.assert_no_remaining_at([Level::INFO, Level::WARN, Level::ERROR]);
+    let state = running.get_state(&stage).cloned().expect("forge state").data;
+    assert!(state.schedule.is_pending(epoch, current));
+}
+
+#[test]
 fn an_accepted_lead_arms_the_following_slot() {
     let mut prep = test_prep();
     use_certificate_starting(&mut prep, KesPeriod::from(1_000_000));
@@ -128,6 +164,7 @@ fn an_accepted_lead_arms_the_following_slot() {
     let timestamp = super::calc::format_utc_timestamp(wall).unwrap();
     logs.assert_and_remove(Level::WARN, &["ocert_not_yet_valid"])
         .assert_and_remove(Level::DEBUG, &[timestamp.as_str()])
+        .assert_and_remove(Level::INFO, &["forge.block_body"])
         .assert_no_remaining_at([Level::INFO, Level::WARN, Level::ERROR]);
 
     let state = running.get_state(&stage).cloned().unwrap().data;
@@ -184,7 +221,7 @@ fn lead_slot_forges_a_signed_header() {
     let header = prep.store.load_headers().find(|header| header.slot() == slot).expect("forged header stored");
     let block = prep.store.load_block(&header.hash()).unwrap().expect("forged block stored");
     assert_eq!(block.decode_header().unwrap().hash(), header.hash());
-    assert_eq!(block.body_hash().unwrap(), header.body().block_body_hash);
+    assert_eq!(block.decode().unwrap().body_hash(), header.body().block_body_hash);
     let credentials = prep.credentials.as_ref().unwrap();
     let parameters = &prep.state.data.consensus_parameters;
     let ocert = &header.body().operational_cert;
@@ -198,7 +235,7 @@ fn lead_slot_forges_a_signed_header() {
         parameters.slot_to_kes_period(slot),
         ocert.operational_cert_kes_period,
         header.body(),
-        &kes::PublicKey::from(ocert.operational_cert_hot_verification_key.as_array()),
+        &kes::PublicKey::from(ocert.operational_cert_kes_verification_key.as_array()),
         &kes::Signature::from(header.signature().as_array()),
         parameters.max_kes_evolutions(),
     )
@@ -215,11 +252,9 @@ fn lead_slot_without_credentials_terminates() {
     let msg = ForgeBlockMsg::from(DueLead { slot, generation: 0 });
     let (_running, _guards, mut logs, _stage) = setup(&prep, msg);
 
-    logs.assert_and_remove(Level::ERROR, &["sign_header", "credentials resource is missing"]).assert_no_remaining_at([
-        Level::INFO,
-        Level::WARN,
-        Level::ERROR,
-    ]);
+    logs.assert_and_remove(Level::ERROR, &["sign_header", "credentials resource is missing"])
+        .assert_and_remove(Level::INFO, &["forge.block_body"])
+        .assert_no_remaining_at([Level::INFO, Level::WARN, Level::ERROR]);
     assert!(prep.store.load_headers().next().is_none());
 }
 

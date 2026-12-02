@@ -29,22 +29,23 @@ use std::{
 
 use amaru_consensus::stages::forge_block::TestCredentials;
 use amaru_kernel::{
-    Anchor, Block, BodyParts, CertificatePointer, Constitution, ConstitutionalCommitteeStatus, Credential, Epoch,
-    EraBound, EraHistory, EraName, EraParams, EraSummary, GlobalParameters, Hash, Hasher, Header, IsHeader, KesPeriod,
-    MaxString128, Network, NetworkName, Nonce, PREPROD_DEFAULT_PROTOCOL_PARAMETERS, PREPROD_GLOBAL_PARAMETERS, Peer,
-    Point, PoolParams, Pots, ProposalsRoots, ProtocolParameters, RewardAccount, Slot, TransactionPointer,
-    UnitRationalNumber, VrfCert, cardano::network_block::NetworkBlock, ed25519,
+    AmaruTag, Anchor, BlockBodyBuilder, CertificatePointer, Constitution, ConstitutionalCommitteeStatus, Credential,
+    Epoch, EraBound, EraHistory, EraName, EraParams, EraSummary, GlobalParameters, Hash, Hasher, Header, IsHeader,
+    KesPeriod, MaxString128, Network, NetworkName, Nonce, PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
+    PREPROD_GLOBAL_PARAMETERS, Peer, Point, PoolParams, Pots, ProposalsRoots, ProtocolParameters, ProtocolVersion,
+    ReleaseDay, RewardAccount, Slot, TransactionPointer, UnitRationalNumber, VrfCert, ed25519,
 };
 use amaru_ledger::{
+    StakeSummary,
     epoch_transition::GovernanceActivity,
-    state::initial_stake_distributions,
     store::{
-        Columns, Store, TransactionalContext,
+        Columns, HistoricalStores, Store, TransactionalContext,
         columns::{accounts, pools},
     },
+    summary::governance::GovernanceSummary,
 };
 use amaru_ouroboros::{BaseReadChainStore, ChainStore, WriteChainStore};
-use amaru_ouroboros_traits::{ForgingCredentials, HeaderDraft, Nonces, PoolSummaries, PoolSummary, kes_message};
+use amaru_ouroboros_traits::{ForgingCredentials, HeaderDraft, Nonces, PoolSummaries, kes_message};
 use amaru_protocols::store_effects::ResourceHeaderStore;
 use amaru_pure_stage::simulation::SimulationRunning;
 use amaru_stores::rocksdb::{RocksDB, RocksDBHistoricalStores, RocksDbConfig, consensus::RocksDBStore};
@@ -207,7 +208,7 @@ fn header_for(
     protocol_version: amaru_kernel::ProtocolVersion,
     slots_per_kes_period: u64,
 ) -> Header {
-    let (block_body_hash, block_body_size) = Block::body_commitment(&[]).expect("empty body");
+    let commitment = BlockBodyBuilder::default().finalize().expect("empty body").0.commitment();
     let kes_period = KesPeriod::from(u64::from(slot) / slots_per_kes_period);
     let draft = HeaderDraft {
         block_number,
@@ -217,8 +218,8 @@ fn header_for(
             output: amaru_kernel::Bytes::default(),
             proof: amaru_kernel::cardano::fixed_bytes::FixedBytes::<80>::zeroes(),
         },
-        block_body_size,
-        block_body_hash,
+        block_body_size: commitment.size,
+        block_body_hash: commitment.hash,
         protocol_version,
     };
     let header_body = draft.body(&credentials.issuer_fields());
@@ -227,8 +228,12 @@ fn header_for(
 }
 
 fn store_block(chain: &RocksDBStore, header: &Header, era: &EraHistory) {
-    let bytes = BodyParts::from_transactions(std::iter::empty()).expect("parts").encode_block(header);
-    let raw = NetworkBlock::from_encoded_block(era, header.slot(), bytes).expect("era").raw_block();
+    let raw = BlockBodyBuilder::default()
+        .finalize()
+        .expect("empty body")
+        .0
+        .try_into_block(header, era)
+        .expect("matching body commitment");
     chain.store_block(&header.hash(), &raw).expect("store block");
 }
 
@@ -412,7 +417,7 @@ fn node_log() -> (tracing::Dispatch, Arc<Mutex<Vec<LogRecord>>>) {
                         | "forge.missed_slot"
                         | "forge.forge_failed"
                         | "perf.header.lifecycle"
-                        | "tip.adopt"
+                        | "block.adopted"
                         | "tip.update"
                         | "rewards.summarize"
                 ))
@@ -588,33 +593,23 @@ fn synthesized_snapshot_splits_stake_evenly() {
     let network = mint_network(MintGeometry::standard());
     let fixture = synthesize(&network);
     let snapshots = RocksDBHistoricalStores::new(&RocksDbConfig::new(fixture.ledger_dir.clone()), 0);
-    let distributions =
-        initial_stake_distributions(NetworkName::Preprod, &snapshots, &network.era_history, false).expect("stake");
-    let epoch2 = distributions.iter().find(|distribution| distribution.epoch == Epoch::from(2)).expect("epoch 2");
+
+    let snapshot2 = snapshots.for_epoch(Epoch::from(2)).expect("failed to acquire snapshot for epoch 2");
+    let epoch2 = StakeSummary::new(
+        &snapshot2,
+        GovernanceSummary::new(&snapshot2, &network.era_history)
+            .expect("couldn't compute governance summary for epoch 2"),
+        NetworkName::Preprod,
+        |_| (),
+    )
+    .expect("couldn't compute initial stake distribution")
+    .stake_distribution;
+
     assert_eq!(epoch2.pools.len(), POOLS, "five pools");
     let stakes: Vec<_> = epoch2.pools.values().map(|pool| pool.stake).collect();
     assert!(stakes.iter().all(|stake| *stake == stakes[0] && *stake > 0), "{stakes:?}");
     assert_eq!(epoch2.active_stake, stakes[0] * POOLS as u64);
-
-    let mut by_epoch = BTreeMap::new();
-    for distribution in &distributions {
-        let pools = distribution
-            .pools
-            .iter()
-            .map(|(id, state)| {
-                (
-                    *id,
-                    PoolSummary {
-                        vrf: state.parameters.vrf,
-                        stake: state.stake,
-                        active_stake: distribution.active_stake,
-                    },
-                )
-            })
-            .collect();
-        by_epoch.insert(distribution.epoch, pools);
-    }
-    let summaries = PoolSummaries { by_epoch };
+    let summaries = PoolSummaries::from(&epoch2);
     let slot = Slot::from(4 * network.global_parameters.epoch_length());
     for credentials in &fixture.pools {
         let summary =
@@ -770,9 +765,18 @@ fn assert_minted_chain(run: &MintRun, blocks: u64) {
     assert_density(seed, stable_blocks, span, anchor_height, run.security_param, &logs);
     let chain = adopted_chain(stores[0].as_ref(), stable.hash(), anchor.hash());
     assert_eq!(chain.len(), stable_blocks as usize, "adopted headers seed={seed:#x}");
+    assert_software_tag(seed, &chain, anchor);
     assert_battles(seed, span, &logs, &chain, anchor);
     assert_forwarding(seed, &run.fixture, &logs, &chain, anchor);
     assert_schedules(seed, &logs);
+}
+
+fn assert_software_tag(seed: u64, chain: &[Header], anchor: &Header) {
+    let tag = AmaruTag::new(ReleaseDay::UNRELEASED).software_tag();
+    let expected = ProtocolVersion::new(anchor.body().protocol_version.major(), u32::from(tag));
+    for header in chain {
+        assert_eq!(header.body().protocol_version, expected, "protocol version seed={seed:#x} {}", header.hash());
+    }
 }
 
 fn assert_no_forge_failures(seed: u64, logs: &[Vec<LogRecord>]) {
@@ -934,9 +938,9 @@ fn assert_forwarding(seed: u64, fixture: &MintFixture, logs: &[Vec<LogRecord>], 
                     record.fields
                 );
             }
-            let adopted = events(records, "tip.adopt")
+            let adopted = events(records, "block.adopted")
                 .any(|record| field_hex(record, "header_hash").as_deref() == Some(hash.as_str()));
-            assert!(adopted, "missing tip.adopt seed={seed:#x} node={index} {hash}");
+            assert!(adopted, "missing block.adopted seed={seed:#x} node={index} {hash}");
         }
         previous = hash;
     }

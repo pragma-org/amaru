@@ -11,6 +11,8 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
+readme.workspace = true
+exclude = ["/README.md"]
 rust-version.workspace = true
 keywords.workspace = true
 categories.workspace = true
@@ -27,3 +29,6 @@ amaru-deps.workspace = true
 
 [target.'cfg(not(target_arch="wasm32"))'.dependencies]
 opentelemetry.workspace = true
+
+[target.'cfg(not(target_arch="wasm32"))'.dev-dependencies]
+opentelemetry_sdk = { workspace = true, features = ["metrics", "testing"] }

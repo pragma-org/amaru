@@ -15,6 +15,7 @@
 use std::{collections::BTreeMap, net::SocketAddr, num::NonZeroU8, sync::Arc, time::Duration};
 
 use amaru_kernel::{EraHistory, NetworkMagic, Peer, Point};
+use amaru_metrics::protocol::ConnectionManagerMetrics;
 use amaru_observability::{CarriedHeader, Instrument, TraceContext, debug, debug_span, error, info};
 use amaru_ouroboros::{CloseReason, ConnectionDirection, ConnectionId, ConnectionRecord, MempoolMsg, RemoteInitiators};
 use amaru_pure_stage::{DeserializerGuards, Effects, Instant, StageRef, register_data_deserializer};
@@ -24,12 +25,14 @@ use crate::{
     blockfetch::Blocks,
     chainsync::ChainSyncInitiatorMsg,
     connection::{self, ConnectionMessage, MiniProtocolUse},
+    mempool_effects::SerializableMempoolState,
+    metrics_effects::{Metrics, MetricsOps},
     network_effects::{ConnectError, Network, NetworkOps},
     peer_sharing::{SHARE_REQUEST_AMOUNT, SHARE_REQUEST_INITIAL_DELAY, SHARE_REQUEST_INTERVAL},
     peer_tracking::observed_at,
     peer_tracking_effects::PeerTrack,
     protocol::Role,
-    protocol_messages::version_number::VersionNumber,
+    protocol_messages::{version_data::PeerSharing, version_number::VersionNumber},
     tx_submission::ResponderParams,
 };
 
@@ -81,6 +84,9 @@ pub enum ManagerMessage {
         role: Role,
         full_duplex: bool,
         advertisable: bool,
+        n2n_version: VersionNumber,
+        initiator_only_diffusion_mode: bool,
+        peer_sharing: PeerSharing,
         /// Completed after the establish write is applied. `true` when this bearer was kept.
         caller: StageRef<bool>,
     },
@@ -160,7 +166,7 @@ impl ManagerMessage {
 /// [`MiniProtocolUse::Diffusion`] and inbound is [`MiniProtocolUse::None`]. The connection records a later
 /// applied use on the peer resource. Fetch reads which bearers may initiate from there.
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Manager {
+pub struct Manager<MempoolState = ()> {
     peers: BTreeMap<Peer, PeerState>,
     connections: BTreeMap<ConnectionId, Connection>,
     /// Sockets whose connection stage is running and whose handshake has not finished.
@@ -175,6 +181,7 @@ pub struct Manager {
     mempool: StageRef<MempoolMsg>,
     /// Port from the bound listener. The wildcard IP is not kept.
     listen_port: Option<u16>,
+    mempool_state: std::marker::PhantomData<fn() -> MempoolState>,
 }
 
 #[derive(Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -214,7 +221,10 @@ struct Connection {
     full_duplex: bool,
 }
 
-impl Manager {
+impl<MempoolState> Manager<MempoolState>
+where
+    MempoolState: SerializableMempoolState,
+{
     pub fn new(
         magic: NetworkMagic,
         config: ManagerConfig,
@@ -234,6 +244,7 @@ impl Manager {
             chain_sync,
             mempool,
             listen_port: None,
+            mempool_state: std::marker::PhantomData,
         }
     }
 
@@ -269,6 +280,9 @@ pub struct ManagerConfig {
     pub share_request_interval: Duration,
     /// Addresses requested on each share call.
     pub share_request_amount: u8,
+    /// Offer peer sharing in the handshake. When off, no bearer requests or answers share
+    /// calls, since the negotiated flag is the AND of both sides.
+    pub peer_sharing: bool,
 }
 
 /// Default inbound cap. The node sets this from its downstream peer target.
@@ -315,6 +329,11 @@ impl ManagerConfig {
         self.share_request_interval = interval;
         self
     }
+
+    pub fn with_peer_sharing(mut self, peer_sharing: bool) -> Self {
+        self.peer_sharing = peer_sharing;
+        self
+    }
 }
 
 impl Default for ManagerConfig {
@@ -332,11 +351,15 @@ impl Default for ManagerConfig {
             share_request_initial_delay: SHARE_REQUEST_INITIAL_DELAY,
             share_request_interval: SHARE_REQUEST_INTERVAL,
             share_request_amount: SHARE_REQUEST_AMOUNT,
+            peer_sharing: true,
         }
     }
 }
 
-impl Manager {
+impl<MempoolState> Manager<MempoolState>
+where
+    MempoolState: SerializableMempoolState,
+{
     async fn add_peer(&mut self, peer: Peer, eff: &Effects<ManagerMessage>) {
         let already_dialing = matches!(
             self.peers.get(&peer).map(|state| &state.outbound),
@@ -431,6 +454,8 @@ impl Manager {
             Ok(listen_addr) => {
                 info!(protocols::manager::listen::STARTED, listen_addr = listen_addr.to_string());
                 self.listen_port = Some(listen_addr.port());
+                // `Listen` is the manager's first message, so the gauges exist (at zero) before any connection does.
+                self.record_connection_counts(eff).await;
                 let accept_stage = eff.stage("accept", accept::stage).await;
                 let accept_stage = eff.supervise(accept_stage, ManagerMessage::Listen(listen_addr));
                 let accept_stage =
@@ -467,7 +492,7 @@ impl Manager {
         conn_id: ConnectionId,
         direction: ConnectionDirection,
     ) {
-        let connection = eff.stage(format!("{conn_id}-{peer}"), connection::stage).await;
+        let connection = eff.stage(format!("{conn_id}-{peer}"), connection::stage::<MempoolState>).await;
         let role = match direction {
             ConnectionDirection::Inbound => Role::Responder,
             ConnectionDirection::Outbound => Role::Initiator,
@@ -507,6 +532,9 @@ impl Manager {
         role: Role,
         full_duplex: bool,
         advertisable: bool,
+        n2n_version: VersionNumber,
+        initiator_only_diffusion_mode: bool,
+        peer_sharing: PeerSharing,
         caller: StageRef<bool>,
         eff: &Effects<ManagerMessage>,
     ) {
@@ -528,7 +556,10 @@ impl Manager {
             conn_id = conn_id.as_u64(),
             role = role.to_string(),
             full_duplex,
-            advertisable
+            advertisable,
+            n2n_version = n2n_version.as_u64(),
+            initiator_only_diffusion_mode,
+            peer_sharing = peer_sharing.to_string()
         );
         let inbound_live = self.peers.values().filter(|state| state.inbound.is_some()).count();
         let over_cap = direction == ConnectionDirection::Inbound
@@ -551,6 +582,7 @@ impl Manager {
         if accept_this {
             // Outbound handshake records Diffusion on the bearer, so a later fetch sees it.
             self.connections.insert(conn_id, Connection { stage, direction, full_duplex, peer });
+            self.record_connection_counts(eff).await;
             record_established(eff, peer, conn_id, direction, full_duplex, advertisable).await;
             eff.send(&caller, true).await;
         } else {
@@ -621,26 +653,26 @@ impl Manager {
             eff.send(&pending.stage, ConnectionMessage::Disconnect).await;
         }
         let Some(entry) = entry else { return };
-        if let Some(conn_id) = entry.inbound {
-            self.disconnect_live(peer, conn_id, "inbound", eff).await;
+        let inbound = entry.inbound.map(|conn_id| (conn_id, "inbound"));
+        let outbound = match entry.outbound {
+            OutboundState::Connected { conn_id } => Some((conn_id, "outbound")),
+            OutboundState::None | OutboundState::Scheduled { .. } => None,
+        };
+        // Both bearers of the peer leave `connections` before the counts are reported once.
+        let live: Vec<_> = inbound
+            .into_iter()
+            .chain(outbound)
+            .filter_map(|(conn_id, direction)| {
+                self.connections.remove(&conn_id).map(|connection| (conn_id, direction, connection))
+            })
+            .collect();
+        if live.is_empty() {
+            return;
         }
-        if let OutboundState::Connected { conn_id } = entry.outbound {
-            self.disconnect_live(peer, conn_id, "outbound", eff).await;
+        self.record_connection_counts(eff).await;
+        for (conn_id, direction, connection) in live {
+            disconnect_live(eff, peer, conn_id, connection, direction).await;
         }
-    }
-
-    async fn disconnect_live(
-        &mut self,
-        peer: Peer,
-        conn_id: ConnectionId,
-        direction: &'static str,
-        eff: &Effects<ManagerMessage>,
-    ) {
-        let Some(connection) = self.connections.remove(&conn_id) else { return };
-        info!(protocols::manager::peer::DISCONNECTING, peer, conn_id = conn_id.as_u64(), direction);
-        close_connection(eff, &peer, conn_id).await;
-        record_closed(eff, peer, conn_id, CloseReason::LocalDisconnect).await;
-        eff.send(&connection.stage, ConnectionMessage::Disconnect).await;
     }
 
     async fn connection_died(&mut self, peer: Peer, conn_id: ConnectionId, role: Role, eff: &Effects<ManagerMessage>) {
@@ -720,8 +752,34 @@ impl Manager {
         if remove {
             self.peers.remove(&peer);
         }
-        info!(protocols::manager::peer::CONNECTION_DIED_HANDLED, peer, outcome);
+        info!(protocols::manager::peer::CONNECTION_DIED_HANDLED, peer, conn_id = conn_id.as_u64(), outcome);
+        self.record_connection_counts(eff).await;
         record_closed(eff, peer, conn_id, CloseReason::BearerEnded).await;
+    }
+
+    /// Report the live connections as the connection manager gauges SPO tooling reads from cardano-node.
+    ///
+    /// Called once the listener is up, and right after `connections`, which holds exactly the connections past their
+    /// handshake, gains or loses a connection (before peer tracking records that change).
+    async fn record_connection_counts(&self, eff: &Effects<ManagerMessage>) {
+        let mut counts = ConnectionManagerMetrics {
+            inbound_connections: 0,
+            outbound_connections: 0,
+            unidirectional_connections: 0,
+            duplex_connections: 0,
+        };
+        for connection in self.connections.values() {
+            match connection.direction {
+                ConnectionDirection::Inbound => counts.inbound_connections += 1,
+                ConnectionDirection::Outbound => counts.outbound_connections += 1,
+            }
+            if connection.full_duplex {
+                counts.duplex_connections += 1;
+            } else {
+                counts.unidirectional_connections += 1;
+            }
+        }
+        Metrics::new(eff).record(counts.into()).await;
     }
 
     fn ignore_unknown(&self, peer: Peer, conn_id: ConnectionId) {
@@ -784,7 +842,14 @@ impl Manager {
 ///
 /// A peer can be added right after being removed. A result for the dial that was cleared does not
 /// attach to the new one. The old socket is closed when that dial is dropped.
-pub async fn stage(mut manager: Manager, msg: ManagerMessage, eff: Effects<ManagerMessage>) -> Manager {
+pub async fn stage<MempoolState>(
+    mut manager: Manager<MempoolState>,
+    msg: ManagerMessage,
+    eff: Effects<ManagerMessage>,
+) -> Manager<MempoolState>
+where
+    MempoolState: SerializableMempoolState,
+{
     let message_type = msg.message_type().to_string();
     let span = debug_span!(protocols::manager::message::PROCESS, message_type);
 
@@ -830,8 +895,33 @@ pub async fn stage(mut manager: Manager, msg: ManagerMessage, eff: Effects<Manag
                 );
                 manager.connection_died(peer, conn_id, role, &eff).instrument(span.into()).await;
             }
-            ManagerMessage::HandshakeComplete { peer, stage, conn_id, role, full_duplex, advertisable, caller } => {
-                manager.handshake_complete(peer, stage, conn_id, role, full_duplex, advertisable, caller, &eff).await;
+            ManagerMessage::HandshakeComplete {
+                peer,
+                stage,
+                conn_id,
+                role,
+                full_duplex,
+                advertisable,
+                n2n_version,
+                initiator_only_diffusion_mode,
+                peer_sharing,
+                caller,
+            } => {
+                manager
+                    .handshake_complete(
+                        peer,
+                        stage,
+                        conn_id,
+                        role,
+                        full_duplex,
+                        advertisable,
+                        n2n_version,
+                        initiator_only_diffusion_mode,
+                        peer_sharing,
+                        caller,
+                        &eff,
+                    )
+                    .await;
             }
             ManagerMessage::Listen(listen_addr) => {
                 manager.listen(listen_addr, &eff).await;
@@ -907,6 +997,20 @@ async fn record_established(
     PeerTrack::new(eff).record_connection_established(conn, at).await;
 }
 
+/// Close a live connection the manager has already removed from its state, and stop its stage.
+async fn disconnect_live(
+    eff: &Effects<ManagerMessage>,
+    peer: Peer,
+    conn_id: ConnectionId,
+    connection: Connection,
+    direction: &'static str,
+) {
+    info!(protocols::manager::peer::DISCONNECTING, peer, conn_id = conn_id.as_u64(), direction);
+    close_connection(eff, &peer, conn_id).await;
+    record_closed(eff, peer, conn_id, CloseReason::LocalDisconnect).await;
+    eff.send(&connection.stage, ConnectionMessage::Disconnect).await;
+}
+
 async fn record_closed(eff: &Effects<ManagerMessage>, peer: Peer, conn_id: ConnectionId, reason: CloseReason) {
     let at = eff.clock().await;
     PeerTrack::new(eff).record_connection_closed(peer, conn_id, reason, at).await;
@@ -933,9 +1037,12 @@ async fn close_terminated_connection(eff: &Effects<ManagerMessage>, peer: &Peer,
     }
 }
 
-pub fn register_deserializers() -> DeserializerGuards {
+pub fn register_deserializers<MempoolState>() -> DeserializerGuards
+where
+    MempoolState: SerializableMempoolState,
+{
     let mut guards = vec![
-        register_data_deserializer::<Manager>().boxed(),
+        register_data_deserializer::<Manager<MempoolState>>().boxed(),
         register_data_deserializer::<ManagerMessage>().boxed(),
         register_data_deserializer::<Instant>().boxed(),
     ];

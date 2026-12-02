@@ -12,6 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::cardano::{fixed_bytes::FixedBytes, hash::size::VRF_KEY};
+use crate::cardano::fixed_bytes::FixedBytes;
 
-pub type VerificationKey = FixedBytes<VRF_KEY>;
+const KEY_SIZE: usize = 32;
+
+/// A raw Ed25519 verification key.
+///
+/// VRF verification keys are the same length but are a different kind of key; they have
+/// their own type, [`crate::vrf::PublicKey`].
+pub type VerificationKey = FixedBytes<KEY_SIZE>;

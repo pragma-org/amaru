@@ -12,65 +12,97 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    mem,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 
-use amaru_kernel::{HasTransactionId, TransactionId, cbor, to_cbor};
+use amaru_kernel::{HasTransactionId, Point, TransactionId, cbor, to_cbor};
 use amaru_ouroboros_traits::{
-    MempoolSeqNo, TxInsertResult, TxOrigin, TxRejectReason, TxSubmissionMempool, mempool::Mempool,
+    Mempool, MempoolEntry, MempoolRead, MempoolSeqNo, TxInsertResult, TxOrigin, TxRejectReason,
 };
+use parking_lot::RwLockReadGuard;
+use tokio::sync::broadcast;
+
+use super::MempoolConfig;
+
+/// Shared event history. Slow subscribers receive an explicit lag error.
+const MAX_MEMPOOL_QUEUED_EVENTS: usize = 64;
+
+/// Owned membership, order, and counters captured under the pool's lock.
+///
+/// This capture does not wait for ledger revalidation or establish validity against
+/// a particular ledger point. Entries awaiting revalidation remain stored until removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MempoolSnapshot<Tx, State = ()> {
+    pub entries: Vec<Arc<MempoolEntry<Tx, State>>>,
+    pub transaction_count: u64,
+    pub total_size_bytes: u64,
+    pub capacity_bytes: u64,
+}
+
+/// One complete committed membership change. Removals are atomic batches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MempoolEvent<Tx, State = ()> {
+    Inserted(Arc<MempoolEntry<Tx, State>>),
+    /// Committed removal, including transactions that failed automatic revalidation.
+    /// Removal alone does not establish chain inclusion or confirmation.
+    Removed(Vec<TransactionId>),
+}
+
 /// A temporary in-memory mempool implementation to support the transaction submission protocol.
 ///
 /// It stores transactions in memory, indexed by their TransactionId and by a sequence number assigned
 /// at insertion time.
 ///
 #[derive(Clone)]
-pub struct InMemoryMempool<Tx> {
+pub struct InMemoryMempool<Tx, State = ()> {
     config: MempoolConfig,
-    inner: Arc<parking_lot::RwLock<MempoolInner<Tx>>>,
+    inner: Arc<parking_lot::RwLock<InMemoryMempoolInner<Tx, State>>>,
 }
 
-impl<Tx: 'static> Default for InMemoryMempool<Tx> {
+impl<Tx: 'static> Default for InMemoryMempool<Tx, ()> {
     fn default() -> Self {
         Self::new(MempoolConfig::default())
     }
 }
 
-impl<Tx> InMemoryMempool<Tx> {
+impl<Tx, State> InMemoryMempool<Tx, State> {
+    /// Create an empty mempool with the supplied capacity configuration.
     pub fn new(config: MempoolConfig) -> Self {
-        InMemoryMempool { config, inner: Arc::new(parking_lot::RwLock::new(MempoolInner::default())) }
+        InMemoryMempool { config, inner: Arc::new(parking_lot::RwLock::new(InMemoryMempoolInner::default())) }
     }
 }
 
 #[derive(Debug)]
-struct MempoolInner<Tx> {
+struct InMemoryMempoolInner<Tx, State> {
     next_seq: u64,
     current_bytes: u64,
-    entries_by_id: BTreeMap<TransactionId, MempoolEntry<Tx>>,
-    entries_by_seq: BTreeMap<MempoolSeqNo, TransactionId>,
+    tip: Point,
+    entries_by_id: BTreeMap<TransactionId, MempoolSeqNo>,
+    entries_by_seq: BTreeMap<MempoolSeqNo, Arc<MempoolEntry<Tx, State>>>,
+    changes: broadcast::Sender<Arc<MempoolEvent<Tx, State>>>,
 }
 
-impl<Tx> Default for MempoolInner<Tx> {
+impl<Tx, State> Default for InMemoryMempoolInner<Tx, State> {
     fn default() -> Self {
-        MempoolInner {
+        InMemoryMempoolInner {
             next_seq: 1,
             current_bytes: 0,
+            tip: Point::Origin,
             entries_by_id: Default::default(),
             entries_by_seq: Default::default(),
+            changes: broadcast::channel(MAX_MEMPOOL_QUEUED_EVENTS).0,
         }
     }
 }
 
-impl<Tx: HasTransactionId + cbor::Encode<()> + Clone> MempoolInner<Tx> {
+impl<Tx: HasTransactionId + cbor::Encode<()>, State> InMemoryMempoolInner<Tx, State> {
     /// Inserts a new transaction into the mempool.
     /// The transaction id is a hash of the transaction body.
     fn insert(
         &mut self,
         config: &MempoolConfig,
         tx: Tx,
+        state: State,
         tx_origin: TxOrigin,
     ) -> Result<(TransactionId, MempoolSeqNo), TxRejectReason> {
         let tx_size = to_cbor(&tx).len() as u32;
@@ -87,130 +119,133 @@ impl<Tx: HasTransactionId + cbor::Encode<()> + Clone> MempoolInner<Tx> {
         let seq_no = MempoolSeqNo(self.next_seq);
         self.next_seq += 1;
 
-        let entry = MempoolEntry { seq_no, tx_id, tx, tx_size, origin: tx_origin };
+        let entry = Arc::new(MempoolEntry {
+            seq_no,
+            tx_id,
+            tx,
+            state,
+            tx_size,
+            origin: tx_origin,
+            admitted_at: SystemTime::now(),
+        });
 
-        self.entries_by_id.insert(tx_id, entry);
-        self.entries_by_seq.insert(seq_no, tx_id);
+        self.entries_by_id.insert(tx_id, seq_no);
+        self.entries_by_seq.insert(seq_no, entry);
         self.current_bytes = self.current_bytes.saturating_add(tx_size as u64);
+        if self.changes.receiver_count() > 0 {
+            let _ = self.changes.send(Arc::new(MempoolEvent::Inserted(self.entries_by_seq[&seq_no].clone())));
+        }
         Ok((tx_id, seq_no))
     }
 
-    /// Retrieves a transaction by its id.
-    fn get_tx(&self, tx_id: &TransactionId) -> Option<Tx> {
-        self.entries_by_id.get(tx_id).map(|entry| entry.tx.clone())
-    }
-
-    /// Retrieves all the transaction ids since a given sequence number, up to a limit.
-    #[expect(clippy::panic)]
-    fn tx_ids_since(&self, from_seq: MempoolSeqNo, limit: u16) -> Vec<(TransactionId, u32, MempoolSeqNo)> {
-        let mut result: Vec<(TransactionId, u32, MempoolSeqNo)> = self
-            .entries_by_seq
+    /// Return transaction ids from `from_seq` (inclusive), up to `limit` entries.
+    ///
+    /// The sequence-indexed map makes the result insertion-ordered. Removed transactions are
+    /// skipped, while sequence numbers remain monotonic and are never reused.
+    fn slice(&self, from_seq: MempoolSeqNo, limit: u16) -> Vec<(TransactionId, u32, MempoolSeqNo)> {
+        self.entries_by_seq
             .range(from_seq..)
             .take(limit as usize)
-            .map(|(seq, tx_id)| {
-                let Some(entry) = self.entries_by_id.get(tx_id) else {
-                    panic!("Inconsistent mempool state: entry missing for tx_id {:?}", tx_id)
-                };
-                (*tx_id, entry.tx_size, *seq)
-            })
-            .collect();
-        result.sort_by_key(|(_, _, seq_no)| *seq_no);
-        result
-    }
-
-    /// Retrieves transactions for the given ids, sorted by their sequence number.
-    fn get_txs_for_ids(&self, ids: &[TransactionId]) -> Vec<Tx> {
-        // Make sure that the result are sorted by seq_no
-        let mut result: Vec<(&TransactionId, &MempoolEntry<Tx>)> =
-            self.entries_by_id.iter().filter(|(key, _)| ids.contains(*key)).collect();
-        result.sort_by_key(|(_, entry)| entry.seq_no);
-        result.into_iter().map(|(_, entry)| entry.tx.clone()).collect()
-    }
-
-    fn mempool_txs(&self) -> Vec<Tx> {
-        self.entries_by_seq
-            .values()
-            .filter_map(|tx_id| self.entries_by_id.get(tx_id))
-            .map(|entry| entry.tx.clone())
+            .map(|(seq, entry)| (entry.tx_id, entry.tx_size, *seq))
             .collect()
     }
 
-    fn remove_txs(&mut self, ids: &[TransactionId]) {
+    /// Remove transactions by id and release their accounted CBOR size.
+    fn remove(&mut self, ids: &[TransactionId]) {
+        let mut removed = Vec::new();
         for tx_id in ids {
-            if let Some(entry) = self.entries_by_id.remove(tx_id) {
-                self.entries_by_seq.remove(&entry.seq_no);
+            if let Some(seq_no) = self.entries_by_id.remove(tx_id)
+                && let Some(entry) = self.entries_by_seq.remove(&seq_no)
+            {
                 self.current_bytes = self.current_bytes.saturating_sub(entry.tx_size as u64);
+                removed.push(*tx_id);
             }
+        }
+        if !removed.is_empty() {
+            let _ = self.changes.send(Arc::new(MempoolEvent::Removed(removed)));
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct MempoolEntry<Tx> {
-    seq_no: MempoolSeqNo,
-    tx_id: TransactionId,
-    tx: Tx,
-    tx_size: u32,
-    origin: TxOrigin,
+struct InMemoryMempoolRead<'a, Tx, State> {
+    inner: RwLockReadGuard<'a, InMemoryMempoolInner<Tx, State>>,
 }
 
-#[derive(Debug, Clone)]
-pub struct MempoolConfig {
-    /// Maximum size on the total CBOR size of transactions held simultaneously, in bytes.
-    pub max_bytes: u64,
-}
-
-/// Default mempool size: roughly twice the Conway max block body size (~90 KB).
-/// This matches the 2× block-size convention used by the Cardano Haskell node.
-const DEFAULT_MAX_BYTES: u64 = 180_224;
-
-impl Default for MempoolConfig {
-    fn default() -> Self {
-        Self { max_bytes: DEFAULT_MAX_BYTES }
-    }
-}
-
-impl MempoolConfig {
-    pub fn with_max_bytes(mut self, max: u64) -> Self {
-        self.max_bytes = max;
-        self
-    }
-}
-
-impl<Tx: Send + Sync + 'static + HasTransactionId + cbor::Encode<()> + Clone> TxSubmissionMempool<Tx>
-    for InMemoryMempool<Tx>
+impl<Tx: Send + Sync + 'static, State: Send + Sync + 'static> MempoolRead<Tx, State>
+    for InMemoryMempoolRead<'_, Tx, State>
 {
-    fn insert(&self, tx: Tx, tx_origin: TxOrigin) -> TxInsertResult {
+    fn get(&self, ids: &[TransactionId]) -> Vec<(&Tx, &State)> {
+        let mut entries: Vec<&Arc<MempoolEntry<Tx, State>>> = ids
+            .iter()
+            .filter_map(|tx_id| {
+                self.inner.entries_by_id.get(tx_id).and_then(|seq_no| self.inner.entries_by_seq.get(seq_no))
+            })
+            .collect();
+        entries.sort_by_key(|entry| entry.seq_no);
+        entries.into_iter().map(|entry| (&entry.tx, &entry.state)).collect()
+    }
+
+    /// Iterate over shared entries in insertion order without cloning their contents.
+    fn iter(&self) -> Box<dyn Iterator<Item = Arc<MempoolEntry<Tx, State>>> + '_> {
+        Box::new(self.inner.entries_by_seq.values().cloned())
+    }
+}
+
+impl<Tx, State> InMemoryMempool<Tx, State> {
+    fn snapshot_inner(&self, inner: &InMemoryMempoolInner<Tx, State>) -> MempoolSnapshot<Tx, State> {
+        MempoolSnapshot {
+            entries: inner.entries_by_seq.values().cloned().collect(),
+            transaction_count: inner.entries_by_id.len() as u64,
+            total_size_bytes: inner.current_bytes,
+            capacity_bytes: self.config.max_bytes,
+        }
+    }
+
+    /// Capture membership, insertion order, and counters in one read.
+    pub fn snapshot(&self) -> MempoolSnapshot<Tx, State> {
+        self.snapshot_inner(&self.inner.read())
+    }
+
+    /// Atomically capture an initial snapshot and register for all later membership changes.
+    pub fn subscribe(&self) -> (MempoolSnapshot<Tx, State>, broadcast::Receiver<Arc<MempoolEvent<Tx, State>>>) {
+        let inner = self.inner.read();
+        (self.snapshot_inner(&inner), inner.changes.subscribe())
+    }
+}
+
+impl<Tx, State> Mempool<Tx, State> for InMemoryMempool<Tx, State>
+where
+    Tx: Send + Sync + 'static + HasTransactionId + cbor::Encode<()>,
+    State: Send + Sync + 'static,
+{
+    fn insert(&self, tx: Tx, state: State, tx_origin: TxOrigin) -> TxInsertResult {
         let tx_id = tx.tx_id();
         let mut inner = self.inner.write();
-        let res = inner.insert(&self.config, tx, tx_origin);
+        let res = inner.insert(&self.config, tx, state, tx_origin);
         match res {
             Ok((tx_id, seq_no)) => TxInsertResult::accepted(tx_id, seq_no),
             Err(reason) => TxInsertResult::rejected(tx_id, reason),
         }
     }
 
-    fn get_tx(&self, tx_id: &TransactionId) -> Option<Tx> {
-        self.inner.read().get_tx(tx_id)
+    fn read(&self) -> Box<dyn MempoolRead<Tx, State> + '_> {
+        Box::new(InMemoryMempoolRead { inner: self.inner.read() })
     }
 
-    fn tx_ids_since(&self, from_seq: MempoolSeqNo, limit: u16) -> Vec<(TransactionId, u32, MempoolSeqNo)> {
-        self.inner.read().tx_ids_since(from_seq, limit)
+    fn read_at(&self, tip: Point) -> Option<Box<dyn MempoolRead<Tx, State> + '_>> {
+        let inner = self.inner.read();
+        (inner.tip == tip).then(|| Box::new(InMemoryMempoolRead { inner }) as Box<dyn MempoolRead<Tx, State>>)
     }
 
-    fn get_txs_for_ids(&self, ids: &[TransactionId]) -> Vec<Tx> {
-        self.inner.read().get_txs_for_ids(ids)
+    fn slice(&self, from_seq: MempoolSeqNo, limit: u16) -> Vec<(TransactionId, u32, MempoolSeqNo)> {
+        self.inner.read().slice(from_seq, limit)
     }
 
-    fn mempool_txs(&self) -> Vec<Tx> {
-        self.inner.read().mempool_txs()
+    fn remove(&self, ids: &[TransactionId]) {
+        self.inner.write().remove(ids)
     }
 
-    fn remove_txs(&self, ids: &[TransactionId]) {
-        self.inner.write().remove_txs(ids)
-    }
-
-    fn last_seq_no(&self) -> MempoolSeqNo {
+    fn last(&self) -> MempoolSeqNo {
         MempoolSeqNo(self.inner.read().next_seq - 1)
     }
 
@@ -226,38 +261,9 @@ impl<Tx: Send + Sync + 'static + HasTransactionId + cbor::Encode<()> + Clone> Tx
             size_bytes: inner.current_bytes,
         }
     }
-}
 
-impl<Tx: Send + Sync + 'static + HasTransactionId + cbor::Encode<()> + Clone> Mempool<Tx> for InMemoryMempool<Tx> {
-    fn take(&self) -> Vec<Tx> {
-        let mut inner = self.inner.write();
-        let entries = mem::take(&mut inner.entries_by_id);
-        let _ = mem::take(&mut inner.entries_by_seq);
-        inner.current_bytes = 0;
-        entries.into_values().map(|entry| entry.tx).collect()
-    }
-
-    fn acknowledge<TxKey: Ord, I>(&self, tx: &Tx, keys: fn(&Tx) -> I)
-    where
-        I: IntoIterator<Item = TxKey>,
-        Self: Sized,
-    {
-        let keys_to_remove = BTreeSet::from_iter(keys(tx));
-        let mut inner = self.inner.write();
-
-        let mut seq_nos_to_remove: Vec<MempoolSeqNo> = Vec::new();
-        let mut bytes_to_subtract: u64 = 0;
-        for entry in inner.entries_by_id.values() {
-            if keys(&entry.tx).into_iter().any(|k| keys_to_remove.contains(&k)) {
-                seq_nos_to_remove.push(entry.seq_no);
-                bytes_to_subtract = bytes_to_subtract.saturating_add(entry.tx_size as u64);
-            }
-        }
-        inner.entries_by_id.retain(|_, entry| !keys(&entry.tx).into_iter().any(|k| keys_to_remove.contains(&k)));
-        for seq_no in seq_nos_to_remove {
-            inner.entries_by_seq.remove(&seq_no);
-        }
-        inner.current_bytes = inner.current_bytes.saturating_sub(bytes_to_subtract);
+    fn set_tip(&self, tip: Point) {
+        self.inner.write().tip = tip;
     }
 }
 
@@ -265,38 +271,67 @@ impl<Tx: Send + Sync + 'static + HasTransactionId + cbor::Encode<()> + Clone> Me
 mod tests {
     use std::{ops::Deref, slice, str::FromStr};
 
-    use amaru_kernel::{Hasher, Peer, cbor, cbor as minicbor, size::TRANSACTION_BODY};
+    use amaru_kernel::{Hash, Hasher, Peer, Point, cbor, cbor as minicbor, size::TRANSACTION_BODY};
     use amaru_ouroboros_traits::TxRejectReason;
-    use assertables::assert_some_eq_x;
 
     use super::*;
 
     #[tokio::test]
     async fn insert_a_transaction() -> anyhow::Result<()> {
-        let mempool = InMemoryMempool::new(MempoolConfig::default());
+        let mempool = InMemoryMempool::<Tx, ()>::new(MempoolConfig::default());
         let tx = Tx::from_str("tx1").unwrap();
         let TxInsertResult::Accepted { tx_id, seq_no: seq_nb } =
-            mempool.insert(tx.clone(), TxOrigin::Remote(Peer::for_test(3005)))
+            mempool.insert(tx.clone(), (), TxOrigin::Remote(Peer::for_test(3005)))
         else {
             panic!("transaction should be accepted")
         };
 
-        assert_some_eq_x!(mempool.get_tx(&tx_id), tx.clone());
-        assert_eq!(mempool.get_txs_for_ids(slice::from_ref(&tx_id)), vec![tx.clone()]);
-        assert_eq!(mempool.tx_ids_since(seq_nb, 100), vec![(tx_id, 5, seq_nb)]);
-        assert_eq!(mempool.last_seq_no(), seq_nb);
+        let read = mempool.read();
+        assert_eq!(read.get(slice::from_ref(&tx_id)), vec![(&tx, &())]);
+        assert_eq!(mempool.slice(seq_nb, 100), vec![(tx_id, 5, seq_nb)]);
+        assert_eq!(mempool.last(), seq_nb);
         Ok(())
+    }
+
+    #[test]
+    fn iterates_transactions_in_insertion_order_without_cloning() {
+        let mempool = InMemoryMempool::<Tx, ()>::new(MempoolConfig::default());
+        let first = Tx::from_str("first").unwrap();
+        let second = Tx::from_str("second").unwrap();
+        let first_id = first.tx_id();
+        let second_id = second.tx_id();
+
+        assert!(matches!(mempool.insert(first, (), TxOrigin::Local), TxInsertResult::Accepted { .. }));
+        assert!(matches!(mempool.insert(second, (), TxOrigin::Local), TxInsertResult::Accepted { .. }));
+
+        let ids = mempool.read().iter().map(|entry| entry.tx.tx_id()).collect::<Vec<_>>();
+        assert_eq!(ids, vec![first_id, second_id]);
+    }
+
+    #[test]
+    fn read_at_rejects_a_stale_tip_without_exposing_a_view() {
+        let mempool = InMemoryMempool::<Tx, ()>::new(MempoolConfig::default());
+        let tip = Point::Specific(1.into(), Hash::new([1u8; 32]), 1.into());
+        let tx = Tx::from_str("tx").unwrap();
+        mempool.insert(tx.clone(), (), TxOrigin::Local);
+        mempool.set_tip(tip);
+
+        assert!(mempool.read_at(Point::Origin).is_none());
+        assert_eq!(
+            mempool.read_at(tip).unwrap().iter().map(|entry| entry.tx.tx_id()).collect::<Vec<_>>(),
+            vec![tx.tx_id()]
+        );
     }
 
     #[test]
     fn rejects_when_bytes_capacity_exceeded() {
         let first = Tx::from_str("a").unwrap();
         let max_bytes = to_cbor(&first).len() as u64;
-        let mempool = InMemoryMempool::new(MempoolConfig::default().with_max_bytes(max_bytes));
+        let mempool = InMemoryMempool::<Tx, ()>::new(MempoolConfig::default().with_max_bytes(max_bytes));
 
-        assert!(matches!(mempool.insert(first, TxOrigin::Local), TxInsertResult::Accepted { .. }));
+        assert!(matches!(mempool.insert(first, (), TxOrigin::Local), TxInsertResult::Accepted { .. }));
 
-        let TxInsertResult::Rejected { reason, .. } = mempool.insert(Tx::from_str("b").unwrap(), TxOrigin::Local)
+        let TxInsertResult::Rejected { reason, .. } = mempool.insert(Tx::from_str("b").unwrap(), (), TxOrigin::Local)
         else {
             panic!("transaction should be rejected as full");
         };
@@ -307,30 +342,30 @@ mod tests {
     fn duplicate_on_full_mempool_reports_duplicate_not_full() {
         let first = Tx::from_str("a").unwrap();
         let max_bytes = to_cbor(&first).len() as u64;
-        let mempool = InMemoryMempool::new(MempoolConfig::default().with_max_bytes(max_bytes));
+        let mempool = InMemoryMempool::<Tx, ()>::new(MempoolConfig::default().with_max_bytes(max_bytes));
 
-        assert!(matches!(mempool.insert(first.clone(), TxOrigin::Local), TxInsertResult::Accepted { .. }));
+        assert!(matches!(mempool.insert(first.clone(), (), TxOrigin::Local), TxInsertResult::Accepted { .. }));
 
-        let TxInsertResult::Rejected { reason, .. } = mempool.insert(first, TxOrigin::Local) else {
+        let TxInsertResult::Rejected { reason, .. } = mempool.insert(first, (), TxOrigin::Local) else {
             panic!("transaction should be rejected");
         };
         assert!(matches!(reason, TxRejectReason::Duplicate), "unexpected reason: {reason:?}");
     }
 
     #[test]
-    fn remove_txs_frees_bytes_capacity() {
+    fn remove_frees_bytes_capacity() {
         let first = Tx::from_str("a").unwrap();
         let max_bytes = to_cbor(&first).len() as u64;
-        let mempool = InMemoryMempool::new(MempoolConfig::default().with_max_bytes(max_bytes));
+        let mempool = InMemoryMempool::<Tx, ()>::new(MempoolConfig::default().with_max_bytes(max_bytes));
 
-        let TxInsertResult::Accepted { tx_id, .. } = mempool.insert(first, TxOrigin::Local) else {
+        let TxInsertResult::Accepted { tx_id, .. } = mempool.insert(first, (), TxOrigin::Local) else {
             panic!("first insert should succeed");
         };
 
-        mempool.remove_txs(&[tx_id]);
+        mempool.remove(&[tx_id]);
 
         let second = Tx::from_str("b").unwrap();
-        assert!(matches!(mempool.insert(second, TxOrigin::Local), TxInsertResult::Accepted { .. }));
+        assert!(matches!(mempool.insert(second, (), TxOrigin::Local), TxInsertResult::Accepted { .. }));
     }
 
     // HELPERS

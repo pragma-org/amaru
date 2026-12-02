@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{collections::BTreeMap, fmt, time::Instant};
+use std::{collections::BTreeMap, fmt, mem, time::Instant};
 
 use amaru_kernel::{
     BorrowedScript, EraHistory, GlobalParameters, HasScriptHash, HasTransactionId, Hash, PlutusVersion,
@@ -41,18 +41,6 @@ use rayon::prelude::*;
 use thiserror::Error;
 
 use crate::context::UtxoSlice;
-
-/// Everything that can go wrong while evaluating a transaction's scripts. Not all of it is a
-/// phase-two failure: [`TransactionInvalid`](crate::rules::block::TransactionInvalid) is where
-/// each variant is assigned a validation phase.
-#[derive(Debug, Error)]
-pub enum ScriptEvaluationError {
-    #[error("script preparation failed: {0}")]
-    Preparation(#[from] PreparationError),
-
-    #[error("validation tag mismatch: {0}")]
-    ValidationTagMismatch(#[from] TagMismatch),
-}
 
 #[derive(Debug, Error)]
 pub enum PreparationError {
@@ -115,10 +103,9 @@ where
     amaru_uplc::flat::encode(program).map(hex::encode).unwrap_or_default()
 }
 
-fn verdict(
-    is_valid: bool,
+fn collect_failures(
     script_results: Vec<Result<ScriptOutcome, PreparationError>>,
-) -> Result<(), ScriptEvaluationError> {
+) -> Result<Vec<UplcMachineError>, PreparationError> {
     let mut failures = Vec::new();
 
     for result in script_results {
@@ -128,11 +115,7 @@ fn verdict(
         }
     }
 
-    match (is_valid, failures.is_empty()) {
-        (true, true) | (false, false) => Ok(()),
-        (true, false) => Err(TagMismatch::FailedUnexpectedly(failures).into()),
-        (false, true) => Err(TagMismatch::PassedUnexpectedly.into()),
-    }
+    Ok(failures)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -143,17 +126,16 @@ pub fn execute<C>(
     era_history: &EraHistory,
     global_parameters: &GlobalParameters,
     pointer: TransactionPointer,
-    is_valid: bool,
     transaction_body: &TransactionBody,
     transaction_witness_set: &WitnessSet,
-) -> Result<(), ScriptEvaluationError>
+) -> Result<Vec<UplcMachineError>, PreparationError>
 where
     C: UtxoSlice + fmt::Debug,
 {
     use amaru_observability::amaru::ledger::rules::PHASE_TWO;
 
     if transaction_witness_set.redeemer.is_none() {
-        return verdict(is_valid, Vec::new());
+        return Ok(Vec::new());
     }
 
     let span = debug_span!(ledger::rules::PHASE_TWO);
@@ -206,7 +188,7 @@ where
             .collect::<Vec<_>>();
 
         if !non_disjoint_inputs.is_empty() {
-            return Err(PreparationError::NonDisjointRefInputs { intersection: non_disjoint_inputs }.into());
+            return Err(PreparationError::NonDisjointRefInputs { intersection: non_disjoint_inputs });
         }
     }
 
@@ -306,17 +288,20 @@ where
 
             let budget = script_context.budget();
             let uplc_budget = ExBudget { mem: budget.mem as i64, cpu: budget.steps as i64 };
-            let result = program.eval(
+            let mut result = program.eval(
                 &arena,
                 CostModel::new(plutus_version, protocol_parameters.protocol_version, cost_model),
                 uplc_budget,
             );
             span_execute.record(EXECUTE::FIELD_EVALUATE_UPLC_PROGRAM_MICROS, elapsed_and_reset(&mut meter));
 
-            let uplc_machine_error = |err| {
+            let error = result.error().map(ToString::to_string);
+            let is_unit = result.is_unit();
+
+            let mut uplc_machine_error = |err| {
                 ScriptOutcome::Failed(UplcMachineError {
                     plutus_version,
-                    info: result.info,
+                    info: mem::take(&mut result.info),
                     err,
                     redeemer: *redeemer,
                     program: encode_program(program),
@@ -324,27 +309,27 @@ where
             };
 
             Ok(match plutus_version {
-                PlutusVersion::V1 | PlutusVersion::V2 => match result.term {
-                    Ok(Term::Error) => uplc_machine_error("evaluated to error term".to_owned()),
-                    Ok(_) => ScriptOutcome::Passed,
-                    Err(e) => uplc_machine_error(e.to_string()),
+                PlutusVersion::V1 | PlutusVersion::V2 => match error {
+                    Some(error) => uplc_machine_error(error),
+                    None => ScriptOutcome::Passed,
                 },
 
                 // According to [CIP-117](https://cips.cardano.org/cip/CIP-0117),
                 // Plutus V3 scripts must evaluate to a constant term of unit
-                PlutusVersion::V3 => match result.term {
-                    Ok(Term::Constant(Constant::Unit)) => ScriptOutcome::Passed,
-                    Ok(_) => uplc_machine_error("evaluated to a non-unit term".to_owned()),
-                    Err(e) => uplc_machine_error(e.to_string()),
+                PlutusVersion::V3 => match error {
+                    Some(error) => uplc_machine_error(error),
+                    None if is_unit => ScriptOutcome::Passed,
+                    None => uplc_machine_error("evaluated to a non-unit term".to_owned()),
                 },
             })
         })
         .collect::<Vec<_>>();
 
-    verdict(is_valid, script_results)
+    collect_failures(script_results)
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::{collections::BTreeMap, sync::LazyLock};
 
@@ -404,17 +389,18 @@ mod tests {
             ..protocol_parameters.clone()
         };
 
-        super::execute(
+        let failures = super::execute(
             &mut context,
             &ARENA_POOL,
             &protocol_parameters,
             network.as_era_history().expect("missing network defaults"),
             network.as_global_parameters().expect("missing network defaults"),
             default_pointer(&transaction),
-            transaction.is_expected_valid,
             &transaction.body,
             &transaction.witnesses,
         )?;
+
+        assert_eq!(failures.is_empty(), transaction.is_expected_valid, "unexpected script outcome: {failures:?}");
 
         Ok(())
     }

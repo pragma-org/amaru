@@ -535,7 +535,8 @@ async fn run_session_attempt(
     handshake_mode: HandshakeMode,
     attempt_started: Instant,
 ) -> anyhow::Result<SessionPartial> {
-    let _guards = deserializers::register_deserializers();
+    // Probe sessions do not run the mempool; `()` is the empty mempool state used by simulations.
+    let _guards = deserializers::register_deserializers::<()>();
     let connections = Arc::new(TokioConnections::new(65535));
 
     // Connect may not consume more than the remaining session budget.

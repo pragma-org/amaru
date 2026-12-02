@@ -7,11 +7,11 @@ on:
 
 permissions:
   contents: read
-  actions: write
 
 jobs:
   prepare:
     name: Build Amaru & restore bootstrap DBs
+    if: github.repository == 'pragma-org/amaru' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     env:
       AMARU_NETWORK: preprod
@@ -86,6 +86,7 @@ jobs:
   test-tools:
     name: Test ${{ matrix.tool.name }}
     needs: prepare
+    if: github.repository == 'pragma-org/amaru' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -106,7 +107,7 @@ jobs:
       AMARU_DB_LEDGER: ./ledger.preprod.db
       AMARU_PEERS_LISTEN_ON: 127.0.0.1:3000
       AMARU_PEER: preprod-node.play.dev.cardano.org:3001
-      AMARU_WITH_OPEN_TELEMETRY: ${{ matrix.tool.metrics || 'false' }}
+      AMARU_LOG_OTLP: ${{ matrix.tool.metrics || 'false' }}
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://localhost:4317"
       OTEL_METRIC_EXPORT_INTERVAL: 2000
       TOOL_TEST_TIMEOUT: ${{ matrix.tool.timeout || 120 }}
@@ -138,15 +139,12 @@ jobs:
               grep -q 'apply' tool-output.txt
 
           - name: Yaci Store
+            release-repository: bloxbean/yaci-store
             install: |
-              version=$(curl -sSf --dump-header /dev/stderr \
-                "https://api.github.com/repos/bloxbean/yaci-store/releases/latest" \
-                | jq -r '.tag_name | ltrimstr("v")')
-              echo "Installing yaci-store $version"
-              curl -LsSf -o yaci-store.zip \
-                "https://github.com/bloxbean/yaci-store/releases/download/rel-native-${version}/yaci-store-${version}-linux-x64-all.zip"
-              unzip -q yaci-store.zip -d yaci-store-bin
-              chmod +x yaci-store-bin/*/yaci-store
+              version=$(jq -er '.tag_name | ltrimstr("v")' "$RUNNER_TEMP/tool-release.json")
+              image="bloxbean/yaci-store:$version"
+              docker pull "$image"
+              echo "YACI_STORE_IMAGE=$image" >> "$GITHUB_ENV"
             test: |
               # Point Yaci at Amaru's current best tip so it only requests blocks Amaru already
               # has bodies for, rather than the entire chain history from the well-known point.
@@ -155,18 +153,31 @@ jobs:
               TIP_SLOT=$(echo "$TIP_POINT" | cut -d. -f1)
               # Amaru displays points as <slot>.<hash>(<block-height>), while Yaci expects the bare 64-character hash.
               TIP_HASH=$(echo "$TIP_POINT" | cut -d. -f2 | cut -d'(' -f1)
-              export STORE_CARDANO_HOST=127.0.0.1
-              export STORE_CARDANO_PORT=3000
-              export STORE_CARDANO_PROTOCOL_MAGIC=1
-              export STORE_CARDANO_SYNC_START_SLOT="$TIP_SLOT"
-              export STORE_CARDANO_SYNC_START_BLOCKHASH="$TIP_HASH"
-              export SPRING_DATASOURCE_URL="jdbc:postgresql://localhost:5432/yaci_store"
-              export SPRING_DATASOURCE_USERNAME=postgres
-              export SPRING_DATASOURCE_PASSWORD=postgres
               set +e
-              timeout "$TOOL_TEST_TIMEOUT" yaci-store-bin/*/yaci-store 2>&1 | tee tool-output.txt
+              timeout "$TOOL_TEST_TIMEOUT" docker run --rm --init --network host \
+                --env SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/yaci_store \
+                --env SPRING_DATASOURCE_USERNAME=postgres \
+                --env SPRING_DATASOURCE_PASSWORD=postgres \
+                "$YACI_STORE_IMAGE" \
+                --store.cardano.host=127.0.0.1 \
+                --store.cardano.port=3000 \
+                --store.cardano.protocol-magic=1 \
+                --store.cardano.sync-start-slot="$TIP_SLOT" \
+                --store.cardano.sync-start-blockhash="$TIP_HASH" 2>&1 | tee tool-output.txt
               set -e
               grep -q 'Handshake Ok' tool-output.txt
+
+          - name: nview
+            release-repository: blinklabs-io/nview
+            metrics: "true"
+            timeout: 300
+            install: |
+              mkdir -p nview-bin
+              download_url=$(jq -er '.assets[] | select(.name | test("^nview-.*-linux-amd64$")) | .browser_download_url' \
+                "$RUNNER_TEMP/tool-release.json")
+              curl -fsSL -o nview-bin/nview "$download_url"
+              chmod +x nview-bin/nview
+            test: .github/scripts/test-nview 2>&1 | tee tool-output.txt
 
           - name: GLiveView
             metrics: "true"
@@ -174,14 +185,26 @@ jobs:
             install: |
               mkdir "$HOME/tmp"
               cd "$HOME/tmp"
-              curl -sS -o guild-deploy.sh \
-                https://raw.githubusercontent.com/cardano-community/guild-operators/node-agnostic/scripts/cnode-helper-scripts/guild-deploy.sh
+              curl -fsSL -o guild-deploy.sh \
+                https://raw.githubusercontent.com/cardano-community/guild-operators/alpha/scripts/cnode-helper-scripts/guild-deploy.sh
               chmod 755 guild-deploy.sh
-              ./guild-deploy.sh -b node-agnostic -i amaru -n preprod -s pd
+              # The test uses the Amaru artifact and the collector started by this job.
+              ./guild-deploy.sh -b alpha -i amaru -n preprod -s p
             test: .github/scripts/test-gliveview 2>&1 | tee tool-output.txt
-            cleanup: docker rm -f otlp-collector 2>/dev/null || true
 
     steps:
+      - name: Fetch tool release metadata
+        if: matrix.tool.release-repository != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_REPOSITORY: ${{ matrix.tool.release-repository }}
+        run: |
+          curl -sSf --dump-header /dev/stderr \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$RELEASE_REPOSITORY/releases/latest" \
+            -o "$RUNNER_TEMP/tool-release.json"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # https://github.com/actions/checkout/releases/tag/v7.0.1
         with:
           persist-credentials: false
@@ -242,11 +265,15 @@ jobs:
           set -o pipefail
           ${{ matrix.tool.test }}
 
-      - name: Clean up ${{ matrix.tool.name }} and Amaru
+      - name: Stop OTLP collector
+        if: always() && matrix.tool.metrics == 'true'
+        shell: bash
+        run: docker rm -f otlp-collector 2>/dev/null || true
+
+      - name: Stop Amaru
         if: always()
         shell: bash
         run: |
-          ${{ matrix.tool.cleanup }}
           kill "$(cat amaru.pid)" || true
 
       - name: Upload artifacts on failure

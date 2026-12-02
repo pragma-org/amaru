@@ -54,7 +54,7 @@ else
 TRACE_SUMMARY_OUTPUT_ENABLED := 0
 endif
 
-.PHONY: help download-haskell-config coverage-html coverage-lconv check-llvm-cov check-rust-toolchain-version generate-traces-doc compare-trace-contract update-trace-contract serve-traces-doc validate-trace-schemas clean-dist cli-assets generate-debian-env dist tarball zip zipball homebrew nix-flake winget deb rpm msi check-zip check-cargo-deb check-cargo-generate-rpm check-cargo-wix refresh fetch-cbor-dataset conformance-uplc conformance-uplc-turbo conformance-ledger-rules
+.PHONY: help download-haskell-config coverage-html coverage-lconv coverage-ledger-rules check-llvm-cov check-rust-toolchain-version check-changelog all-ci-checks generate-traces-doc compare-trace-contract update-trace-contract serve-traces-doc validate-trace-schemas clean-dist cli-assets generate-debian-env dist tarball zip zipball homebrew nix-flake winget deb rpm msi check-zip check-cargo-deb check-cargo-generate-rpm check-cargo-wix refresh fetch-cbor-dataset conformance-uplc conformance-uplc-turbo conformance-ledger-rules
 
 help:
 	@echo "\033[1;4mGetting Started:\033[00m"
@@ -122,8 +122,12 @@ validate-trace-schemas: ## &test Validate generated trace schemas against docs/t
 check-rust-toolchain-version: ## &test Verify rust-toolchain.toml and Cargo.toml rust-version stay aligned
 	@./scripts/check-rust-toolchain-version
 
+check-changelog: ## &test Validate changelog formatting and unreleased entries
+	@python3 scripts/check-changelog
+
 all-ci-checks: ## &test Run all CI checks
 	@$(MAKE) check-rust-toolchain-version
+	@$(MAKE) check-changelog
 	@cargo fmt-amaru
 	@cargo clippy-amaru
 	@cargo test --workspace --all-targets
@@ -132,22 +136,24 @@ all-ci-checks: ## &test Run all CI checks
 
 conformance-uplc-turbo: ## &test Generate a conformance report for the uplc-turbo non-functional corpus
 	@set -eu; \
-	report="$$(mktemp -t amaru-uplc-conformance)"; \
+	report="$$(mktemp -t amaru-uplc-turbo.XXXXXX)"; \
 	UPLC_TURBO_REPORT="$$report" cargo bench --locked -p amaru-uplc --bench turbo 1>&2; \
 	jq '.' $$report
 
 conformance-ledger-rules: ## &test Generate a conformance report for the ledger transaction-rule corpus
 	@set -eu; \
-	report="$$(mktemp -t amaru-ledger-rules)"; \
+	report="$$(mktemp -t amaru-ledger-rules.XXXXXX)"; \
+	dataset_commit="$$(git log -1 --format='%H' -- crates/amaru-ledger/tests/data/transaction/scenarios)"; \
 	AMARU_LEDGER_CONFORMANCE_REPORT="$$report" cargo test --locked -p amaru-ledger --lib rules::transaction::tests::conformance 1>&2; \
 	jq -s \
 		--arg generated_at "$$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
-		'{version: "1", scenario: "ledger-rules", generated_at: $$generated_at, implementation: {name: "amaru"}, scenarios: (sort_by(.id) | map({id, result}))}' \
+		--arg dataset_commit "$$dataset_commit" \
+		'{version: "1", scenario: "ledger-rules", generated_at: $$generated_at, dataset_commit: $$dataset_commit, implementation: {name: "amaru"}, scenarios: (sort_by(.id) | map({id, result}))}' \
 		"$$report"
 
 conformance-uplc: ## &test Generate a conformance report for the uplc functional corpus
 	@set -eu; \
-	report="$$(mktemp -t amaru-uplc-conformance)"; \
+	report="$$(mktemp -t amaru-uplc-conformance.XXXXXX)"; \
 	UPLC_CONFORMANCE_REPORT="$$report" cargo test --locked -p amaru-uplc --test conformance 1>&2; \
 	jq -s \
 		--arg generated_at "$$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
@@ -172,11 +178,20 @@ coverage-html: check-llvm-cov ## &test Run test coverage for Amaru
 		--output-dir $(COVERAGE_DIR) $(foreach package,$(COVERAGE_CRATES), --package $(package))
 
 coverage-lconv: ## &test Run test coverage for CI to upload to Codecov
+	# UPLC integer backends are mutually exclusive; the workspace report uses Dashu.
 	cargo llvm-cov \
-		--all-features \
 		--workspace \
+		--features amaru-uplc/dashu \
 		--lcov \
 		--output-path lcov.info
+
+coverage-ledger-rules: check-llvm-cov ## &test Run test coverage of the ledger transaction-rule corpus
+	cargo llvm-cov clean --workspace
+	cargo llvm-cov --no-report -p amaru-ledger --lib -- rules::transaction::tests::conformance
+	cargo llvm-cov report -p amaru-ledger \
+		--ignore-filename-regex 'amaru-ledger/src/([^r]|r[^u]|ru[^l]|rul[^e]|rule[^s])' \
+		--html \
+		--output-dir $(COVERAGE_DIR)
 
 clean-dist:
 	@for path in "$(DIST_DIR)/bin" "$(DIST_DIR)/share"; do \
@@ -196,7 +211,7 @@ generate-debian-env: ## &dist Generate Debian and RPM environment configuration
 		--override AMARU_DB_LEDGER=/var/lib/amaru/ledger.mainnet.db \
 		--override AMARU_NETWORK=mainnet \
 		--override AMARU_PID_EXPORT=/run/amaru/amaru.pid \
-		--override AMARU_WITH_JSON_TRACES=true \
+		--override AMARU_LOG_JSON=true \
 		> .github/debian/amaru.env
 
 cli-assets: clean-dist ## &dist Generate clap-derived man page and shell completions into $(DIST_DIR)
@@ -223,7 +238,7 @@ dist: cli-assets ## &dist Stage a distributable Amaru tree under $(DIST_DIR)
 	fi
 	@cp "$(AMARU_BIN)" "$(DIST_DIR)/bin/$(DIST_BIN_NAME)"
 	@chmod +x "$(DIST_DIR)/bin/$(DIST_BIN_NAME)"
-	@cp LICENSE README.md CHANGELOG.md "$(DIST_DIR)/share/doc/amaru/"
+	@cp LICENSE README.md CHANGELOG.md THIRD_PARTY_NOTICES.md "$(DIST_DIR)/share/doc/amaru/"
 	@if command -v tree >/dev/null 2>&1; then \
 		tree -h "$(DIST_DIR)"; \
 	else \

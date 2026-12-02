@@ -117,14 +117,17 @@ use amaru_observability_macros::define_schemas;
 
 define_schemas! {
     amaru {
-        consensus {
-            kes {
-                /// Loaded a legacy KES signing-key text envelope; new keys should use raw binary files
-                public event LEGACY_KEY_ENVELOPE {
+        io {
+            envelope {
+                /// Loaded a legacy cardano-cli text envelope
+                public event LEGACY {
                     levels: trace
+                    required envelope_type: String
                     required path: String
                 }
             }
+        }
+        consensus {
             db_chain_migration {
                 /// Migrate the database if necessary
                 public event EXECUTE {
@@ -541,7 +544,8 @@ define_schemas! {
                 }
                 /// Near-now headers have been arriving for a minute and the adopted tip is not
                 /// getting closer to the wall clock. Sync that is still adopting faster than 10
-                /// blocks per second does not raise this. Emitted at most once a minute.
+                /// blocks per second does not raise this, nor does a tip that has reached the
+                /// height of the header seen at the previous check. Emitted at most once a minute.
                 public event CHAIN_LAGGING {
                     levels: error
                     required peer: %amaru_kernel::Peer
@@ -708,7 +712,10 @@ define_schemas! {
                     required previous: String
                     required slot: amaru_kernel::Slot
                 }
-                /// Adopt a tip as the next tip in the best chain
+                /// The new best-chain tip, for the console. A fork switch logs only this tip.
+                /// `adopt_kind` ∈ {roll_forward, fork_switch}.
+                /// While syncing, at most one line per second is info; the rest are debug and
+                /// counted in `suppressed`. While live, every new tip is info.
                 public event ADOPT {
                     levels: debug, info
                     required slot: amaru_kernel::Slot
@@ -716,18 +723,26 @@ define_schemas! {
                     required block_height: u64
                     required max_block_height: u64
                     required suppressed: u32
+                    required adopt_kind: String
                 }
             }
             forge {
                 /// A led slot was not forged.
-                /// Reason ∈ {ocert_not_yet_valid, ocert_expired, tip_ahead, not_led, woke_late, parent_not_stored}.
+                /// Reason ∈ {ocert_not_yet_valid, ocert_expired, tip_ahead, not_led, woke_late, parent_not_stored, ledger_tip_changed}.
                 public event MISSED_SLOT {
                     levels: warn
                     required slot: amaru_kernel::Slot
                     required reason: String
                 }
+                /// Selecting transactions for block forging failed; an empty block is forged instead.
+                public event TAKE_FOR_FORGE_FAILED {
+                    levels: error
+                    required slot: amaru_kernel::Slot
+                    required step: String
+                    required error: String
+                }
                 /// Forging the header or storing it failed. The node shuts down.
-                /// Step ∈ {sign_header, validate_header, store_header, store_block}.
+                /// Step ∈ {sign_header, validate_header, store_header, store_block, seal_block}.
                 public event FORGE_FAILED {
                     levels: error
                     required slot: amaru_kernel::Slot
@@ -743,6 +758,19 @@ define_schemas! {
                     optional next_slot: Option<String>
                     required freeze_depth: u64
                     required settled: bool
+                }
+                /// Transaction selection for building blocks
+                public span BUILD_BLOCK {
+                    required slot: amaru_kernel::Slot
+                }
+                /// The non-empty block body selected for the current forge attempt.
+                public event BLOCK_BODY {
+                    levels: debug, info
+                    required slot: amaru_kernel::Slot
+                    required tx_count: u64
+                    required size_bytes: u32
+                    required ex_units: %amaru_kernel::ExUnits
+                    required ref_scripts_size: u64
                 }
                 /// A block was forged and stored, and its tip sent to chain selection.
                 public event FORGED {
@@ -808,43 +836,60 @@ define_schemas! {
                 /// being collected. A header that is already stored does not start a new line, and
                 /// a header that has been adopted is not announced again.
                 /// `rank` is 1, 2, or 3 in arrival order. Later peers are not logged.
+                /// `slot` is the header's slot. `block_height` is its block number.
                 /// `slot_latency_ms` is milliseconds since the onset of this block's slot.
                 public event ANNOUNCED {
-                    levels: debug, info
+                    levels: debug
                     required peer: %amaru_kernel::Peer
                     required header_hash: amaru_kernel::HeaderHash
                     required rank: u64
+                    required slot: u64
+                    required block_height: u64
                     optional slot_latency_ms: u64
                 }
             }
             block {
                 /// Peers asked to fetch this block body. `peers` is a comma-separated list of
                 /// socket addresses, sorted.
+                /// `slot` and `block_height` are omitted when this ask is recorded before any
+                /// header for the hash has supplied them (may happen after node restart).
                 /// `slot_latency_ms` is milliseconds since the onset of this block's slot.
                 public event REQUESTED {
-                    levels: debug, info
+                    levels: debug
                     required header_hash: amaru_kernel::HeaderHash
                     required peers: String
+                    optional slot: u64
+                    optional block_height: u64
                     optional slot_latency_ms: u64
                 }
                 /// A distinct peer delivered this block body.
                 /// `rank` is 1 for the first delivery, then 2, 3, … in arrival order.
+                /// `size` is the raw block length in bytes.
                 /// `slot_latency_ms` is milliseconds since the onset of this block's slot.
                 /// `fetch_latency_ms` is milliseconds since the request was sent to this peer.
                 public event RECEIVED {
-                    levels: debug, info
+                    levels: debug
                     required peer: %amaru_kernel::Peer
                     required header_hash: amaru_kernel::HeaderHash
                     required rank: u64
+                    required slot: u64
+                    required block_height: u64
+                    required size: u64
                     optional slot_latency_ms: u64
                     optional fetch_latency_ms: u64
                 }
-                /// The block was adopted locally.
+                /// A block placed on the best chain. A fork switch includes each block from the
+                /// fork up to the new tip. Chain selection may already have reported the tip;
+                /// a second report emits nothing.
                 /// `peer` is the first peer that delivered the body, when a delivery was recorded.
                 /// `slot_latency_ms` is milliseconds since the onset of this block's slot.
+                /// Whether the move extended the chain or switched forks is `adopt_kind` on
+                /// `consensus::tip::ADOPT`, which logs only the new tip.
                 public event ADOPTED {
-                    levels: debug, info
+                    levels: debug
                     required header_hash: amaru_kernel::HeaderHash
+                    required slot: u64
+                    required block_height: u64
                     optional peer: %amaru_kernel::Peer
                     optional slot_latency_ms: u64
                 }
@@ -905,10 +950,10 @@ define_schemas! {
                 public span COMPUTE {
                     required epoch: amaru_kernel::Epoch
                 }
-                /// Rotate stake distributions at an epoch boundary
+                /// Rotate stake distributions after background calculation during the epoch.
                 public event ROTATE {
                     levels: info
-                    required available_stake_distributions: String
+                    required new_stake_distribution: amaru_kernel::Epoch
                 }
                 /// Snapshot of the stake distribution taken at an epoch boundary
                 public event SNAPSHOT {
@@ -978,12 +1023,6 @@ define_schemas! {
                     optional preflight_micros: u64
                     /// Ledger rules and state-transitions for certificates
                     optional certificates_micros: u64
-                    /// Ledger rules and state-transitions for collateral
-                    optional collateral_micros: u64
-                    /// Ledger rules and state-transitions for collateral return
-                    optional collateral_return_micros: u64
-                    /// Ledger rules and state-transitions for treasury donation
-                    optional donation_micros: u64
                     /// Ledger rules and state-transitions for fees
                     optional fees_micros: u64
                     /// Ledger rules and state-transitions for inputs
@@ -992,7 +1031,7 @@ define_schemas! {
                     optional metadata_micros: u64
                     /// Ledger rules and state-transitions for minted/burned assets
                     optional mint_micros: u64
-                    /// Ledger rules and state-transitions for outputs
+                    /// Ledger rules and state-transitions for outputs and collateral return
                     optional outputs_micros: u64
                     /// Ledger rules and state-transitions for governance proposals
                     optional proposals_micros: u64
@@ -1000,6 +1039,8 @@ define_schemas! {
                     optional scripts_micros: u64
                     /// Ledger rules and state-transitions for key signatures
                     optional signatures_micros: u64
+                    /// Ledger rules and state-transitions for the declared treasury value and treasury donation
+                    optional treasury_micros: u64
                     /// Ledger rules and state-transitions for validity interval
                     optional validity_interval_micros: u64
                     /// Ledger rules and state-transitions for governance votes
@@ -1288,8 +1329,8 @@ define_schemas! {
                 /// Upgrade to a new protocol version
                 public event UPGRADE {
                     levels: info
-                    required old_version: u64
-                    required new_version: u64
+                    required old_version: u32
+                    required new_version: u32
                 }
             }
             protocol_parameters {
@@ -1568,13 +1609,6 @@ define_schemas! {
                     required snapshot_era: %amaru_kernel::EraName
                 }
             }
-            snapshots {
-                /// Import all snapshots
-                public event IMPORT {
-                    levels: info
-                    required count: usize
-                }
-            }
             stake_pools {
                 /// Import stake pools from a snapshot
                 public event IMPORT {
@@ -1598,78 +1632,17 @@ define_schemas! {
                 required description: String
                 optional cause: String
             }
+            pool {
+                schedule {
+                    /// The requested leader schedule uses a nonce derived before the epoch was observed on-chain.
+                    public event SPECULATIVE_NONCE {
+                        levels: warn
+                        required epoch: amaru_kernel::Epoch
+                    }
+                }
+            }
             dev {
                 tags: cli
-                ledger {
-                    /// Convert a cardano-node snapshot into an Amaru ledger database.
-                    public event CONVERT {
-                        levels: info
-                        required input: String
-                        required db_ledger: String
-                        required network: %amaru_kernel::NetworkName
-                    }
-
-                    /// Reset an Amaru ledger database to a snapshot epoch.
-                    public event RESET {
-                        levels: info
-                        required epoch: amaru_kernel::Epoch
-                        required db_ledger: String
-                        required network: %amaru_kernel::NetworkName
-                    }
-
-                    nonces {
-                        /// Look up the nonces associated with a block.
-                        public event GET {
-                            levels: info
-                            required block: String
-                            required db_chain: String
-                            required network: %amaru_kernel::NetworkName
-                        }
-
-                        /// Set the nonces associated with a block.
-                        public event SET {
-                            levels: info
-                            required block: String
-                            required db_chain: String
-                            required network: %amaru_kernel::NetworkName
-                        }
-                    }
-
-                    state {
-                        /// Import ledger state snapshots.
-                        public event IMPORT {
-                            levels: info
-                            required count: usize
-                            required db_ledger: String
-                            required network: %amaru_kernel::NetworkName
-                        }
-
-                        /// List ledger state snapshots.
-                        public event LIST {
-                            levels: info
-                            required db_ledger: String
-                            required network: %amaru_kernel::NetworkName
-                        }
-
-                        /// Removing ledger state
-                        public event REMOVE {
-                            levels: info
-                            required db_ledger: String
-                            required network: %amaru_kernel::NetworkName
-                        }
-                    }
-
-                    /// A ledger snapshot was removed.
-                    public event SNAPSHOT_REMOVED {
-                        levels: info
-                        required epoch: u64
-                    }
-
-                    /// A ledger snapshot to remove does not exist.
-                    public event SNAPSHOT_NOT_FOUND {
-                        levels: warn
-                        required epoch: u64
-                    }                }
                 chain {
                     /// Walk back from a given point showing block height, presence, validation status and best chain flag.
                     public event ANCESTORS {
@@ -2407,14 +2380,21 @@ define_schemas! {
                     required conn_id: u64
                     required child: String
                 }
-                /// The peer refused our proposed protocol versions
+                /// The handshake ended without an agreed version. `reason` is our refusal as
+                /// responder, and the peer's refusal (or why we rejected its acceptance) as initiator.
                 public event HANDSHAKE_REFUSED {
                     levels: error
+                    required peer: %amaru_kernel::Peer
+                    required conn_id: u64
+                    required role: String
                     required reason: String
                 }
-                /// The peer answered a version query instead of negotiating
+                /// The handshake ended with a version query instead of a negotiation
                 public event HANDSHAKE_QUERY_REPLY {
                     levels: info
+                    required peer: %amaru_kernel::Peer
+                    required conn_id: u64
+                    required role: String
                     required version_table: String
                 }
                 /// An inbound connection could not be accepted.
@@ -2476,7 +2456,9 @@ define_schemas! {
                         required peer: %amaru_kernel::Peer
                         required error: String
                     }
-                    /// The handshake completed on a connection
+                    /// The handshake completed on a connection.
+                    /// `peer_sharing` ∈ {Enabled, Disabled}.
+                    /// `full_duplex` is the inverse of `initiator_only_diffusion_mode`.
                     public event HANDSHAKE_COMPLETED {
                         levels: info
                         required peer: %amaru_kernel::Peer
@@ -2484,6 +2466,9 @@ define_schemas! {
                         required role: String
                         required full_duplex: bool
                         required advertisable: bool
+                        required n2n_version: u64
+                        required initiator_only_diffusion_mode: bool
+                        required peer_sharing: String
                     }
                     /// A duplicate connection is terminated after its handshake completed
                     public event DUPLICATE_TERMINATED {
@@ -2515,11 +2500,11 @@ define_schemas! {
                         optional conn_id: u64
                     }
                     /// A dead connection was reconciled with the peer's remaining state.
-                    /// Outcome ∈ {peer_removed, kept_for_outbound, retries_suppressed,
-                    /// reconnect_scheduled}.
+                    /// Outcome ∈ {peer_removed, kept_for_outbound, kept_for_inbound}.
                     public event CONNECTION_DIED_HANDLED {
                         levels: info
                         required peer: %amaru_kernel::Peer
+                        required conn_id: u64
                         required outcome: String
                     }
                     /// Closing the socket of a dead connection failed
@@ -3142,6 +3127,12 @@ define_schemas! {
                 public event TERMINATION_SIGNAL {
                     levels: warn
                 }
+                /// The node process is stopping. Sessions still open at this line close as a
+                /// restart of this process. `reason` ∈ {node_restart}.
+                public event SHUTDOWN {
+                    levels: info
+                    required reason: String
+                }
                 /// Ledger cleanup is still running after the soft shutdown timeout
                 public event LEDGER_STILL_CLOSING {
                     levels: warn
@@ -3163,6 +3154,30 @@ define_schemas! {
                 }
                 /// The PID file could not be created or written
                 public event WRITE_FAILED {
+                    levels: warn
+                    required error: String
+                }
+            }
+            clock {
+                /// The kernel reports the wall clock as NTP-synchronized within the tolerated error bound
+                public event SYNCHRONIZED {
+                    levels: info
+                    required max_error_millis: u64
+                    required threshold_millis: u64
+                }
+                /// The wall clock is not trustworthy for slot timing.
+                /// Reason ∈ {unsynchronized, max_error_exceeded}.
+                public event DRIFT {
+                    levels: warn
+                    required reason: String
+                    /// Kernel upper bound on the current clock error
+                    required max_error_millis: u64
+                    required threshold_millis: u64
+                    /// Operator-facing instruction on how to fix time synchronization
+                    required hint: String
+                }
+                /// The kernel NTP state could not be queried
+                public event UNKNOWN {
                     levels: warn
                     required error: String
                 }
@@ -3265,6 +3280,21 @@ define_schemas! {
             }
         }
         node {
+            /// The node process is up. Stable identity for this run, separate from the
+            /// `amaru::cli` configuration dump.
+            /// `version` is this binary. `n2n_versions` is the node-to-node versions offered,
+            /// lowest first.
+            /// `listen_addrs` is the bound node-to-node peer listeners.
+            /// `submit_api` is the bound HTTP submit API address. It is absent when that API
+            /// is disabled.
+            public event RUN {
+                levels: info
+                required version: String
+                required n2n_versions: &[u64]
+                required network: %amaru_kernel::NetworkName
+                required listen_addrs: &[String]
+                optional submit_api: String
+            }
             build {
                 tags: setup
                 /// Opened the ledger state; reports the ledger tip at startup

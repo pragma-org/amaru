@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod config;
 mod in_memory_mempool;
 
+pub use amaru_ouroboros_traits::MempoolEntry;
+pub use config::MempoolConfig;
 pub use in_memory_mempool::*;

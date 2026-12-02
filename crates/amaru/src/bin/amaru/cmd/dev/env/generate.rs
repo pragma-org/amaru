@@ -192,8 +192,21 @@ fn collect_environment_variables(command: &Command) -> anyhow::Result<BTreeMap<S
     extend_environment_variables(&mut variables, command)?;
     extend_environment_variables(&mut variables, run)?;
     extend_environment_variables(&mut variables, bootstrap)?;
+    extend_opentelemetry_variables(&mut variables);
 
     Ok(variables)
+}
+
+/// OpenTelemetry SDK variables that are not Clap arguments but that Amaru gives a non-standard default.
+fn extend_opentelemetry_variables(variables: &mut BTreeMap<String, EnvironmentVariable>) {
+    variables.insert(
+        amaru_node::telemetry::OTEL_METRIC_EXPORT_INTERVAL.to_string(),
+        EnvironmentVariable {
+            description: "Interval between two OTLP metrics exports.".to_string(),
+            default_value: Some(amaru_node::telemetry::DEFAULT_METRIC_EXPORT_INTERVAL.as_millis().to_string()),
+            meta_type: "MILLISECONDS".to_string(),
+        },
+    );
 }
 
 fn find_subcommand<'a>(command: &'a Command, name: &str) -> anyhow::Result<&'a Command> {
@@ -207,7 +220,9 @@ fn extend_environment_variables(
     variables: &mut BTreeMap<String, EnvironmentVariable>,
     command: &Command,
 ) -> anyhow::Result<()> {
-    for (arg, env) in command.get_arguments().filter_map(|arg| arg.get_env().map(|env| (arg, env))) {
+    for (arg, env) in
+        command.get_arguments().filter(|arg| !arg.is_hide_set()).filter_map(|arg| arg.get_env().map(|env| (arg, env)))
+    {
         let name = env.to_string_lossy().into_owned();
         if name.starts_with("AMARU_GLOBAL_") {
             continue;
@@ -357,7 +372,8 @@ mod tests {
     fn collects_the_node_environment_contract() {
         let variables = collect_environment_variables(&cli::command("test")).expect("command tree is valid");
 
-        assert_eq!(variables["AMARU_WITH_JSON_TRACES"].meta_type, "BOOL");
+        assert_eq!(variables["AMARU_LOG_JSON"].meta_type, "BOOL");
+        assert!(!variables.contains_key("AMARU_WITH_JSON_TRACES"));
         assert_eq!(variables["AMARU_DB_LEDGER_MAX_EXTRA_SNAPSHOTS"].meta_type, "UINT|all");
         assert!(variables.contains_key("AMARU_S3_BUCKET"));
         assert!(!variables.contains_key("AMARU_GLOBAL_SYSTEM_START"));

@@ -175,7 +175,7 @@ impl Header {
     }
 
     pub fn pool_id(&self) -> PoolId {
-        Hasher::<{ 8 * POOL_COLD_KEY }>::hash(&self.body().issuer_verification_key[..])
+        Hasher::<{ 8 * POOL_COLD_KEY }>::hash(&self.body().issuer_verification_key[..]).into()
     }
 
     pub fn op_cert_seq(&self) -> u64 {
@@ -287,12 +287,12 @@ mod tests {
                 slot,
                 prev_hash,
                 issuer_verification_key: FixedBytes::zeroes(),
-                vrf_verification_key: FixedBytes::zeroes(),
+                vrf_verification_key: crate::vrf::PublicKey::zeroes(),
                 vrf_result: VrfCert { output: Bytes::default(), proof: FixedBytes::zeroes() },
                 block_body_size,
                 block_body_hash,
                 operational_cert: OperationalCert {
-                    operational_cert_hot_verification_key: FixedBytes::zeroes(),
+                    operational_cert_kes_verification_key: FixedBytes::zeroes(),
                     operational_cert_sequence_number: op_cert_seq,
                     operational_cert_kes_period: KesPeriod::from(0),
                     operational_cert_sigma: FixedBytes::zeroes(),

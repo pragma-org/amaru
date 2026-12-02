@@ -145,17 +145,33 @@ jobs:
           chmod +x scripts/update-readme-installation-sections
           ./scripts/update-readme-installation-sections --version "${VERSION}"
 
-      - name: Update changelog release headers
-        continue-on-error: true
+      - name: Update user guide release references
         shell: bash
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.release-metadata.outputs.release_tag }}
           VERSION: ${{ needs.release-metadata.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]{8}$ ]] || exit 1
+          release_commit="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${RELEASE_TAG}" --jq '.sha[0:7]')"
+          [[ "${release_commit}" =~ ^[0-9a-f]{7}$ ]] || exit 1
+          sed -i -E \
+            -e "s/([0-9]+\.[0-9]+\.[0-9]{8}) [(][0-9a-f]{7,40}[)]/\1 (${release_commit})/g" \
+            -e "s/[0-9]+\.[0-9]+\.[0-9]{8}/${VERSION}/g" \
+            docs/user-guide/*.md
+
+      - name: Install changie
+        uses: ./.github/actions/changie
+
+      - name: Batch released changelog entries
+        shell: bash
+        env:
           RELEASE_TAG: ${{ needs.release-metadata.outputs.release_tag }}
         run: |
-          python3 scripts/update-changelog-after-release \
-            --version "${VERSION}" \
-            --release-tag "${RELEASE_TAG}" \
-            --repo "${GITHUB_REPOSITORY}"
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          python3 scripts/batch-release-changelog --release-tag "${RELEASE_TAG}"
 
       - name: Create packaging update PR
         uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # https://github.com/peter-evans/create-pull-request/releases/tag/v8.1.1
@@ -170,12 +186,16 @@ jobs:
           body: |
             Updates packages metadata generated from the published release [`${{ needs.release-metadata.outputs.release_tag }}`](https://github.com/pragma-org/amaru/releases/tag/${{ needs.release-metadata.outputs.release_tag }}).
 
+            Updates the README and user guide release references, including version and commit examples.
+
             This PR was created automatically by the `release-published` workflow.
           add-paths: |
+            .changes/**
             CHANGELOG.md
             Formula/**
             flake.nix
             README.md
+            docs/user-guide/**
             manifests/**
 
   docker-release:

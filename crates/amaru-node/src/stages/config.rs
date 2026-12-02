@@ -24,8 +24,8 @@ use std::{
 
 use amaru_consensus::{performance::PeerMix, stages::forge_block::ForgingCredentials};
 use amaru_kernel::{
-    ConsensusParameters, EraHistory, GlobalParameters, NetworkMagic, NetworkName, PREPROD_ERA_HISTORY,
-    PREPROD_GLOBAL_PARAMETERS, Peer, PeerCandidate,
+    AmaruTag, ConsensusParameters, EraHistory, GlobalParameters, NetworkMagic, NetworkName, PREPROD_ERA_HISTORY,
+    PREPROD_GLOBAL_PARAMETERS, Peer, PeerCandidate, ReleaseDay, SoftwareTag,
 };
 use amaru_mempool::MempoolConfig;
 use amaru_metrics::Meter;
@@ -38,7 +38,9 @@ use amaru_pure_stage::Instant;
 use amaru_stores::rocksdb::RocksDbConfig;
 use anyhow::Context;
 
-use crate::{DEFAULT_PEER_REMOVAL_COOLDOWN, DEFAULT_PEERS_MAX_DOWNSTREAM, DEFAULT_PEERS_MAX_UPSTREAM};
+use crate::{
+    DEFAULT_PEER_REMOVAL_COOLDOWN, DEFAULT_PEERS_LISTEN_ON, DEFAULT_PEERS_MAX_DOWNSTREAM, DEFAULT_PEERS_MAX_UPSTREAM,
+};
 
 /// Configuration for the Amaru node, including storage options, network settings, and other parameters.
 ///
@@ -92,6 +94,9 @@ pub struct Config {
     /// Interval between subsequent peer-sharing requests (production 900s).
     pub share_request_interval: Duration,
 
+    /// Offer peer sharing to peers. Off for a block producer that only uses static peers.
+    pub peer_sharing: bool,
+
     /// Optional embedder observers (adopted blocks, full stake summaries).
     pub observers: amaru_ledger::LedgerObservers,
 
@@ -106,6 +111,9 @@ pub struct Config {
     /// Block-producer secrets. `None` leaves the node a follower.
     /// When `Some`, `build_node` checks the operational certificate and wires the forge stage.
     pub forging_credentials: Option<Arc<dyn ForgingCredentials>>,
+
+    /// CIP-0203 producer tag written into forged headers.
+    pub software_tag: SoftwareTag,
 }
 
 impl Config {
@@ -163,7 +171,7 @@ impl Default for Config {
             target_downstream_peers: DEFAULT_PEERS_MAX_DOWNSTREAM,
             peer_mix: PeerMix::default(),
             network_magic: NetworkMagic::PREPROD,
-            listen_address: "0.0.0.0:3000".to_string(),
+            listen_address: DEFAULT_PEERS_LISTEN_ON.to_string(),
             bind_outbound_to_listen_port: true,
             migrate_chain_db: false,
             submit_api_address: None,
@@ -177,10 +185,12 @@ impl Default for Config {
             blockfetch_pipeline_n: NonZeroU8::MIN,
             share_request_initial_delay: SHARE_REQUEST_INITIAL_DELAY,
             share_request_interval: SHARE_REQUEST_INTERVAL,
+            peer_sharing: true,
             observers: amaru_ledger::LedgerObservers::default(),
             meter: None,
             realign_chain_store: true,
             forging_credentials: None,
+            software_tag: AmaruTag::new(ReleaseDay::UNRELEASED).software_tag(),
         }
     }
 }

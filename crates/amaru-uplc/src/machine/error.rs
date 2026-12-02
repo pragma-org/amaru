@@ -14,12 +14,11 @@
 
 use std::array::TryFromSliceError;
 
-use super::{ExBudget, value::Value};
+use super::{ExBudget, MachineVersion, value::Value};
 use crate::{
     binder::Eval,
     bls::BlsError,
-    builtin::DefaultFunction,
-    constant::{Constant, Integer},
+    constant::{Constant, Integer, List},
     data::PlutusData,
     ledger_value::ValueError,
     term::Term,
@@ -31,6 +30,8 @@ pub enum MachineError<'a, V>
 where
     V: Eval<'a>,
 {
+    #[error("Program version {0:?} is not available for evaluation")]
+    UnavailableProgramVersion(MachineVersion),
     #[error("Explicit error term")]
     ExplicitErrorTerm,
     #[error("Non-function application")]
@@ -53,10 +54,6 @@ where
     MissingCaseBranch(&'a [&'a Term<'a, V>], &'a Value<'a, V>),
     #[error(transparent)]
     Runtime(RuntimeError<'a>),
-    #[error("Max constr tag exceeded")]
-    MaxConstrTagExceeded(&'a Value<'a, V>),
-    #[error("No cost found for builtin function: {0:?}")]
-    NoCostForBuiltin(DefaultFunction),
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -76,7 +73,7 @@ pub enum RuntimeError<'a> {
     #[error("Malformed data")]
     MalFormedData(&'a PlutusData<'a>),
     #[error("Empty list")]
-    EmptyList(&'a [&'a Constant<'a>]),
+    EmptyList(&'a List<'a>),
     #[error("Unexpected Ed25519 public key length")]
     UnexpectedEd25519PublicKeyLength(TryFromSliceError),
     #[error("Unexpected Ed25519 signature length")]
@@ -121,8 +118,6 @@ pub enum RuntimeError<'a> {
     OutsideUsizeBounds(&'a Integer),
     #[error("bytes size beyond limit when replicating byte\n         Size {0}\n      Maximum {1}")]
     ReplicateByteSizeTooBig(&'a Integer, i64),
-    #[error("bytes size below limit when replicating byte\n         Size {0}\n      Minimum {1}")]
-    ReplicateByteSizeTooSmall(&'a Integer, usize),
     #[error("replicateByte encountered negative input\n        Input {0}")]
     ReplicateByteNegativeInput(&'a Integer),
     #[error("replicateByte encountered negative size\n         Size {0}")]
@@ -165,7 +160,7 @@ where
         MachineError::runtime(RuntimeError::ExpectedArray(constant))
     }
 
-    pub fn empty_list(constant: &'a [&'a Constant<'a>]) -> Self {
+    pub fn empty_list(constant: &'a List<'a>) -> Self {
         MachineError::runtime(RuntimeError::EmptyList(constant))
     }
 

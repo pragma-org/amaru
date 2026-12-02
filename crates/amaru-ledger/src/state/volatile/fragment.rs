@@ -60,7 +60,7 @@ pub type VoteDiff = DiffSet<BallotId, Ballot, 1, 1>;
 pub type UtxoDiff = DiffSet<TransactionInput, Arc<MemoizedTransactionOutput>, 64, 128>;
 
 /// Resulting state change coming from processing a block.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VolatileFragment {
     pub utxo: UtxoDiff,
     pub pools: DiffEpochReg<PoolId, Arc<(PoolParams, CertificatePointer, Lovelace)>>,
@@ -188,7 +188,7 @@ impl AnchoredVolatileFragment {
         use amaru_kernel::{BlockHeight, Hash};
 
         let tip = Point::Specific(Slot::from(slot), Hash::new([0u8; 32]), BlockHeight::from(slot));
-        let pool = Hash::new([pool_id; 28]);
+        let pool = PoolId::new([pool_id; 28]);
 
         Self { anchor: (tip, pool), fragment: VolatileFragment::default() }
     }

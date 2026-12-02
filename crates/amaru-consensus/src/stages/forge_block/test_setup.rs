@@ -15,10 +15,20 @@
 use std::sync::{Arc, Mutex};
 
 use amaru_kernel::{
-    ConsensusParameters, KesPeriod, NULL_HASH28, PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS, ProtocolVersion,
+    ConsensusParameters, KesPeriod, PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS, PoolId, ProtocolVersion,
+    Transaction, cbor::WithOriginalBytes,
 };
-use amaru_ouroboros_traits::{ForgingCredentials, Nonces, in_memory_chain_store::InMemoryChainStore};
-use amaru_protocols::store_effects::ResourceHeaderStore;
+use amaru_ledger::state::volatile::VolatileFragment;
+use amaru_mempool::InMemoryMempool;
+use amaru_metrics::{Meter, MetricsEvent};
+use amaru_ouroboros::ResourceMempool;
+use amaru_ouroboros_traits::{
+    ForgingCredentials, MockBlockValidator, MockCanValidateTxs, Nonces, in_memory_chain_store::InMemoryChainStore,
+};
+use amaru_protocols::{
+    metrics_effects::{RecordMetricsEffect, ResourceMeter},
+    store_effects::ResourceHeaderStore,
+};
 use amaru_pure_stage::{
     DeserializerGuards, StageGraph, StageRef,
     simulation::{SimulationRunning, running::OverrideResult},
@@ -27,11 +37,11 @@ use amaru_pure_stage::{
 
 pub use super::TestCredentials;
 use super::{
-    ForgeBlock, ForgeBlockMsg, LeaderScheduleEffect, ResourceForgingCredentials, SignHeaderEffect, TakeForForgeEffect,
-    schedule::EpochSchedule, stage, test_vrf_key,
+    ForgeBlock, ForgeBlockMsg, GetStakeDistributionEffect, LeaderScheduleEffect, ResourceForgingCredentials,
+    SignHeaderEffect, TakeForForgeEffect, schedule::EpochSchedule, stage, test_vrf_key,
 };
 use crate::{
-    effects::ValidateHeaderEffect,
+    effects::{ResourceBlockBuilderConstraints, ValidateHeaderEffect},
     stages::{
         select_chain::SelectChainMsg,
         test_utils::{Logs, SimulationRunMode, run_simulation_with},
@@ -49,6 +59,9 @@ pub struct TestPrep {
     pub rt: tokio::runtime::Runtime,
     pub store: Arc<InMemoryChainStore>,
     pub credentials: Option<Arc<TestCredentials>>,
+    pub mempool: ResourceMempool<Transaction, VolatileFragment>,
+    /// Metric events the stage recorded, in order.
+    pub metrics: Arc<Mutex<Vec<MetricsEvent>>>,
 }
 
 pub fn test_prep() -> TestPrep {
@@ -61,13 +74,15 @@ pub fn test_prep() -> TestPrep {
             consensus_parameters,
             PREPROD_GLOBAL_PARAMETERS.system_start,
             PREPROD_GLOBAL_PARAMETERS.consensus_security_param,
-            NULL_HASH28,
+            PoolId::new([0; 28]),
             ProtocolVersion::new(11, 0),
             credentials.issuer_fields(),
         ),
         rt: crate::stages::test_utils::test_runtime(),
         store: Arc::new(InMemoryChainStore::new()),
         credentials: Some(Arc::new(credentials)),
+        mempool: Arc::new(InMemoryMempool::<WithOriginalBytes<Transaction>, VolatileFragment>::new(Default::default())),
+        metrics: Arc::new(Mutex::new(Vec::new())),
     }
 }
 
@@ -76,6 +91,7 @@ pub fn register_guards() -> DeserializerGuards {
         amaru_pure_stage::register_data_deserializer::<ForgeBlock>().boxed(),
         amaru_pure_stage::register_data_deserializer::<ForgeBlockMsg>().boxed(),
         amaru_pure_stage::register_data_deserializer::<SelectChainMsg>().boxed(),
+        amaru_pure_stage::register_effect_deserializer::<GetStakeDistributionEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<LeaderScheduleEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<SignHeaderEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<TakeForForgeEffect>().boxed(),
@@ -83,6 +99,7 @@ pub fn register_guards() -> DeserializerGuards {
         amaru_pure_stage::register_effect_deserializer::<amaru_protocols::store_effects::StoreValidatedHeaderEffect>()
             .boxed(),
         amaru_pure_stage::register_effect_deserializer::<amaru_protocols::store_effects::StoreBlockEffect>().boxed(),
+        amaru_pure_stage::register_effect_deserializer::<RecordMetricsEffect>().boxed(),
     ]
     .into_iter()
     .chain(amaru_protocols::store_effects::register_deserializers())
@@ -119,6 +136,7 @@ fn setup_with(
 ) -> (SimulationRunning, DeserializerGuards, Logs, StageStateRef<ForgeBlockMsg, ForgeBlock>) {
     let guards = register_guards();
     let state = prep.state.clone();
+    let ledger_tip = state.data.adopted_tip;
     let msgs: Vec<_> = msgs.into_iter().collect();
     let wired_slot: Mutex<Option<StageStateRef<ForgeBlockMsg, ForgeBlock>>> = Mutex::new(None);
     let (running, guards, logs) = run_simulation_with(
@@ -133,13 +151,26 @@ fn setup_with(
         },
         |resources| {
             resources.put::<ResourceHeaderStore>(prep.store.clone());
+            prep.mempool.set_tip(ledger_tip);
+            resources.put::<ResourceMempool<Transaction, VolatileFragment>>(prep.mempool.clone());
+            resources.put::<ResourceBlockBuilderConstraints>(Arc::new(MockBlockValidator::new(ledger_tip)));
+            resources.put::<crate::effects::ResourceTxValidation>(Arc::new(MockCanValidateTxs));
             resources.put::<crate::performance::ResourcePerformance>(std::sync::Arc::new(
                 crate::performance::Performance::new(),
             ));
             let credentials = prep.credentials.clone().map(|credentials| credentials as Arc<dyn ForgingCredentials>);
             resources.put::<ResourceForgingCredentials>(credentials);
+            let mut meter = Meter::default();
+            let recorded = prep.metrics.clone();
+            meter.set_local_observer(Box::new(move |event| {
+                recorded.lock().expect("recorded metrics").push(event.clone());
+            }));
+            resources.put::<ResourceMeter>(Arc::new(meter));
         },
         |running| {
+            running.override_external_effect::<GetStakeDistributionEffect>(usize::MAX, |_effect| {
+                OverrideResult::handled(None)
+            });
             running.override_external_effect::<LeaderScheduleEffect>(usize::MAX, |effect| {
                 OverrideResult::handled(EpochSchedule::empty(effect.epoch, effect.nonce))
             });

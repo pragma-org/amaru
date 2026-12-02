@@ -17,11 +17,13 @@ use std::sync::Arc;
 use amaru_consensus::{
     effects::{
         ConsensusMode, GenerateRandomSeed, ResourceBlockValidation, ResourceConsensusParameters, ResourceEraHistory,
-        ResourceHasStakePools, ResourcePoolSummaries, ResourceTxValidation, ValidateHeaderEffect,
+        ResourceHasStakePools, ResourcePoolSummaries, ResourceTxValidation, StakeDistributionSource,
+        ValidateHeaderEffect,
     },
     stages::test_utils::start_in_era,
 };
 use amaru_kernel::{ConsensusParameters, IsHeader, NetworkName, NonEmptyVec, Transaction};
+use amaru_ledger::state::volatile::VolatileFragment;
 use amaru_metrics::Meter;
 use amaru_ouroboros::{
     BaseReadChainStore, ConnectionsResource, DiagnosticChainStore, MockBlockValidator, MockCanValidateTxs, Nonces,
@@ -120,7 +122,7 @@ pub fn create_node(node_config: &NodeTestConfig, stage_graph: &mut impl StageGra
     // in order to simulate what happens when new tips are added and trigger a move of the best
     // chain anchor.
     global_parameters.consensus_security_param = node_config.chain_length as u64;
-    let node_stages = build_node(&config, &global_parameters, Arc::new(Meter::default()), stage_graph)
+    let (node_stages, _pool) = build_node(&config, &global_parameters, Arc::new(Meter::default()), stage_graph)
         .map_err(|e| anyhow!("Cannot build node.\nThe node config is\n{:?}\n\nThe error is {e:?}", node_config))?;
 
     // The actions stage allows us to send NewTip messages to the manager so that chainsync
@@ -249,8 +251,9 @@ fn set_resources(node_config: &NodeTestConfig, stage_graph: &mut impl StageGraph
     stage_graph.resources().put::<ResourceConsensusParameters>(cp);
     stage_graph.resources().put::<ResourceEraHistory>(era.clone());
     stage_graph.resources().put(ConsensusMode::Sync);
-    stage_graph.resources().put::<ResourcePoolSummaries>(Arc::new(PoolSummaries::default()));
-    stage_graph.resources().put::<ResourceMempool<Transaction>>(node_config.mempool.clone());
+    let (_, summaries) = StakeDistributionSource::new(PoolSummaries::default());
+    stage_graph.resources().put::<ResourcePoolSummaries>(summaries);
+    stage_graph.resources().put::<ResourceMempool<Transaction, VolatileFragment>>(node_config.mempool.clone());
     stage_graph.resources().put(node_config.connections.clone());
     Ok(())
 }
