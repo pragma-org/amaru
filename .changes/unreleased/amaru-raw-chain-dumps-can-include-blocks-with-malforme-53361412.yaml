@@ -1,0 +1,5 @@
+kind: Fixed
+body: Raw chain dumps can include blocks with malformed headers or bodies. Corrupted blocks are still rejected before ledger processing.
+time: 2026-12-02T09:30:13.507199+01:00
+custom:
+    Area: amaru
