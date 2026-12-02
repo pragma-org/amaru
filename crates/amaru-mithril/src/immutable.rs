@@ -109,7 +109,7 @@ impl IndexedBlock {
         chunk_size: ImmutableChunkSize,
         previous: Option<HeaderHash>,
     ) -> ImmutableResult<NetworkPoint> {
-        let era = verify_historical_header(&self.bytes, self.index.hash, previous)?;
+        let (era, header_slot) = verify_historical_header(&self.bytes, self.index.hash, previous)?;
         let slot = if era == BYRON_EBB_TAG {
             anyhow::ensure!(
                 self.index.slot_or_epoch == self.chunk,
@@ -120,6 +120,9 @@ impl IndexedBlock {
             chunk_size.first_slot(self.chunk)?
         } else {
             let slot = Slot::from(self.index.slot_or_epoch);
+            if let Some(header_slot) = header_slot {
+                anyhow::ensure!(slot == header_slot, "historical slot mismatch: indexed {slot}, header {header_slot}");
+            }
             anyhow::ensure!(
                 chunk_size.chunk_for_slot(slot) == self.chunk,
                 "indexed slot {slot} does not belong to chunk {} with layout {chunk_size:?}",
@@ -185,7 +188,11 @@ pub(crate) fn verify_indexed_blocks(
 }
 
 /// Verify the header hash and parent link without interpreting the block body.
-fn verify_historical_header(bytes: &[u8], hash: HeaderHash, previous: Option<HeaderHash>) -> ImmutableResult<u8> {
+fn verify_historical_header(
+    bytes: &[u8],
+    hash: HeaderHash,
+    previous: Option<HeaderHash>,
+) -> ImmutableResult<(u8, Option<Slot>)> {
     let mut decoder = cbor::Decoder::new(bytes);
     decoder.array()?;
     let era = decoder.u8()?;
@@ -194,19 +201,20 @@ fn verify_historical_header(bytes: &[u8], hash: HeaderHash, previous: Option<Hea
     decoder.skip()?;
     let header = &bytes[start..decoder.position()];
     let mut decoder = cbor::Decoder::new(header);
-    match era {
+    let slot = match era {
         BYRON_EBB_TAG | BYRON_BLOCK_TAG => {
             // Byron headers start with protocol magic, then the parent hash.
             decoder.array()?;
             decoder.u32()?;
+            None
         }
         SHELLEY_BLOCK_TAG..=DIJKSTRA_BLOCK_TAG => {
             // Shelley onwards: header body starts with block number, slot, parent hash.
             decode_shelley_header_block_height(&mut decoder)?;
-            decoder.u64()?;
+            Some(decoder.decode::<Slot>()?)
         }
         _ => anyhow::bail!("unsupported historical block era"),
-    }
+    };
     let parent = decoder.decode::<Option<HeaderHash>>()?;
     let mut hasher = Hasher::<256>::new();
     if matches!(era, BYRON_EBB_TAG | BYRON_BLOCK_TAG) {
@@ -219,7 +227,7 @@ fn verify_historical_header(bytes: &[u8], hash: HeaderHash, previous: Option<Hea
     if let Some(previous) = previous {
         anyhow::ensure!(parent == Some(previous), "broken historical chain: expected parent {previous}");
     }
-    Ok(era)
+    Ok((era, slot))
 }
 
 /// Iterates over every decodable block in immutable chunk order.
