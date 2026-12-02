@@ -54,7 +54,7 @@ impl StakeDistributionSource {
         loop {
             let summaries = receiver.borrow_and_update().clone();
             if summaries.has_epoch(&epoch) {
-                return summaries.get_pool_at_epoch(epoch, &pool);
+                return summaries.get_pool_at_epoch(epoch, &pool).cloned();
             }
             if summaries.min_epoch().is_some_and(|min_epoch| epoch < min_epoch) {
                 return None;
@@ -67,9 +67,9 @@ impl StakeDistributionSource {
 }
 
 impl StakeDistributionPublisher {
-    /// Merge and publish a stake distribution computed by the ledger worker.
-    pub fn publish(&self, update: PoolSummaries) {
-        self.sender.send_modify(|current| *current = Arc::new(current.update(update)));
+    /// Replace the complete snapshot with the summaries supplied by the ledger.
+    pub fn publish(&self, summaries: PoolSummaries) {
+        self.sender.send_replace(Arc::new(summaries));
     }
 }
 
@@ -78,22 +78,56 @@ pub type ResourcePoolSummaries = StakeDistributionSource;
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
-    use amaru_kernel::Hash;
+    use amaru_kernel::{BlockHeight, Hash, HeaderHash, Lovelace, Point, Slot};
 
     use super::*;
+
+    #[test]
+    fn publication_replaces_the_complete_snapshot() {
+        let epoch = Epoch::from(42);
+        let pool_id = PoolId::new([0; 28]);
+
+        let mut initial = PoolSummaries::new(epoch);
+        initial.set_pool_summary(pool_id, create_pool_summary(10));
+        initial.set_candidate(point_1());
+        let (publisher, source) = StakeDistributionSource::new(initial);
+
+        let mut new = PoolSummaries::new(epoch);
+        new.set_pool_summary(pool_id, create_pool_summary(50));
+        new.set_candidate(point_2());
+
+        publisher.publish(new.clone());
+        assert_eq!(*source.snapshot(), new);
+    }
 
     #[tokio::test]
     async fn waits_for_the_requested_epoch() {
         let pool = PoolId::new([0; 28]);
-        let summary = PoolSummary { vrf: Hash::new([0; 32]), active_stake: 2, stake: 1 };
+        let summary = create_pool_summary(10);
         let (publisher, source) = StakeDistributionSource::new(PoolSummaries::default());
-        let waiting = tokio::spawn(async move { source.wait_for_epoch(Epoch::from(2), pool).await });
+
+        let epoch = Epoch::from(2);
+        let waiting = tokio::spawn(async move { source.wait_for_epoch(epoch, pool).await });
 
         tokio::task::yield_now().await;
-        publisher.publish(PoolSummaries::new(Epoch::from(2), BTreeMap::from([(pool, summary)])));
+        let mut summaries = PoolSummaries::new(epoch);
+        summaries.set_pool_summary(pool, summary);
+        publisher.publish(summaries);
 
         assert_eq!(waiting.await.expect("stake-distribution task"), Some(summary));
+    }
+
+    // HELPERS
+
+    fn create_pool_summary(active_stake: Lovelace) -> PoolSummary {
+        PoolSummary { vrf: Hash::new([0; 32]), active_stake, stake: 100 }
+    }
+
+    fn point_1() -> Point {
+        Point::Specific(Slot::from(10), HeaderHash::new([0; 32]), BlockHeight::from(10))
+    }
+
+    fn point_2() -> Point {
+        Point::Specific(Slot::from(20), HeaderHash::new([2; 32]), BlockHeight::from(20))
     }
 }

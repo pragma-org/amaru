@@ -1,0 +1,5 @@
+kind: Fixed
+body: On a chain with fewer than `k` blocks in the first 3·k/f slots of an epoch, take a candidate snapshot to compute the stake distribution and validate headers.
+time: 2026-11-30T15:44:47.702873+01:00
+custom:
+    Area: amaru-ledger

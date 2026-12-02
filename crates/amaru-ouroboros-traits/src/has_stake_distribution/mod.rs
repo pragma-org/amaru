@@ -14,7 +14,9 @@
 
 use std::collections::BTreeMap;
 
-use amaru_kernel::{Epoch, EraHistory, EraHistoryError, Hash, Lovelace, PoolId, Slot, num::CheckedSub, size::VRF_KEY};
+use amaru_kernel::{
+    Epoch, EraHistory, EraHistoryError, Hash, Lovelace, Point, PoolId, Slot, num::CheckedSub, size::VRF_KEY,
+};
 use thiserror::Error;
 
 pub mod mock_ledger_state;
@@ -51,78 +53,139 @@ pub enum GetPoolError {
 /// or effect input.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct PoolSummaries {
-    /// Keyed by the epoch of the corresponding stake distribution snapshot.
-    by_epoch: BTreeMap<Epoch, BTreeMap<PoolId, PoolSummary>>,
+    current_epoch: Epoch,
+    current_summaries: BTreeMap<PoolId, PoolSummary>,
+    previous_summaries: Option<BTreeMap<PoolId, PoolSummary>>,
+
+    /// The epochs whose stake distribution comes from a candidate snapshot, with the last block of
+    /// that epoch on the ledger's chain. Such a distribution is valid only for headers that
+    /// descend from that block. The stake distributions of the other epochs are final.
+    #[serde(default)]
+    current_candidate: Option<Point>,
+    #[serde(default)]
+    previous_candidate: Option<Point>,
 }
 
 impl PoolSummaries {
-    pub fn new(epoch: Epoch, summaries: BTreeMap<PoolId, PoolSummary>) -> Self {
-        Self { by_epoch: BTreeMap::from([(epoch, summaries)]) }
+    pub fn new(epoch: Epoch) -> Self {
+        Self {
+            current_epoch: epoch,
+            current_summaries: Default::default(),
+            previous_summaries: Default::default(),
+            current_candidate: Default::default(),
+            previous_candidate: Default::default(),
+        }
     }
 
+    /// Set the pool summary for a given pool in the current epoch
+    pub fn set_pool_summary(&mut self, pool_id: PoolId, summary: PoolSummary) {
+        self.current_summaries.insert(pool_id, summary);
+    }
+
+    /// Set pool summaries for the current epoch
+    pub fn set_pool_summaries(&mut self, summaries: BTreeMap<PoolId, PoolSummary>) {
+        self.current_summaries = summaries;
+    }
+
+    /// Update the summaries with the values of `epoch`, which is either the current epoch or the next one.
+    /// For the next epoch, the current summaries become the previous ones.
+    ///
+    /// If a candidate point is passed we keep track of the fact that the new summaries were computed
+    /// off a candidate snapshot whose last block point is `candidate`. Otherwise the new summaries are final.
+    pub fn update(&mut self, epoch: Epoch, new_summaries: BTreeMap<PoolId, PoolSummary>, candidate: Option<Point>) {
+        if epoch == self.current_epoch {
+            self.current_summaries = new_summaries;
+        } else {
+            assert_eq!(
+                epoch,
+                self.current_epoch + 1,
+                "the summaries of epoch {epoch} must follow the summaries of epoch {}",
+                self.current_epoch
+            );
+            self.current_epoch = epoch;
+            self.previous_summaries = Some(std::mem::replace(&mut self.current_summaries, new_summaries));
+            self.previous_candidate = self.current_candidate.take();
+        }
+        self.current_candidate = candidate;
+    }
+
+    /// Mark the summaries of the current epoch as computed from a candidate snapshot ending at `last_block`.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn set_candidate(&mut self, last_block: Point) {
+        self.current_candidate = Some(last_block);
+    }
+
+    /// Return the most recent epoch of the 2 epochs we are tracking
     pub fn max_epoch(&self) -> Epoch {
-        self.by_epoch.last_key_value().map(|(e, _)| *e).unwrap_or(*Epoch::ZERO)
+        self.current_epoch
     }
 
+    /// Return the least recent epoch of the 2 epochs we are tracking
     pub fn min_epoch(&self) -> Option<Epoch> {
-        self.by_epoch.first_key_value().map(|(e, _)| *e)
+        if self.previous_summaries.is_none() { Some(self.current_epoch) } else { Some(self.previous_epoch()) }
     }
 
     pub fn has_epoch(&self, epoch: &Epoch) -> bool {
-        self.by_epoch.contains_key(epoch)
+        self.current_epoch == *epoch || self.previous_summaries.is_some() && self.previous_epoch() == *epoch
     }
 
     /// Obtain `pool` from an already selected stake-distribution epoch.
-    pub fn get_pool_at_epoch(&self, epoch: Epoch, pool: &PoolId) -> Option<PoolSummary> {
-        self.by_epoch.get(&epoch)?.get(pool).copied()
-    }
-
-    pub fn keys(&self) -> impl Iterator<Item = &Epoch> {
-        self.by_epoch.keys()
-    }
-
-    pub fn append(&mut self, other: &mut Self) {
-        self.by_epoch.append(&mut other.by_epoch);
-    }
-
-    pub fn update(&self, mut other: Self) -> Self {
-        let mut by_epoch = BTreeMap::new();
-
-        let max_epoch = other.max_epoch().max(self.max_epoch());
-        let prev_epoch = max_epoch.checked_sub(Epoch::ONE);
-
-        let mut get = |epoch| other.by_epoch.remove(epoch).or_else(|| self.by_epoch.get(epoch).cloned());
-
-        if let Some(distr) = get(&max_epoch) {
-            by_epoch.insert(max_epoch, distr);
+    pub fn get_pool_at_epoch(&self, epoch: Epoch, pool: &PoolId) -> Option<&PoolSummary> {
+        if epoch == self.current_epoch {
+            self.current_summaries.get(pool)
+        } else if epoch == self.previous_epoch() {
+            self.previous_summaries.as_ref().and_then(|previous| previous.get(pool))
+        } else {
+            None
         }
-
-        if let Some(prev_epoch) = prev_epoch
-            && let Some(distr) = get(&prev_epoch)
-        {
-            by_epoch.insert(prev_epoch, distr);
-        }
-
-        Self { by_epoch }
     }
 
-    /// Obtain information about a pool such as its VRF key hash and its stake.
-    /// The epoch is derived from the slot using the same rule as before (slot_epoch - 2).
-    pub fn get_pool(
+    /// Obtain information about a pool such as its VRF key hash and its stake in order to
+    /// validate headers.
+    ///
+    /// Fail with [`GetPoolError::StakeDistributionNotAvailable`] when the summaries do not hold the
+    /// epoch of the stake distribution for `slot`, so that the header can wait for that distribution.
+    pub fn get_pool_summary_for_header_verification(
         &self,
         slot: Slot,
         pool: &PoolId,
         era_history: &EraHistory,
-    ) -> Result<Option<PoolSummary>, GetPoolError> {
-        let target_epoch = era_history
+    ) -> Result<Option<&PoolSummary>, GetPoolError> {
+        let target_epoch = Self::header_verification_epoch(slot, era_history)?;
+        match target_epoch {
+            Some(epoch) if self.has_epoch(&epoch) => Ok(self.get_pool_at_epoch(epoch, pool)),
+            _ => Err(GetPoolError::StakeDistributionNotAvailable(slot, target_epoch)),
+        }
+    }
+
+    /// Return the epoch and last block point if there is a candidate snapshot created for the `slot` era.
+    pub fn candidate_for(&self, slot: Slot, era_history: &EraHistory) -> Result<Option<(Epoch, Point)>, GetPoolError> {
+        let Some(target_epoch) = Self::header_verification_epoch(slot, era_history)? else { return Ok(None) };
+        self.candidate_at(target_epoch)
+    }
+
+    /// Return the epoch and last block point if there is a candidate snapshot created for that epoch
+    pub fn candidate_at(&self, target_epoch: Epoch) -> Result<Option<(Epoch, Point)>, GetPoolError> {
+        if target_epoch == self.current_epoch {
+            Ok(self.current_candidate.map(|point| (target_epoch, point)))
+        } else if target_epoch == self.previous_epoch() {
+            Ok(self.previous_candidate.map(|point| (target_epoch, point)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Return current_epoch - 1
+    fn previous_epoch(&self) -> Epoch {
+        self.current_epoch.saturating_sub(1)
+    }
+
+    /// The epoch of the stake distribution used to verify a header at `slot`: two epochs before
+    /// the epoch of `slot`.
+    fn header_verification_epoch(slot: Slot, era_history: &EraHistory) -> Result<Option<Epoch>, GetPoolError> {
+        Ok(era_history
             .slot_to_epoch_unchecked_horizon(slot)
             .map_err(GetPoolError::SlotToEpochConversionFailure)?
-            .checked_sub(Epoch::TWO);
-
-        let pools = target_epoch
-            .and_then(|e| self.by_epoch.get(&e))
-            .ok_or(GetPoolError::StakeDistributionNotAvailable(slot, target_epoch))?;
-
-        Ok(pools.get(pool).copied())
+            .checked_sub(Epoch::TWO))
     }
 }

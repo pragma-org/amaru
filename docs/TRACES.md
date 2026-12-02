@@ -1801,6 +1801,33 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 </details>
 
+## target: `amaru::ledger::candidate_snapshot`
+
+| name | kind | levels | public | description | required fields | optional fields |
+| --- | --- | --- | --- | --- | --- | --- |
+| `remove_failed` | `event` | warn | public | The directory of a candidate snapshot that no longer serves could not be deleted. Nothing reads it. The node tries to delete it again when it starts, and does not start if it still cannot delete it. | epoch, last_block, reason |  |
+| `update` | `event` | info | public | A snapshot of an epoch whose last blocks are still volatile changed state. Outcome ∈ {created, final, discarded, restored, removed}: \`created\` at the first block after 3·k/f; \`final\` when its last block became stable; \`discarded\` when a rollback removed its last block; \`restored\` after a failed fork switch; \`removed\` when its directory is deleted. | epoch, last_block, outcome |  |
+
+<details><summary>event: `remove_failed`</summary>
+
+| field | type | required |
+| --- | --- | --- |
+| `epoch` | `integer` | ✓ |
+| `last_block` | `array` | ✓ |
+| `reason` | `string` | ✓ |
+
+</details>
+
+<details><summary>event: `update`</summary>
+
+| field | type | required |
+| --- | --- | --- |
+| `epoch` | `integer` | ✓ |
+| `last_block` | `array` | ✓ |
+| `outcome` | `string` | ✓ |
+
+</details>
+
 ## target: `amaru::ledger::chain_growth`
 
 | name | kind | levels | public | description | required fields | optional fields |
@@ -2278,7 +2305,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | `compute` | `span` |  | public | Compute stake distribution for epoch | epoch |  |
 | `initial_begin` | `event` | info | public | Start computing one of the initial stake distributions loaded on startup | epoch |  |
 | `initial_progress` | `event` | info | public | Report progress for one of the initial stake distributions loaded on startup | epoch, progress |  |
-| `initial_ready` | `event` | info | public | Finished computing all initial stake distributions loaded on startup | epochs |  |
+| `initial_ready` | `event` | info | public | Finished computing the initial stake distribution loaded on startup | epoch |  |
 | `rotate` | `event` | info | public | Rotate stake distributions after background calculation during the epoch. | new_stake_distribution |  |
 | `snapshot` | `event` | info | public | Snapshot of the stake distribution taken at an epoch boundary | accounts, dreps, pools, active_stake, pools_voting_stake, dreps_voting_stake | cc_update |
 
@@ -2311,7 +2338,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 | field | type | required |
 | --- | --- | --- |
-| `epochs` | `string` | ✓ |
+| `epoch` | `integer` | ✓ |
 
 </details>
 
@@ -4129,14 +4156,14 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 | name | kind | levels | public | description | required fields | optional fields |
 | --- | --- | --- | --- | --- | --- | --- |
-| `unexpected_file` | `event` | warn | public | Skipped an unexpected file found in the snapshots directory | filename |  |
+| `unexpected_directory` | `event` | warn | public | Skipped an unexpected directory found in the snapshots directory | dirname |  |
 | `validate` | `span` |  | public | Validate sufficient snapshots exist |  | snapshot_count, continuous_ranges |
 
-<details><summary>event: `unexpected_file`</summary>
+<details><summary>event: `unexpected_directory`</summary>
 
 | field | type | required |
 | --- | --- | --- |
-| `filename` | `string` | ✓ |
+| `dirname` | `string` | ✓ |
 
 </details>
 

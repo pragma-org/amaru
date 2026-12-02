@@ -1,0 +1,5 @@
+kind: Fixed
+body: A node, or a Mithril replay, starts computing the stake distribution of epoch `e - 1` as soon as a header with a slot >= the stability window of epoch `e` is known.
+time: 2026-11-30T15:44:47.718337+01:00
+custom:
+    Area: amaru-node
