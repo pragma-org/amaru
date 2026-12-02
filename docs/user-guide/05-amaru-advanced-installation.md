@@ -116,8 +116,8 @@ AMARU_PEERS_MIX="static!2@15m, inbound~6, shared~6, snapshot~3@1h, ledger~3@24h"
 # <UINT[ms|s|min|h]> After removing a misbehaving upstream peer, wait this long before allowing it to be re-added.
 AMARU_PEERS_REMOVAL_COOLDOWN="10min"
 
-# Do not share peer addresses with peers, nor ask them for theirs.
-AMARU_PEERS_SHARING_OFF=false
+# <BOOL> Share peer addresses with peers, and ask peers for theirs.
+AMARU_PEERS_SHARING=true
 
 # <FILEPATH> Path to a Cardano ledger peer snapshot JSON file (`bigLedgerPools`).
 # AMARU_PEERS_SNAPSHOT=
@@ -149,8 +149,9 @@ AMARU_S3_REGION="auto"
 # <BYTE_SIZE> Maximum in-memory log retention for the TUI.
 AMARU_TUI_LOG_RETENTION="100MiB"
 
-# <BOOL> Disable the embedded terminal dashboard, even in an interactive terminal.
-AMARU_TUI_OFF=false
+# <BOOL> Show the embedded terminal dashboard in an interactive terminal.
+# `AMARU_TUI_OFF=true` and `AMARU_NO_TUI=true` still disable the dashboard.
+AMARU_TUI=true
 
 # <MILLISECONDS> Interval between two OTLP metrics exports.
 OTEL_METRIC_EXPORT_INTERVAL=1000
@@ -254,7 +255,7 @@ You can get the full config list with the TUI under the config menu (press `ESC`
 │└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘│prices                        {mem=577/10000, cpu=721/10000000}                              ││
 │┌─ TUI options ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐│collateral percentage         150                                                            ││
 ││Option              Env                     Value                                                                                               ││ref script fee per byte       15/1                                                           ││
-││--tui-off           AMARU_TUI_OFF           false                                                                                               ││max ref script size per tx    204800                                                         ││
+││--tui               AMARU_TUI               true                                                                                                ││max ref script size per tx    204800                                                         ││
 ││--tui-log-retention AMARU_TUI_LOG_RETENTION 104857600 B                                                                                         ││max ref script size per block 1048576                                                        ││
 │└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘│ref script stride             25600                                                          ││
 │┌─ Advanced options ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐│ref script multiplier         6/5                                                            ││

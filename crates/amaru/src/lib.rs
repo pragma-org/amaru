@@ -181,6 +181,9 @@ pub mod value_names {
     /// A byte size, either a raw count or a unit such as `100MiB` or `10kB`.
     pub const BYTE_SIZE: &str = "BYTE_SIZE";
 
+    /// A boolean, `true` or `false`.
+    pub const BOOL: &str = "BOOL";
+
     /// For directories / folders on the filesystem.
     pub const DIRECTORY: &str = "DIR";
 
@@ -270,7 +273,7 @@ pub mod env_vars {
     pub const PEERS_MAX_UPSTREAM: &str = "AMARU_PEERS_MAX_UPSTREAM";
     pub const PEERS_MIX: &str = "AMARU_PEERS_MIX";
     pub const PEERS_REMOVAL_COOLDOWN: &str = "AMARU_PEERS_REMOVAL_COOLDOWN";
-    pub const PEERS_SHARING_OFF: &str = "AMARU_PEERS_SHARING_OFF";
+    pub const PEERS_SHARING: &str = "AMARU_PEERS_SHARING";
     pub const PEERS_SNAPSHOT: &str = "AMARU_PEERS_SNAPSHOT";
     pub const PID_EXPORT: &str = "AMARU_PID_EXPORT";
     pub const PROBE_TIMEOUT: &str = "AMARU_PROBE_TIMEOUT";
@@ -289,6 +292,10 @@ pub mod env_vars {
     pub const SUBMIT_API_LISTEN_ON: &str = "AMARU_SUBMIT_API_LISTEN_ON";
     pub const TRACE_BUFFER: &str = "AMARU_TRACE_BUFFER";
     pub const TRACE_BUFFER_DUMP: &str = "AMARU_TRACE_BUFFER_DUMP";
+    pub const TUI: &str = "AMARU_TUI";
     pub const TUI_LOG_RETENTION: &str = "AMARU_TUI_LOG_RETENTION";
+    /// Legacy dashboard switch. `true` disables the dashboard; still accepted and inverted into [`TUI`].
     pub const TUI_OFF: &str = "AMARU_TUI_OFF";
+    /// Older name of [`TUI_OFF`], with the same meaning.
+    pub const NO_TUI: &str = "AMARU_NO_TUI";
 }

@@ -48,7 +48,6 @@ const LEGACY_ENVIRONMENT_VARIABLES: &[(&str, &str)] = &[
     ("AMARU_MAX_EXTRA_LEDGER_SNAPSHOTS", amaru::env_vars::DB_LEDGER_MAX_EXTRA_SNAPSHOTS),
     ("AMARU_MIGRATE_CHAIN_DB", amaru::env_vars::DB_CHAIN_AUTOMATIC_MIGRATION),
     ("AMARU_MITHRIL_SNAPSHOTS_DIR", amaru::env_vars::MITHRIL_SNAPSHOTS),
-    ("AMARU_NO_TUI", amaru::env_vars::TUI_OFF),
     ("AMARU_OPERATIONAL_CERTIFICATE", amaru::env_vars::OPERATOR_CERT),
     ("AMARU_PEER_ADDRESS", amaru::env_vars::PEER),
     ("AMARU_PEER_MIX", amaru::env_vars::PEERS_MIX),
@@ -320,17 +319,62 @@ pub(crate) fn parse(version: &'static str) -> Result<Cli, clap::Error> {
     Ok(cli)
 }
 
-fn remap_legacy_environment_variables() {
+/// Legacy dashboard switches whose `true` means the dashboard is off.
+///
+/// The canonical variable is the positive [`amaru::env_vars::TUI`]. A value already set there wins.
+/// `AMARU_TUI_OFF` wins over `AMARU_NO_TUI` when both are set, matching the previous alias order.
+const LEGACY_INVERTED_BOOL_ENVIRONMENT_VARIABLES: &[(&str, &str)] =
+    &[(amaru::env_vars::TUI_OFF, amaru::env_vars::TUI), (amaru::env_vars::NO_TUI, amaru::env_vars::TUI)];
+
+pub(crate) fn remap_legacy_environment_variables() {
     for &(legacy, canonical) in LEGACY_ENVIRONMENT_VARIABLES {
-        if env::var_os(canonical).is_some() {
-            continue;
-        }
+        copy_env_if_canonical_unset(legacy, canonical);
+    }
+    for &(legacy, canonical) in LEGACY_INVERTED_BOOL_ENVIRONMENT_VARIABLES {
+        invert_bool_env_if_canonical_unset(legacy, canonical);
+    }
+}
 
-        let Some(value) = env::var_os(legacy) else {
-            continue;
-        };
+fn copy_env_if_canonical_unset(legacy: &str, canonical: &str) {
+    if env::var_os(canonical).is_some() {
+        return;
+    }
 
-        // SAFETY: command-line parsing happens in `main` before Amaru starts runtime threads.
-        unsafe { env::set_var(canonical, value) };
+    let Some(value) = env::var_os(legacy) else {
+        return;
+    };
+
+    // SAFETY: command-line parsing happens in `main` before Amaru starts runtime threads.
+    unsafe { env::set_var(canonical, value) };
+}
+
+fn invert_bool_env_if_canonical_unset(legacy: &str, canonical: &str) {
+    if env::var_os(canonical).is_some() {
+        return;
+    }
+
+    let Some(value) = env::var_os(legacy) else {
+        return;
+    };
+
+    // SAFETY: command-line parsing happens in `main` before Amaru starts runtime threads.
+    unsafe { env::set_var(canonical, inverted_bool_env(&value)) };
+}
+
+/// Invert a Clap boolean. Unrecognised text is left unchanged so Clap reports it.
+fn inverted_bool_env(value: &std::ffi::OsStr) -> std::ffi::OsString {
+    match boolish(&value.to_string_lossy()) {
+        Some(true) => "false".into(),
+        Some(false) => "true".into(),
+        None => value.to_os_string(),
+    }
+}
+
+/// Same literals as Clap's boolean parser.
+fn boolish(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "y" | "yes" | "t" | "true" | "on" | "1" => Some(true),
+        "n" | "no" | "f" | "false" | "off" | "0" => Some(false),
+        _ => None,
     }
 }

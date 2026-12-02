@@ -229,20 +229,19 @@ pub struct Args {
     )]
     peers_removal_cooldown: Duration,
 
-    /// Do not share peer addresses with peers, nor ask them for theirs.
+    /// Share peer addresses with peers, and ask peers for theirs.
     ///
-    /// For a block producer that connects only to its own relays (`--peer`). Sharing is turned
-    /// off in the handshake, so peers do not send share requests either.
+    /// Set this to `false` for a block producer that connects only to its own relays (`--peer`).
     #[arg(
         long,
-        env = amaru::env_vars::PEERS_SHARING_OFF,
-        action = ArgAction::SetTrue,
-        default_value_t = false,
+        value_name = amaru::value_names::BOOL,
+        env = amaru::env_vars::PEERS_SHARING,
+        action = ArgAction::Set,
+        default_value_t = true,
         display_order = 0,
         help_heading = "Peers options",
-        alias = "no-peer-sharing",
     )]
-    peers_sharing_off: bool,
+    peers_sharing: bool,
 
     /// Path to a Cardano ledger peer snapshot JSON file (`bigLedgerPools`).
     ///
@@ -283,15 +282,30 @@ pub struct Args {
     #[command(flatten, next_help_heading = "Log options")]
     log: crate::cli::LogOptions,
 
-    /// Disable the embedded terminal dashboard, even in an interactive terminal.
+    /// Show the embedded terminal dashboard in an interactive terminal.
+    ///
+    /// `--no-tui` and `--tui-off` are shorthands for `false`. `AMARU_TUI_OFF=true` and
+    /// `AMARU_NO_TUI=true` still disable the dashboard.
     #[arg(
         long,
-        env = amaru::env_vars::TUI_OFF,
-        action = ArgAction::SetTrue,
-        default_value_t = false,
+        value_name = amaru::value_names::BOOL,
+        env = amaru::env_vars::TUI,
+        action = ArgAction::Set,
+        default_value_t = true,
+        overrides_with = "tui_off",
         help_heading = "TUI options",
         display_order = 0,
+    )]
+    tui: bool,
+
+    /// Shorthand for `--tui false`. `--tui-off` remains accepted.
+    #[arg(
+        long,
         alias = "no-tui",
+        action = ArgAction::SetTrue,
+        overrides_with = "tui",
+        help_heading = "TUI options",
+        display_order = 0,
     )]
     tui_off: bool,
 
@@ -395,12 +409,16 @@ impl Args {
         &self.peers_listen_on
     }
 
+    fn tui_enabled(&self) -> bool {
+        self.tui && !self.tui_off
+    }
+
     pub fn tui_settings(&self) -> tui::Settings {
         let global_parameters = self.effective_global_parameters();
         let network = NetworkName::from(self.network);
 
         tui::Settings::new(
-            self.tui_off,
+            !self.tui_enabled(),
             tui::StartupContext::new(
                 std::process::id(),
                 network.to_string(),
@@ -449,7 +467,8 @@ impl tui::RuntimeSettingsSource for Args {
             ),
             "db_ledger_max_extra_snapshots" => Some(self.db_ledger_max_extra_snapshots.to_string()),
             "submit_api_listen_on" => Some(self.submit_api_listen_on.clone().unwrap_or_else(|| "disabled".to_string())),
-            "tui_off" => Some(self.tui_off.to_string()),
+            "tui" => Some(self.tui_enabled().to_string()),
+            "no_tui" => None,
             "tui_log_retention" => Some(self.tui_log_retention.to_string()),
             "peer" => Some(self.peer.join(", ")),
             "peers_listen_on" => Some(self.peers_listen_on.clone()),
@@ -457,7 +476,7 @@ impl tui::RuntimeSettingsSource for Args {
             "peers_max_upstream" => Some(self.peers_max_upstream.to_string()),
             "peers_mix" => Some(self.peers_mix.clone()),
             "peers_removal_cooldown" => Some(duration::format(&self.peers_removal_cooldown)),
-            "peers_sharing_off" => Some(self.peers_sharing_off.to_string()),
+            "peers_sharing" => Some(self.peers_sharing.to_string()),
             "peers_snapshot" => Some(peers_snapshot_value(self)),
             "pid_export" => Some(
                 self.pid_export
@@ -712,6 +731,7 @@ fn parse_trace_buffer_limits(s: &str) -> anyhow::Result<(usize, usize)> {
 
 #[allow(clippy::expect_used)]
 fn parse_args(args: Args) -> anyhow::Result<Config> {
+    let tui_off = !args.tui_enabled();
     let network = NetworkName::from(args.network);
 
     let era_history = match network.as_era_history().cloned() {
@@ -819,7 +839,7 @@ fn parse_args(args: Args) -> anyhow::Result<Config> {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "disabled".to_string()),
         tui_log_retention = args.tui_log_retention.to_string(),
-        tui_off = args.tui_off,
+        tui_off,
         tx_submission_fetch_batch_bytes = tx_submission_params.fetch_batch_bytes.get(),
         tx_submission_inflight_timeout_ms =
             tx_submission_params.inflight_fetch_timeout.as_duration().as_millis() as u64,
@@ -841,7 +861,7 @@ fn parse_args(args: Args) -> anyhow::Result<Config> {
             global_parameters,
             era_history,
             max_extra_ledger_snapshots: args.db_ledger_max_extra_snapshots,
-            emit_initial_stake_distribution_progress_ticks: !args.tui_off && std::io::stdout().is_terminal(),
+            emit_initial_stake_distribution_progress_ticks: !tui_off && std::io::stdout().is_terminal(),
             ..LedgerConfig::default()
         },
         chain_store: StoreType::RocksDb(RocksDbConfig::new(db_chain).with_shared_env()),
@@ -859,7 +879,7 @@ fn parse_args(args: Args) -> anyhow::Result<Config> {
         trace_buffer_max_size,
         trace_dump_path: args.trace_buffer_dump,
         peer_removal_cooldown: args.peers_removal_cooldown,
-        peer_sharing: !args.peers_sharing_off,
+        peer_sharing: args.peers_sharing,
         peer_mix: args.peers_mix.parse().context("invalid --peers-mix")?,
         mempool,
         tx_submission_responder_params: tx_submission_params,
@@ -937,6 +957,8 @@ fn pre_flight_checks() -> Result<(), PreFlightError> {
 
 #[cfg(test)]
 mod tests {
+    use std::env;
+
     use super::*;
 
     #[test]
@@ -948,5 +970,107 @@ mod tests {
     #[test]
     fn offered_n2n_versions_lists_every_supported_version() {
         assert_eq!(offered_n2n_versions(), vec![11, 12, 13, 14, 15]);
+    }
+
+    #[test]
+    fn peers_sharing_and_tui_default_on() {
+        let _lock = lock_switch_env();
+        let _env = isolated_switch_env();
+        let args = parse(&[]);
+        assert!(args.peers_sharing);
+        assert!(args.tui_enabled());
+    }
+
+    #[test]
+    fn peers_sharing_boolean_and_no_shorthand() {
+        let _lock = lock_switch_env();
+        let _env = isolated_switch_env();
+        assert!(!parse(&["--peers-sharing", "false"]).peers_sharing);
+        assert!(parse(&["--peers-sharing", "true"]).peers_sharing);
+    }
+
+    #[test]
+    fn tui_boolean_keeps_no_tui_and_tui_off() {
+        let _lock = lock_switch_env();
+        let _env = isolated_switch_env();
+        assert!(!parse(&["--tui", "false"]).tui_enabled());
+        assert!(!parse(&["--no-tui"]).tui_enabled());
+        assert!(!parse(&["--tui-off"]).tui_enabled());
+        assert!(parse(&["--no-tui", "--tui", "true"]).tui_enabled());
+    }
+
+    #[test]
+    fn legacy_tui_env_is_inverted_and_loses_to_the_new_variable() {
+        let _lock = lock_switch_env();
+        let _env = isolated_switch_env();
+        // SAFETY: the test restores the process environment through `EnvRestore`.
+        unsafe {
+            env::set_var(amaru::env_vars::TUI_OFF, "true");
+        }
+        crate::cli::remap_legacy_environment_variables();
+        assert!(!parse(&[]).tui_enabled());
+
+        // SAFETY: the test restores the process environment through `EnvRestore`.
+        unsafe {
+            env::set_var(amaru::env_vars::TUI, "true");
+        }
+        crate::cli::remap_legacy_environment_variables();
+        assert!(parse(&[]).tui_enabled());
+    }
+
+    #[test]
+    fn legacy_no_tui_env_is_inverted_when_tui_off_is_unset() {
+        let _lock = lock_switch_env();
+        let _env = isolated_switch_env();
+        // SAFETY: the test restores the process environment through `EnvRestore`.
+        unsafe {
+            env::set_var(amaru::env_vars::NO_TUI, "yes");
+        }
+        crate::cli::remap_legacy_environment_variables();
+        assert!(!parse(&[]).tui_enabled());
+    }
+
+    fn lock_switch_env() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn parse(extra: &[&str]) -> Args {
+        let mut argv = vec!["run", "--network", "mainnet"];
+        argv.extend_from_slice(extra);
+        Args::try_parse_from(argv).unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    fn isolated_switch_env() -> Vec<EnvRestore> {
+        [amaru::env_vars::PEERS_SHARING, amaru::env_vars::TUI, amaru::env_vars::TUI_OFF, amaru::env_vars::NO_TUI]
+            .into_iter()
+            .map(EnvRestore::unset)
+            .collect()
+    }
+
+    struct EnvRestore {
+        name: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl EnvRestore {
+        fn unset(name: &'static str) -> Self {
+            let previous = env::var_os(name);
+            // SAFETY: the guard restores the previous value when it is dropped.
+            unsafe { env::remove_var(name) };
+            Self { name, previous }
+        }
+    }
+
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            // SAFETY: this puts back the value captured before the test mutated the variable.
+            unsafe {
+                match self.previous.take() {
+                    Some(value) => env::set_var(self.name, value),
+                    None => env::remove_var(self.name),
+                }
+            }
+        }
     }
 }

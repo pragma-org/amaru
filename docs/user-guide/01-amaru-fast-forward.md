@@ -155,7 +155,7 @@ amaru node run --network preprod
 
 For the full list of options run `amaru node run --help`.
 
-Unless `--tui-off` is passed (or stdout isn't a terminal), `amaru node run` opens an embedded terminal dashboard showing sync progress, peers, and logs live, that's the quickest way to confirm the node is catching up to the tip. See [The Amaru TUI](02-amaru-tui.md) for a full tour of what it shows.
+Unless `--tui=false` is passed (or stdout isn't a terminal), `amaru node run` opens an embedded terminal dashboard showing sync progress, peers, and logs live, that's the quickest way to confirm the node is catching up to the tip. See [The Amaru TUI](02-amaru-tui.md) for a full tour of what it shows.
 
 ![img](img/Amaru_Syncing_TUI.png)
 
