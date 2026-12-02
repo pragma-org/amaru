@@ -188,7 +188,7 @@ mod test {
     use amaru_kernel::{BlockHeight, Hash, Point, Slot};
 
     use super::*;
-    use crate::state::VolatileFragment;
+    use crate::state::{GovernanceActivity, VolatileFragment};
 
     /// A pool's reward account may never have been registered, in which case no unregistration was
     /// ever recorded for it. It must still be reported as unclaimed.
@@ -259,7 +259,7 @@ mod test {
         fragment.accounts.unregister(credential(2));
 
         let mut volatile = VolatileDB::default();
-        volatile.push_back(fragment.anchor(tip(), PoolId::new([0; 28])));
+        volatile.push_back(fragment.anchor(tip(), PoolId::new([0; 28]), GovernanceActivity::default()));
 
         let mut view = VolatileView::new(&volatile, &stable);
 

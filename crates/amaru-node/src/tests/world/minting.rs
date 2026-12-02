@@ -345,7 +345,7 @@ fn write_ledger(network: &MintNetwork, dir: &Path, pools: &[Arc<TestCredentials>
     tx.save(
         &network.era_history,
         &network.protocol_parameters,
-        Some(GovernanceActivity { consecutive_dormant_epochs: 0 }),
+        None,
         &anchor.point(),
         Some(&issuer),
         Columns {

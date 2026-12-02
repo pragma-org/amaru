@@ -582,7 +582,9 @@ mod tests {
         DRepsSliceMut::unregister(&mut ctx, drep, deregistration).unwrap();
         assert!(DRepsSlice::lookup(&ctx, &drep).is_none());
 
-        let update = VolatileFragment::from(ctx).anchor(Point::Origin, PoolId::new([0; 28])).into_store_update();
+        let update = VolatileFragment::from(ctx)
+            .anchor(Point::Origin, PoolId::new([0; 28]), Default::default())
+            .into_store_update();
         assert_eq!(update.add.dreps.count(), 0);
         assert_eq!(update.remove.dreps.count(), 0);
     }

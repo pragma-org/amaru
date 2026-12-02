@@ -29,7 +29,10 @@ use amaru_kernel::{
 use amaru_ledger::{
     epoch_transition::GovernanceActivity,
     rules::block::BlockValidation,
-    state::{State, volatile::VolatileFragment},
+    state::{
+        State,
+        volatile::{GovernanceActivityReset, VolatileFragment},
+    },
     store::{
         Columns, EpochTransitionProgress, HistoricalStores, ReadStore, Store, StoreError, TransactionalContext,
         columns::{accounts, cc_members, dreps, pools, pots, proposals, recently_unregistered_accounts, utxo, votes},
@@ -248,7 +251,7 @@ pub fn empty_block_at(slot: u64) -> Block {
 #[expect(clippy::expect_used)]
 pub fn forward_to(state: &mut State<MockStore, RocksDBHistoricalStores>, point: Point) {
     let issuer = PoolId::new([0u8; 28]);
-    state.forward_fragment(VolatileFragment::default().anchor(point, issuer)).expect("forward");
+    state.forward_fragment(VolatileFragment::default().anchor(point, issuer, Default::default())).expect("forward");
 }
 
 pub fn point(slot: u64) -> Point {
@@ -492,7 +495,7 @@ impl<'a> TransactionalContext<'a> for MockTransaction<'a> {
         &self,
         _era_history: &EraHistory,
         _protocol_parameters: &ProtocolParameters,
-        _governance_activity: Option<GovernanceActivity>,
+        _governance_activity_reset: Option<GovernanceActivityReset>,
         point: &Point,
         _issuer: Option<&pools::Key>,
         _add: Columns<

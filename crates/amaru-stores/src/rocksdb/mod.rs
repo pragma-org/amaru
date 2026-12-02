@@ -28,7 +28,7 @@ use amaru_kernel::{
 };
 use amaru_ledger::{
     epoch_transition::GovernanceActivity,
-    state::volatile::Resettable,
+    state::volatile::{GovernanceActivityReset, Resettable},
     store::{
         Columns, EpochTransitionProgress, HistoricalStores, OpenErrorKind, ReadStore, Snapshot, Store, StoreError,
         TransactionalContext, columns as scolumns, columns::pots::Row as Pots,
@@ -820,7 +820,7 @@ impl TransactionalContext<'_> for RocksDBTransactionalContext<'_> {
         &self,
         era_history: &EraHistory,
         protocol_parameters: &ProtocolParameters,
-        governance_activity: Option<GovernanceActivity>,
+        governance_activity_reset: Option<GovernanceActivityReset>,
         point: &Point,
         issuer: Option<&scolumns::pools::Key>,
         add: Columns<
@@ -862,21 +862,23 @@ impl TransactionalContext<'_> for RocksDBTransactionalContext<'_> {
                     slots::put(&self.db, &tip, scolumns::slots::Row::new(*issuer))?;
                 }
 
-                let drep_validity = current_epoch + u64::from(protocol_parameters.drep_expiry)
-                    - governance_activity.map_or(0, |ga| ga.consecutive_dormant_epochs) as u64;
+                let drep_validity_on_update = current_epoch + u64::from(protocol_parameters.drep_expiry)
+                    - governance_activity_reset.map_or(0, |GovernanceActivityReset { consecutive_dormant_epochs }| {
+                        consecutive_dormant_epochs as u64
+                    });
 
                 utxo::add(&self.db, add.utxo)?;
                 pools::add(&self.db, add.pools)?;
-                dreps::add(&self.db, drep_validity, add.dreps)?;
+                dreps::add(&self.db, drep_validity_on_update, add.dreps)?;
                 cc_members::upsert(&self.db, add.cc_members)?;
                 accounts::add(&self.db, add.accounts)?;
+                proposals::add(&self.db, add.proposals)?;
 
-                let proposals_count = proposals::add(&self.db, add.proposals)?;
                 let voting_dreps = votes::add(&self.db, add.votes)?;
 
                 // Reset validity period of voting dreps.
                 if !voting_dreps.is_empty() && !self.host.incremental_save {
-                    dreps::set_valid_until(&self.db, voting_dreps, drep_validity)?;
+                    dreps::set_valid_until(&self.db, voting_dreps, drep_validity_on_update)?;
                 }
 
                 accounts::reset_many(&self.db, withdrawals)?;
@@ -886,32 +888,26 @@ impl TransactionalContext<'_> for RocksDBTransactionalContext<'_> {
                 accounts::remove(&self.db, remove.accounts, current_epoch)?;
                 dreps::remove(&self.db, remove.dreps)?;
 
-                if let Some(mut governance_activity) = governance_activity {
-                    // When a proposal is seen during a dormant period, we flush the current dormant
-                    // epochs counter on each drep.
-                    let reactivating = governance_activity.consecutive_dormant_epochs > 0
-                        && proposals_count > 0
-                        && !self.host.incremental_save;
-                    if reactivating {
-                        self.with_dreps(|iterator| {
-                            for (_, mut entry) in iterator {
-                                if let Some(row) = entry.borrow_mut() {
-                                    let actual_expiry =
-                                        row.valid_until + governance_activity.consecutive_dormant_epochs as u64;
-                                    if actual_expiry >= current_epoch {
-                                        row.valid_until = actual_expiry;
-                                    }
+                // NOTE: Credit drep expiry extension AFTER adding new dreps.
+                //
+                // The ongoing dormant epoch counter is subtracted from freshly registered DReps, so
+                // it's important that they are credited the missing expiry back through this loop
+                // as well.
+                if let Some(GovernanceActivityReset { consecutive_dormant_epochs }) = governance_activity_reset
+                    && consecutive_dormant_epochs > 0
+                {
+                    self.with_dreps(|iterator| {
+                        for (_, mut entry) in iterator {
+                            if let Some(row) = entry.borrow_mut() {
+                                let actual_expiry = row.valid_until + consecutive_dormant_epochs as u64;
+                                if actual_expiry >= current_epoch {
+                                    row.valid_until = actual_expiry;
                                 }
                             }
-                        })?;
+                        }
+                    })?;
 
-                        governance_activity.consecutive_dormant_epochs = 0;
-                    }
-
-                    // Bootstrap import bypasses the epoch-transition path that otherwise persists this counter.
-                    if reactivating || self.host.incremental_save {
-                        self.set_governance_activity(governance_activity)?;
-                    }
+                    self.set_governance_activity(GovernanceActivity::default())?;
                 }
             }
         }

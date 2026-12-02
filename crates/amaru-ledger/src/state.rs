@@ -157,12 +157,6 @@ impl<S: Store, HS: HistoricalStores> State<S, HS> {
         self.volatile.governance_activity()
     }
 
-    /// Like `Self::governance_activity` but for a given epoch (must be reachable; i.e. current or
-    /// previous)
-    pub fn governance_activity_for(&self, epoch: Epoch) -> Option<GovernanceActivity> {
-        self.volatile.governance_activity_for(epoch)
-    }
-
     /// The guardrails script of the enacted constitution, folding in a constitution enacted by the
     /// volatile overlay.
     pub fn guardrail_script(&self) -> Option<Hash<SCRIPT>> {
@@ -385,19 +379,23 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                 });
 
                 // Persist changes for this block
-                let StoreUpdate { point: stable_point, issuer: stable_issuer, fees, donations, add, remove, withdrawals } =
-                    now_stable.into_store_update();
+                let StoreUpdate {
+                    point: stable_point,
+                    issuer: stable_issuer,
+                    fees,
+                    donations,
+                    add,
+                    remove,
+                    withdrawals,
+                    governance_activity_reset,
+                } = now_stable.into_store_update();
 
                 self.stable
                     .with_transaction(|batch| {
                         batch.save(
                             &self.era_history,
                             protocol_parameters,
-                            Some(self.governance_activity_for(immutable_epoch).unwrap_or_else(|| unreachable! {
-                                "invariant violation: asking governance activity for an unreachable epoch; immutable epoch = {}; volatile epoch = {}",
-                                immutable_epoch,
-                                self.epoch(),
-                            })),
+                            governance_activity_reset,
                             &stable_point,
                             Some(&stable_issuer),
                             add,
@@ -851,7 +849,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             )?;
 
             // 5. Record new volatile state
-            let fragment = VolatileFragment::from(context).anchor(point, issuer);
+            let fragment = VolatileFragment::from(context).anchor(point, issuer, self.governance_activity());
             if let Some(now_stable) = BlockValidation::from(self.push_fragment(fragment))? {
                 // 6. Apply now-stable block
                 BlockValidation::from(self.apply_block(now_stable))?;

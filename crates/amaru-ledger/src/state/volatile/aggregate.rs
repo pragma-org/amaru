@@ -126,6 +126,11 @@ impl VolatileAggregate {
         }
     }
 
+    /// Return `true` is the aggregate contains any proposal.
+    pub fn has_proposals(&self) -> bool {
+        !self.proposals.is_empty()
+    }
+
     /// Every cold credential an `UpdateCommittee` proposal folded here proposes to seat, paired with
     /// the proposal naming it. Candidates may authorize a hot key or resign ahead of their election.
     pub fn resolve_committee_candidates(&self) -> impl Iterator<Item = (&ProposalId, &Credential)> {
@@ -155,8 +160,9 @@ impl VolatileAggregate {
             donations,
             accounts,
             dreps,
-            dreps_deregistrations: _,
             committee,
+            governance_activity_reset: _,
+            dreps_deregistrations: _,
             votes: _,
         } = fragment;
 
@@ -208,8 +214,9 @@ impl VolatileAggregate {
             accounts,
             committee,
             dreps,
-            dreps_deregistrations: _,
             pools,
+            governance_activity_reset: _,
+            dreps_deregistrations: _,
             votes: _,
         } = fragment;
 

@@ -46,7 +46,7 @@ use amaru_kernel::{
 use columns::*;
 use thiserror::Error;
 
-use crate::epoch_transition::GovernanceActivity;
+use crate::{epoch_transition::GovernanceActivity, state::volatile::fragment::GovernanceActivityReset};
 
 pub mod columns;
 
@@ -593,7 +593,7 @@ pub trait TransactionalContext<'a>: ReadStore {
         &self,
         era_history: &EraHistory,
         protocol_parameters: &ProtocolParameters,
-        governance_activity: Option<GovernanceActivity>,
+        governance_activity_reset: Option<GovernanceActivityReset>,
         point: &Point,
         issuer: Option<&pools::Key>,
         add: Columns<
@@ -623,7 +623,7 @@ pub trait TransactionalContext<'a>: ReadStore {
         &self,
         _era_history: &EraHistory,
         _protocol_parameters: &ProtocolParameters,
-        _governance_activity: Option<GovernanceActivity>,
+        _governance_activity_reset: Option<GovernanceActivityReset>,
         point: &Point,
         _issuer: Option<&pools::Key>,
         _add: Columns<

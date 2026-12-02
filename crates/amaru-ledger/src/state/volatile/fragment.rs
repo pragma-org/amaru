@@ -17,12 +17,15 @@ use std::sync::Arc;
 use amaru_kernel::{
     Anchor, Ballot, BallotId, CertificatePointer, CompactMap, CompactSet, ConstitutionalCommitteeMemberStatus,
     Credential, DRep, DRepRegistration, Epoch, Lovelace, MemoizedTransactionOutput, Point, PoolId, PoolParams,
-    ProposalId, Slot, TransactionInput,
+    ProposalId, Slot, TransactionInput, cbor, cbor as minicbor,
 };
 
 use crate::{
     context::ProposalState,
-    state::volatile::{Bind, Empty},
+    state::{
+        GovernanceActivity,
+        volatile::{Bind, Empty},
+    },
     store::{self, columns::*},
 };
 
@@ -73,15 +76,37 @@ pub struct VolatileFragment {
     pub votes: VoteDiff,
     pub fees: Lovelace,
     pub donations: Lovelace,
+    pub governance_activity_reset: Option<GovernanceActivityReset>,
 }
 
 impl VolatileFragment {
-    pub fn anchor(self, tip: Point, issuer: PoolId) -> AnchoredVolatileFragment {
+    pub fn anchor(
+        mut self,
+        tip: Point,
+        issuer: PoolId,
+        GovernanceActivity { consecutive_dormant_epochs }: GovernanceActivity,
+    ) -> AnchoredVolatileFragment {
+        if consecutive_dormant_epochs > 0 && !self.proposals.is_empty() {
+            self.governance_activity_reset = Some(GovernanceActivityReset { consecutive_dormant_epochs });
+        }
         AnchoredVolatileFragment { anchor: (tip, issuer), fragment: self }
     }
 }
 
-// --------------------------------------------------------------------------- AnchoredVolatileFragment
+// ------------------------------------------------------------------------- GovernanceActivityReset
+
+/// Isomorphic to `GovernanceActivity`, but named differently to avoid conflating the two semantics.
+/// One (the `GovernanceActivity`) describes a current value/state, whereas this one describes a command
+/// to alter that state or value. The value they carry has different meaning.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, cbor::Encode, cbor::Decode, serde::Serialize, serde::Deserialize,
+)]
+pub struct GovernanceActivityReset {
+    #[n(0)]
+    pub consecutive_dormant_epochs: u32,
+}
+
+// ------------------------------------------------------------------------ AnchoredVolatileFragment
 
 /// A [`VolatileFragment`] anchored to a specific point and block issuer.
 #[derive(Debug, Clone)]
@@ -141,6 +166,7 @@ impl AnchoredVolatileFragment {
                     votes,
                     fees,
                     donations,
+                    governance_activity_reset,
                 },
             anchor: (tip, issuer),
         } = self;
@@ -150,6 +176,7 @@ impl AnchoredVolatileFragment {
             issuer,
             fees,
             donations,
+            governance_activity_reset,
             withdrawals: withdrawals.into_iter(),
             add: store::Columns {
                 utxo: utxo.produced.into_iter().map(|(input, output)| (input, Arc::unwrap_or_clone(output))),
@@ -201,6 +228,8 @@ pub struct StoreUpdate<W, A, R> {
     pub issuer: PoolId,
     pub fees: Lovelace,
     pub donations: Lovelace,
+    // Optional expiry epochs to credit existing DReps after the end of a dormant period.
+    pub governance_activity_reset: Option<GovernanceActivityReset>,
     pub withdrawals: W,
     pub add: A,
     pub remove: R,

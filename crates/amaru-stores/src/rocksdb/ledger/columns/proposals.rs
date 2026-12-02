@@ -45,16 +45,12 @@ pub fn get<'a>(
 }
 
 /// Register a new Proposal.
-pub fn add<DB>(db: &Transaction<'_, DB>, rows: impl Iterator<Item = (Key, Value)>) -> Result<usize, StoreError> {
+pub fn add<DB>(db: &Transaction<'_, DB>, rows: impl Iterator<Item = (Key, Value)>) -> Result<(), StoreError> {
     trace_span!(stores::ledger::proposals::ADD).in_scope(|| {
-        let mut n = 0;
-
         for (key, value) in rows {
-            n += 1;
             db.put(as_key(&PREFIX, key), as_value(value)).map_err(|err| StoreError::Internal(err.into()))?;
         }
-
-        Ok(n)
+        Ok(())
     })
 }
 

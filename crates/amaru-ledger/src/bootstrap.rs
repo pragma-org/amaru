@@ -677,13 +677,15 @@ fn save_point(
     transaction.save(
         era_history,
         protocol_parameters,
-        Some(governance_activity),
+        None,
         point,
         None,
         Default::default(),
         Default::default(),
         iter::empty(),
     )?;
+
+    transaction.set_governance_activity(governance_activity)?;
 
     transaction.commit()?;
 

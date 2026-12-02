@@ -67,7 +67,7 @@ fn bootstrap_preserves_dormant_epochs_across_utxo_import() {
                 .save(
                     &PREPROD_ERA_HISTORY,
                     &PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
-                    Some(GovernanceActivity { consecutive_dormant_epochs: DORMANT_EPOCHS }),
+                    None,
                     &point,
                     None,
                     Columns {
@@ -89,6 +89,9 @@ fn bootstrap_preserves_dormant_epochs_across_utxo_import() {
                     std::iter::empty(),
                 )
                 .expect("import save");
+            context
+                .set_governance_activity(GovernanceActivity { consecutive_dormant_epochs: DORMANT_EPOCHS })
+                .expect("set GovernanceActivity");
             context.commit().expect("commit");
         }
 
@@ -176,7 +179,7 @@ fn dormant_epochs_do_not_revive_expired_dreps() {
                 .save(
                     &PREPROD_ERA_HISTORY,
                     &PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
-                    Some(GovernanceActivity { consecutive_dormant_epochs: DORMANT_EPOCHS }),
+                    None,
                     &point,
                     None,
                     Columns {
@@ -216,6 +219,9 @@ fn dormant_epochs_do_not_revive_expired_dreps() {
                     std::iter::empty(),
                 )
                 .expect("import save");
+            context
+                .set_governance_activity(GovernanceActivity { consecutive_dormant_epochs: DORMANT_EPOCHS })
+                .expect("set GovernanceActivity");
             context.commit().expect("commit");
         }
         store.next_snapshot(epoch).expect("snapshot");
