@@ -1,3 +1,5 @@
+cargo-features = ["profile-rustflags"]
+
 [workspace.package]
 edition = "2024"
 description = "A Cardano blockchain node implementation"
@@ -205,6 +207,24 @@ codegen-units = 1
 [profile.profiling]
 inherits = "release"
 debug = true
+
+[profile.dev.package.amaru-pure-stage]
+rustflags = ["-Znext-solver=coherence"]
+
+[profile.test.package.amaru-pure-stage]
+rustflags = ["-Znext-solver=coherence"]
+
+[profile.release.package.amaru-pure-stage]
+rustflags = ["-Znext-solver=coherence"]
+
+[profile.dev.package.amaru-protocols]
+rustflags = ["-Znext-solver=coherence"]
+
+[profile.test.package.amaru-protocols]
+rustflags = ["-Znext-solver=coherence"]
+
+[profile.release.package.amaru-protocols]
+rustflags = ["-Znext-solver=coherence"]
 
 [workspace.metadata.cross.target.aarch64-unknown-linux-musl]
 pre-build = [
