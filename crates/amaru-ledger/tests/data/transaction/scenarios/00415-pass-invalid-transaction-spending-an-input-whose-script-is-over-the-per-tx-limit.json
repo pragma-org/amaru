@@ -1,0 +1,32 @@
+{
+  "title": "invalid transaction spending an input whose script is over the per-tx limit",
+  "description": "An is_valid=false transaction whose spent input carries a 60-byte script, over the per-tx limit (50).",
+  "network": "preprod",
+  "era_history": {
+    "$ref": "common/era-history/preprod-conway.json"
+  },
+  "protocol_parameters": {
+    "$ref": "common/protocol-parameters/preprod-conway-v10.json",
+    "$override": {
+      "max_reference_scripts_size": 50
+    }
+  },
+  "initial_state": {
+    "utxo": [
+      {
+        "input": "825820a1c4425c08922d444e4fad7ad6e73796ac118e27165f0688ac049858938ed02800",
+        "output": "a300581d70994b345acef955ada938b01e9f0405ab57743d41f0b398de604d0969011a004c4b4003d81858408202583c010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101"
+      },
+      {
+        "input": "825820333333333333333333333333333333333333333333333333333333333333333300",
+        "output": "a200581d6093c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8011a002dc6c0"
+      }
+    ]
+  },
+  "point": {
+    "slot": 0,
+    "transaction_index": 0
+  },
+  "transaction": "84a600d9010281825820a1c4425c08922d444e4fad7ad6e73796ac118e27165f0688ac049858938ed028000181a200581d60a1c146c212acfe02048afbf8d2e5e9c806165934d9935c696f85c3dc011a00493e00021a00030d400b58200ddcceb08dbb394c29ef7fa4c16f8e738daf1333cafe4d28ba9e0f67aeaf97bb0dd90102818258203333333333333333333333333333333333333333333333333333333333333333000f00a300d90102818258202152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db1258403b6591ab9b00d6770e5115bd7d7af12c083a98b5bc02aeffcf579b211043d6389987057f7955569ef599b4c3be04fecd6f4438a531ef5a58ae812fd8c27d600b05a18200008200821907d01a000f424007d9010281454401010061f4f6",
+  "expected": "Pass"
+}

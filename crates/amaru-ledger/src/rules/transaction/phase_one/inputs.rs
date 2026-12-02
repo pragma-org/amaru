@@ -58,13 +58,61 @@ pub(crate) struct ResolvedCollateral {
     pub locked_at_script: Option<TransactionInput>,
 }
 
-pub(crate) fn execute<C>(
+pub(crate) fn when_valid<C>(
     context: &mut C,
     inputs: Set<TransactionInput>,
     reference_inputs: Option<&[TransactionInput]>,
     collateral: Vec<TransactionInput>,
     protocol_parameters: &ProtocolParameters,
 ) -> Result<ResolvedInputs, InvalidInputs>
+where
+    C: UtxoSlice + WitnessSlice + BalanceSlice,
+{
+    let ref_scripts_size = resolve(context, &inputs, reference_inputs, protocol_parameters)?;
+
+    let allowed = protocol_parameters.max_ref_script_size_per_tx as u64;
+    if ref_scripts_size > allowed {
+        return Err(InvalidInputs::RefScriptSizeTooBig { provided: ref_scripts_size, allowed });
+    }
+
+    let collateral_resolved = resolve_collateral(context, &collateral, protocol_parameters)?;
+
+    Ok(ResolvedInputs {
+        ref_scripts_size,
+        collateral: collateral_resolved,
+        spent: inputs.into_iter().collect(),
+        collateral_inputs: collateral,
+    })
+}
+
+pub(crate) fn when_invalid<C>(
+    context: &mut C,
+    inputs: Set<TransactionInput>,
+    reference_inputs: Option<&[TransactionInput]>,
+    collateral: Vec<TransactionInput>,
+    protocol_parameters: &ProtocolParameters,
+) -> Result<ResolvedInputs, InvalidInputs>
+where
+    C: UtxoSlice + WitnessSlice + BalanceSlice,
+{
+    let ref_scripts_size = resolve(context, &inputs, reference_inputs, protocol_parameters)?;
+
+    let collateral_resolved = resolve_collateral(context, &collateral, protocol_parameters)?;
+
+    Ok(ResolvedInputs {
+        ref_scripts_size,
+        collateral: collateral_resolved,
+        spent: inputs.into_iter().collect(),
+        collateral_inputs: collateral,
+    })
+}
+
+fn resolve<C>(
+    context: &mut C,
+    inputs: &Set<TransactionInput>,
+    reference_inputs: Option<&[TransactionInput]>,
+    protocol_parameters: &ProtocolParameters,
+) -> Result<u64, InvalidInputs>
 where
     C: UtxoSlice + WitnessSlice + BalanceSlice,
 {
@@ -104,8 +152,6 @@ where
     if !intersection.is_empty() {
         return Err(InvalidInputs::NonDisjointRefInputs { intersection });
     }
-
-    let allowed = protocol_parameters.max_ref_script_size_per_tx as u64;
 
     for (input_index, input) in inputs.iter().enumerate() {
         let output = context.lookup(input).ok_or(InvalidInputs::UnknownInput(*input))?;
@@ -149,18 +195,7 @@ where
         context.consume_value(&consumed_value);
     }
 
-    if ref_scripts_size > allowed {
-        return Err(InvalidInputs::RefScriptSizeTooBig { provided: ref_scripts_size, allowed });
-    }
-
-    let collateral_resolved = resolve_collateral(context, &collateral, protocol_parameters)?;
-
-    Ok(ResolvedInputs {
-        ref_scripts_size,
-        collateral: collateral_resolved,
-        spent: inputs.into_iter().collect(),
-        collateral_inputs: collateral,
-    })
+    Ok(ref_scripts_size)
 }
 
 fn resolve_collateral<C>(

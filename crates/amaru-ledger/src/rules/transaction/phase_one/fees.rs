@@ -51,7 +51,7 @@ pub enum InvalidCollateral {
 ///
 /// `ref_scripts_size` is the total on-wire byte size of every script attached
 /// to the transaction's reference-input UTxO entries; already accumulated by
-/// [`crate::rules::transaction::phase_one::inputs::execute`].
+/// [`crate::rules::transaction::phase_one::inputs::when_valid`].
 ///
 /// Reference: <https://github.com/IntersectMBO/cardano-ledger/blob/0cfbf861cfb456660a7b73281c6fb714a53d40f9/eras/conway/impl/src/Cardano/Ledger/Conway/Tx.hs#L89>
 pub(crate) fn when_valid<C>(context: &mut C, declared: DeclaredFees<'_>) -> Result<(), InvalidFees>

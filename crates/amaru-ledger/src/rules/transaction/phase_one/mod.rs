@@ -161,7 +161,7 @@ where
     metadata::execute(arena_pool, &transaction_body, transaction.auxiliary_data, protocol_parameters.protocol_version)?;
     span.record(PHASE_ONE::FIELD_METADATA_MICROS, elapsed_and_reset(&mut meter));
 
-    let inputs = inputs::execute(
+    let inputs = inputs::when_valid(
         context,
         mem::take(&mut transaction_body.inputs),
         transaction_body.reference_inputs.as_deref(),
@@ -309,7 +309,7 @@ where
     metadata::execute(arena_pool, &transaction_body, transaction.auxiliary_data, protocol_parameters.protocol_version)?;
     span.record(PHASE_ONE::FIELD_METADATA_MICROS, elapsed_and_reset(&mut meter));
 
-    let inputs = inputs::execute(
+    let inputs = inputs::when_invalid(
         context,
         mem::take(&mut transaction_body.inputs),
         transaction_body.reference_inputs.as_deref(),
