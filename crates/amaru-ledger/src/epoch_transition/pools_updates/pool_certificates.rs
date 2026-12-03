@@ -59,7 +59,8 @@ impl PoolCertificates {
         self
     }
 
-    /// Collapse stake pool certificates according to the current epoch. The stable DB is at most k
+    /// Collapse stake pool certificates into the state of the pool as of the start of `current_epoch`:
+    /// retirements effective in `current_epoch` or earlier are applied. The stable DB is at most k
     /// blocks in the past. So, if a certificate is submitted near the end (i.e. within k blocks) of the
     /// last epoch, then we could be in a situation where we haven't yet processed the registrations
     /// (since they're processed with a delay of k blocks) but have already moved into the next epoch.
@@ -69,7 +70,7 @@ impl PoolCertificates {
     /// a. Any re-registration that comes after a retirement cancels that retirement.
     /// b. Any retirement that comes after a retirement cancels that previous retirement.
     ///
-    pub fn pending_after(&self, current_epoch: Epoch) -> PendingPoolCertificates<'_> {
+    pub fn pending_at(&self, current_epoch: Epoch) -> PendingPoolCertificates<'_> {
         use PoolCertificate::*;
 
         let mut folded = PendingPoolCertificates {
@@ -77,12 +78,15 @@ impl PoolCertificates {
             next_certificates: Vec::new(),
             has_resolved_certificates: false,
         };
+        // The latest registration, kept in case a retirement that overwrote it is superseded.
+        let mut last_registration: Option<&PoolCertificate> = None;
 
         for certificate in self.0.iter() {
             match certificate {
                 // A re-registration that should now be applied. It overwrites any prior update and
                 // cancels any pending retirement, including those scheduled for later epochs.
-                Registration(_) => {
+                r @ Registration(_) => {
+                    last_registration = Some(r);
                     folded.next_certificates = Vec::new();
                     folded.certificate = Some(certificate);
                 }
@@ -96,7 +100,8 @@ impl PoolCertificates {
                         // Not effective yet. This certificate is kept for a later epoch. Being submitted afterwards,
                         // it also supersedes any retirement that would otherwise take effect now.
                         if matches!(folded.certificate, Some(Retirement(_))) {
-                            folded.certificate = None;
+                            // if there was an earlier registration, put it back
+                            folded.certificate = last_registration;
                         }
                         folded.next_certificates.push(certificate);
                     }
@@ -105,12 +110,16 @@ impl PoolCertificates {
         }
 
         folded.has_resolved_certificates = folded.next_certificates.len() < self.0.len();
-
         folded
     }
 
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn len(&self) -> usize {
+        self.0.len()
     }
 }
 
@@ -215,6 +224,11 @@ impl<'a> PendingPoolCertificates<'a> {
     pub fn has_resolved_certificates(&self) -> bool {
         self.has_resolved_certificates
     }
+
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn certificate(&self) -> Option<PoolCertificate> {
+        self.certificate.cloned()
+    }
 }
 
 #[cfg(any(test, feature = "test-utils"))]
@@ -222,23 +236,13 @@ pub use tests::*;
 
 #[cfg(any(test, feature = "test-utils"))]
 mod tests {
+    use std::ops::Range;
+
     use PoolCertificate::*;
     use amaru_kernel::prop_cbor_roundtrip;
     use proptest::{collection, prelude::*};
 
     use super::*;
-
-    pub fn any_pool_certificate(epoch: Epoch) -> impl Strategy<Value = PoolCertificate> {
-        prop_oneof![Just(Retirement(epoch)), any::<PoolParams>().prop_map(PoolCertificate::from)]
-    }
-
-    pub fn any_pool_certificates() -> impl Strategy<Value = PoolCertificates> {
-        collection::vec(0..3u64, 0..3)
-            .prop_flat_map(|epochs| {
-                epochs.into_iter().map(|e| any_pool_certificate(Epoch::from(e))).collect::<Vec<_>>()
-            })
-            .prop_map(PoolCertificates)
-    }
 
     prop_cbor_roundtrip!(prop_cbor_roundtrip_pool_certificate, PoolCertificate, any_pool_certificate(Epoch::from(42)));
 
@@ -256,5 +260,89 @@ mod tests {
 
             prop_assert_eq!(amaru_kernel::from_cbor(&amaru_kernel::to_cbor(&legacy)), Some(certificate))
         }
+
+        // Whatever the submission order and effective epochs, the pool is registered or retired at
+        // `current_epoch` exactly as the reference model says.
+        #[test]
+        fn prop_pending_at(
+            certificates in any_pool_certificates_over(0..6, 0..8),
+            current_epoch in 0..6u64,
+        ) {
+            let current_epoch = Epoch::from(current_epoch);
+            let pending = certificates.pending_at(current_epoch);
+
+            prop_assert_eq!(pending.certificate(), effective_at(&certificates, current_epoch));
+
+            let next_certificates = pending.to_next_certificates();
+            // there are resolved certificates if the next certificates list is shorter than
+            // the original list
+            prop_assert_eq!(pending.has_resolved_certificates(), next_certificates.len() < certificates.len());
+
+            // the next certificates are the retirements for later epochs that come after the
+            // last registration or due retirement
+            prop_assert_eq!(next_certificates, next_at(&certificates, current_epoch));
+        }
+
+    }
+
+    // HELPERS
+
+    /// Generate a pool certificate for the given epoch
+    pub fn any_pool_certificate(epoch: Epoch) -> impl Strategy<Value = PoolCertificate> {
+        prop_oneof![Just(Retirement(epoch)), any::<PoolParams>().prop_map(PoolCertificate::from)]
+    }
+
+    /// Generate a list of pool certificates (size 1 to 5) across 3 possible epochs
+    pub fn any_pool_certificates() -> impl Strategy<Value = PoolCertificates> {
+        any_pool_certificates_over(0..3u64, 1..5)
+    }
+
+    /// Generate a list of pool certificates, with size in the given range, across several epochs
+    fn any_pool_certificates_over(epochs: Range<u64>, len: Range<usize>) -> impl Strategy<Value = PoolCertificates> {
+        collection::vec(epochs, len)
+            .prop_flat_map(|epochs| {
+                epochs.into_iter().map(|e| any_pool_certificate(Epoch::from(e))).collect::<Vec<_>>()
+            })
+            .prop_map(PoolCertificates)
+    }
+
+    /// Compute the effective certificate at the end of an epoch:
+    ///  -  A registration cancels any retirement declared before it
+    ///  -  A retirement coming after a registration retires the pool if its epoch is before `current_epoch`.
+    #[cfg(test)]
+    fn effective_at(certificates: &PoolCertificates, current_epoch: Epoch) -> Option<PoolCertificate> {
+        let mut registration: Option<&PoolParams> = None;
+        let mut retiring: Option<Epoch> = None;
+
+        for certificate in &certificates.0 {
+            match certificate {
+                Registration(params) => {
+                    registration = Some(params);
+                    retiring = None;
+                }
+                Retirement(epoch) => retiring = Some(*epoch),
+            }
+        }
+
+        match (retiring, registration) {
+            (Some(epoch), _) if epoch <= current_epoch => Some(Retirement(epoch)),
+            (_, Some(params)) => Some(PoolCertificate::from(params.clone())),
+            _ => None,
+        }
+    }
+
+    /// Compute the certificates that remain after resolving at `current_epoch`.
+    ///
+    /// A registration, or a retirement that is due, settles the pool for this epoch and drops
+    /// everything submitted before it. Only the retirements for later epochs submitted after the
+    /// last such certificate remain. This holds even when a later retirement supersedes the due
+    /// one, so the effective certificate alone cannot tell where the resolved part ends.
+    #[cfg(test)]
+    fn next_at(certificates: &PoolCertificates, current_epoch: Epoch) -> PoolCertificates {
+        let last_settled = certificates.0.iter().rposition(|certificate| match certificate {
+            Registration(_) => true,
+            Retirement(epoch) => *epoch <= current_epoch,
+        });
+        PoolCertificates(certificates.0[last_settled.map_or(0, |ix| ix + 1)..].to_vec())
     }
 }
