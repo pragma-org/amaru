@@ -15,15 +15,15 @@
 use std::{collections::BTreeSet, path::Path};
 
 use amaru_kernel::{
-    Address, Anchor, AssetName, AuxiliaryData, BlockHeight, BootstrapWitness, Certificate, Certificates, Constitution,
-    CostModels, Credential, DRep, DRepVotingThresholds, Ed25519Signature, Epoch, ExUnitPrices, ExUnits,
-    GovernanceAction, Hash, Header, HeaderBody, InlineData, KesPeriod, Lovelace, MajorProtocolVersion, MaxString128,
-    MemoizedDatum, MemoizedPlutusData, MemoizedScript, MemoizedTransactionOutput, Metadatum, Mint, Multiasset,
-    NativeScript, Network, NonZeroInt, OperationalCert, PlutusData, PlutusScript, PlutusVersion, PoolId, PoolMetadata,
-    PoolVotingThresholds, PositiveCoin, Proposal, ProposalId, Proposals, ProtocolParamUpdate, ProtocolVersion,
-    RationalNumber, Redeemer, Redeemers, Relay, RewardAccount, Slot, Transaction, TransactionBody, TransactionId,
-    TransactionInput, UnitRationalNumber, Value, VerificationKey, VerificationKeyWitness, Vote, Voter, VotingProcedure,
-    WitnessSet,
+    Address, Anchor, AssetName, AuxiliaryData, BlockBody, BlockHeight, BlockTransaction, BootstrapWitness, Certificate,
+    Certificates, Constitution, CostModels, Credential, DRep, DRepVotingThresholds, EbReferencesAnnouncement,
+    Ed25519Signature, Epoch, ExUnitPrices, ExUnits, GovernanceAction, Hash, Header, HeaderBody, HeaderVersionInfo,
+    InlineData, KesPeriod, Lovelace, MajorProtocolVersion, MaxString128, MemoizedDatum, MemoizedPlutusData,
+    MemoizedScript, MemoizedTransactionOutput, Metadatum, Mint, Multiasset, NativeScript, Network, NonZeroInt,
+    OperationalCert, PlutusData, PlutusScript, PlutusVersion, PoolId, PoolMetadata, PoolVotingThresholds, PositiveCoin,
+    Proposal, ProposalId, Proposals, ProtocolParamUpdate, ProtocolVersion, RationalNumber, Redeemer, Redeemers, Relay,
+    RewardAccount, Slot, Transaction, TransactionBody, TransactionId, TransactionInput, UnitRationalNumber, Value,
+    VerificationKey, VerificationKeyWitness, Vote, Voter, VotingProcedure, WitnessSet,
     cardano::{
         plutus_data::{BigInt, BoundedBytes, Constr},
         relay::{IPv4, IPv6},
@@ -57,7 +57,9 @@ pub const RULES: &[(&str, RoundTrip)] = &[
     ("babbage-transaction-output", round_trip::<MemoizedTransactionOutput>),
     ("big-int", round_trip::<BigInt>),
     ("block", round_trip_block),
+    ("block-body", round_trip::<BlockBody>),
     ("block-number", round_trip::<BlockHeight>),
+    ("block-transaction", round_trip::<BlockTransaction>),
     ("bootstrap-witness", round_trip::<BootstrapWitness>),
     ("bounded-bytes", round_trip::<BoundedBytes>),
     ("certificate", round_trip::<Certificate>),
@@ -74,6 +76,7 @@ pub const RULES: &[(&str, RoundTrip)] = &[
     ("drep", round_trip::<DRep>),
     ("drep-credential", round_trip::<Credential>),
     ("drep-voting-thresholds", round_trip::<DRepVotingThresholds>),
+    ("eb-references-announcement", round_trip::<EbReferencesAnnouncement>),
     ("epoch", round_trip::<Epoch>),
     ("ex-unit-prices", round_trip::<ExUnitPrices>),
     ("ex-units", round_trip::<ExUnits>),
@@ -84,6 +87,7 @@ pub const RULES: &[(&str, RoundTrip)] = &[
     ("hash32", round_trip::<Hash<{ size::TRANSACTION_BODY }>>),
     ("header", round_trip::<Header>),
     ("header-body", round_trip::<HeaderBody>),
+    ("header-version-info", round_trip::<HeaderVersionInfo>),
     ("ipv4", round_trip::<IPv4>),
     ("ipv6", round_trip::<IPv6>),
     ("kes-period", round_trip::<KesPeriod>),
@@ -141,9 +145,19 @@ pub const RULES: &[(&str, RoundTrip)] = &[
     ("withdrawals", round_trip::<Withdrawals>),
 ];
 
-/// Fail when the corpus carries a rule amaru does not yet check.
+/// Rules of the Dijkstra corpus that amaru does not check yet. They describe types that only exist for Leios.
+pub const NOT_IMPLEMENTED_RULES: &[&str] = &[
+    "account-balance-interval",
+    "account-balance-intervals",
+    "eb-references",
+    "mempool-transaction",
+    "sub-transaction-body",
+];
+
+/// Fail when the corpus carries a rule that amaru neither checks nor knowingly skips.
 pub fn check_no_unknown_rules(root: &Path) -> anyhow::Result<()> {
-    let known: BTreeSet<&str> = RULES.iter().map(|(name, _)| *name).collect();
+    let known: BTreeSet<&str> =
+        RULES.iter().map(|(name, _)| *name).chain(NOT_IMPLEMENTED_RULES.iter().copied()).collect();
     for entry in read_directory(root)? {
         if !entry.path().is_dir() {
             continue;
@@ -162,6 +176,10 @@ pub fn check_rule(
     rule: &str,
     round_trip: &RoundTrip,
 ) -> anyhow::Result<TestResults> {
+    // A rule can exist in one corpus only, for instance the Dijkstra block rules.
+    if !test_configuration.has_rule(rule)? {
+        return Ok(TestResults::new());
+    }
     let tests = test_configuration.read_tests_for(rule)?;
     let mut test_results = TestResults::new();
 
@@ -174,36 +192,37 @@ pub fn check_rule(
     Ok(test_results)
 }
 
-/// Check that there are no unacknowledged failures in the test results.
-/// Also check that there are no stale acknowledgements, i.e. acknowledgements for failures that did not occur in this run.
-pub fn check_unacknowledged_failures(test_results: &TestResults) {
+/// Describe the failures that the run must not have, or `None` when there are none: the failures that are not
+/// acknowledged, and the acknowledgements that are stale, i.e. for failures that did not occur in this run.
+pub fn unacknowledged_failures(test_results: &TestResults) -> Option<String> {
     let unacknowledged =
         test_results.unacknowledged.iter().map(|(rule, class)| format!("{}: {}", rule, class)).collect::<Vec<_>>();
-    assert!(
-        unacknowledged.is_empty(),
-        "\n❌ {}/{} samples did not match their expectation but
-   {}\n\n{}\n\n",
-        test_results.failures.len(),
-        test_results.total(),
-        pluralize(
-            unacknowledged.len(),
-            "1 rule failure was not acknowledged",
-            "{} rule failures were not acknowledged"
-        ),
-        unacknowledged.join("\n")
-    );
+    if !unacknowledged.is_empty() {
+        return Some(format!(
+            "\n❌ {}/{} samples did not match their expectation but\n   {}\n\n{}\n\n",
+            test_results.failures.len(),
+            test_results.total(),
+            pluralize(
+                unacknowledged.len(),
+                "1 rule failure was not acknowledged",
+                "{} rule failures were not acknowledged"
+            ),
+            unacknowledged.join("\n")
+        ));
+    }
 
     let stale =
         test_results.stale.iter().map(|failure| format!("{}: {}", failure.rule, failure.class)).collect::<Vec<_>>();
-    assert!(
-        stale.is_empty(),
-        "\n❌ {}/{} samples did not match their expectation.
-   no unacknowledged rule failures but {}\n\n{}\n\n",
-        test_results.failures.len(),
-        test_results.total(),
-        pluralize(stale.len(), "there is 1 stale acknowledgement", "there are {} stale acknowledgements"),
-        stale.join("\n")
-    );
+    if !stale.is_empty() {
+        return Some(format!(
+            "\n❌ {}/{} samples did not match their expectation.\n   no unacknowledged rule failures but {}\n\n{}\n\n",
+            test_results.failures.len(),
+            test_results.total(),
+            pluralize(stale.len(), "there is 1 stale acknowledgement", "there are {} stale acknowledgements"),
+            stale.join("\n")
+        ));
+    }
+    None
 }
 
 /// Return a pluralized string based on the count.

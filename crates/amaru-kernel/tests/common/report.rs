@@ -147,6 +147,14 @@ fn print_summary(test_configuration: &TestConfiguration, test_results: &TestResu
     );
     eprintln!("as expected ");
     eprintln!();
+}
+
+/// Print the outcome of every rule. It comes last in the report, after the failures.
+pub fn report_by_rule(test_results: &TestResults) {
+    if test_results.failures.is_empty() {
+        return;
+    }
+    eprintln!();
     eprintln!("----------------------------------------------------------------------------");
     eprintln!("BY RULE ");
     eprintln!("----------------------------------------------------------------------------");
