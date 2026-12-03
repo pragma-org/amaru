@@ -61,7 +61,9 @@ Never run two block producers with the same keys: both would forge in the pool's
     journalctl -fu amaru
     ```
 
-If the keys and the certificate don't match, or the certificate is not valid for the pool, Amaru logs the error and stops.
+If the KES key and the certificate don't match, or the certificate is not valid for the pool, Amaru logs the error and stops.
+
+The VRF key is not checked at startup. To check it, run the [leader schedule](#4-leader-schedule) command: it must print your `pool_id`, and fails if no pool is registered with that key.
 
 ## 3. Checking that the node forges
 
@@ -164,7 +166,7 @@ Keep your schedule private: it tells an attacker when your block producer must b
 ## 5. Optional: block producer behind relays
 
 :::info version reference
-`AMARU_PEERS_SHARING_OFF` exists only from release `v10.11.20261203`. Earlier releases ignore the variable, and reject the `--peers-sharing-off` flag.
+`AMARU_PEERS_SHARING_OFF` exists only from release `v10.11.20261204`. Earlier releases ignore the variable, and reject the `--peers-sharing-off` flag.
 :::
 
 :::warning Your block producer can become isolated
