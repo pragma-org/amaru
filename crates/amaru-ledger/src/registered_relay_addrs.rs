@@ -65,7 +65,7 @@ fn push_socket(ip: Option<IpAddr>, port: u16, set: &mut BTreeSet<PeerCandidate>)
     let Some(ip) = ip else {
         return;
     };
-    if AddressScope::of(ip) != Some(AddressScope::Public) {
+    if AddressScope::of(ip) != Some(AddressScope::Global) {
         return;
     }
     let addr = SocketAddr::new(ip, port);

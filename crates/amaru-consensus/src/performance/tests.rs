@@ -1296,31 +1296,27 @@ fn keepalive_rtt_summary_keeps_latest_and_smoothed() {
 
 #[test]
 fn shared_peers_narrower_than_the_donor_are_not_ingested() {
-    let addr = |s: &str| s.parse::<SocketAddr>().unwrap();
-    let received = [
-        addr("127.0.0.1:7002"),
-        addr("192.168.90.173:9045"),
-        addr("10.42.0.1:3001"),
-        addr("100.100.100.100:100"),
-        addr("[fd00::1]:3001"),
-        addr("8.8.8.8:3001"),
-    ];
+    let host = peer("127.0.0.1:7002");
+    let site_a = peer("192.168.90.173:9045");
+    let site_b = peer("100.100.100.100:100");
+    let site_c = peer("[fd00::1]:3001");
+    let global = peer("8.8.8.8:3001");
+    let received = [host, site_a, site_b, site_c, global].map(SocketAddr::from);
+    let shared = |peers: &PeerPerformance| {
+        [host, site_a, site_b, site_c, global].into_iter().filter(|p| peers.shared_contains(p)).collect::<Vec<_>>()
+    };
 
     let mut peers = PeerPerformance::new();
-    let public_donor = peer("1.1.1.1:3001");
-    let result = peers.ingest_shared_peers(&public_donor, &received, t(1));
-    assert_eq!(result.added, 1);
-    assert!(peers.shared_contains(&peer("8.8.8.8:3001")));
+    assert_eq!(shared(&peers), vec![]);
 
-    let private_donor = peer("192.168.1.20:3001");
-    let result = peers.ingest_shared_peers(&private_donor, &received, t(2));
-    assert_eq!(result.added, 4);
-    assert!(!peers.shared_contains(&peer("127.0.0.1:7002")));
+    peers.ingest_shared_peers(&peer("1.1.1.1:3001"), &received, t(1));
+    assert_eq!(shared(&peers), vec![global]);
 
-    let loopback_donor = peer("127.0.0.1:3010");
-    let result = peers.ingest_shared_peers(&loopback_donor, &received, t(3));
-    assert_eq!(result.added, 1);
-    assert!(peers.shared_contains(&peer("127.0.0.1:7002")));
+    peers.ingest_shared_peers(&peer("192.168.1.20:3001"), &received, t(2));
+    assert_eq!(shared(&peers), vec![site_a, site_b, site_c, global]);
+
+    peers.ingest_shared_peers(&peer("127.0.0.1:3010"), &received, t(3));
+    assert_eq!(shared(&peers), vec![host, site_a, site_b, site_c, global]);
 }
 
 #[test]
