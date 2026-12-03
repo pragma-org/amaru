@@ -319,12 +319,16 @@ pub(crate) fn parse(version: &'static str) -> Result<Cli, clap::Error> {
     Ok(cli)
 }
 
-/// Legacy dashboard switches whose `true` means the dashboard is off.
+/// Legacy switches whose `true` means the positive option is off.
 ///
-/// The canonical variable is the positive [`amaru::env_vars::TUI`]. A value already set there wins.
-/// `AMARU_TUI_OFF` wins over `AMARU_NO_TUI` when both are set, matching the previous alias order.
-const LEGACY_INVERTED_BOOL_ENVIRONMENT_VARIABLES: &[(&str, &str)] =
-    &[(amaru::env_vars::TUI_OFF, amaru::env_vars::TUI), (amaru::env_vars::NO_TUI, amaru::env_vars::TUI)];
+/// Each pair is `(legacy, canonical)`. A canonical value already set by the operator wins.
+/// When two legacy variables share a canonical name, the earlier one wins: `AMARU_TUI_OFF` wins
+/// over `AMARU_NO_TUI`.
+const LEGACY_INVERTED_BOOL_ENVIRONMENT_VARIABLES: &[(&str, &str)] = &[
+    (amaru::env_vars::SOFTWARE_TAG_OFF, amaru::env_vars::SOFTWARE_TAG),
+    (amaru::env_vars::TUI_OFF, amaru::env_vars::TUI),
+    (amaru::env_vars::NO_TUI, amaru::env_vars::TUI),
+];
 
 pub(crate) fn remap_legacy_environment_variables() {
     for &(legacy, canonical) in LEGACY_ENVIRONMENT_VARIABLES {

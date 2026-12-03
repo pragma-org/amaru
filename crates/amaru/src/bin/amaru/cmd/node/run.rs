@@ -49,7 +49,7 @@ use amaru_pure_stage::trace_buffer::TraceBuffer;
 use amaru_stores::rocksdb::RocksDbConfig;
 use amaru_tui as tui;
 use anyhow::{Context, anyhow};
-use clap::{self, ArgAction, Parser};
+use clap::{self, ArgAction, Parser, builder::BoolishValueParser};
 use parking_lot::Mutex;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -69,6 +69,8 @@ pub struct Args {
     /// By default, the migration is not performed automatically, checkout `amaru dev chain migrate` command.
     #[arg(
         long,
+        value_name = amaru::value_names::BOOL,
+        value_parser = BoolishValueParser::new(),
         env = amaru::env_vars::DB_CHAIN_AUTOMATIC_MIGRATION,
         action = ArgAction::SetTrue,
         default_value_t = false,
@@ -135,13 +137,28 @@ pub struct Args {
     )]
     operator_vrf: Option<PathBuf>,
 
-    /// Mark forged blocks as opted out of CIP-0203 producer identification, instead of naming
-    /// Amaru and its release day.
+    /// Write Amaru's CIP-0203 producer tag into forged block headers.
+    ///
+    /// Set this to `false` to emit the opt-out value `255` instead of naming Amaru and its release day.
     #[arg(
         long,
-        env = amaru::env_vars::SOFTWARE_TAG_OFF,
+        value_name = amaru::value_names::BOOL,
+        value_parser = BoolishValueParser::new(),
+        env = amaru::env_vars::SOFTWARE_TAG,
+        action = ArgAction::Set,
+        default_value_t = true,
+        overrides_with = "software_tag_off",
+        display_order = 0,
+        help_heading = "Block forging options",
+    )]
+    software_tag: bool,
+
+    /// Shorthand for `--software-tag false`. `--software-tag-off` remains accepted.
+    #[arg(
+        long,
+        hide = true,
         action = ArgAction::SetTrue,
-        default_value_t = false,
+        overrides_with = "software_tag",
         display_order = 0,
         help_heading = "Block forging options",
     )]
@@ -182,6 +199,8 @@ pub struct Args {
     /// By default an outbound socket binds to the listen port, as the Haskell node does.
     #[arg(
         long,
+        value_name = amaru::value_names::BOOL,
+        value_parser = BoolishValueParser::new(),
         env = amaru::env_vars::PEERS_EPHEMERAL_OUTBOUND_PORT,
         action = ArgAction::SetTrue,
         default_value_t = false,
@@ -235,6 +254,7 @@ pub struct Args {
     #[arg(
         long,
         value_name = amaru::value_names::BOOL,
+        value_parser = BoolishValueParser::new(),
         env = amaru::env_vars::PEERS_SHARING,
         action = ArgAction::Set,
         default_value_t = true,
@@ -286,6 +306,7 @@ pub struct Args {
     #[arg(
         long,
         value_name = amaru::value_names::BOOL,
+        value_parser = BoolishValueParser::new(),
         env = amaru::env_vars::TUI,
         action = ArgAction::Set,
         default_value_t = true,
@@ -298,7 +319,7 @@ pub struct Args {
     /// Shorthand for `--tui false`. `--tui-off` remains accepted.
     #[arg(
         long,
-        hidden,
+        hide = true,
         alias = "no-tui",
         action = ArgAction::SetTrue,
         overrides_with = "tui",
@@ -409,6 +430,10 @@ impl Args {
 
     fn tui_enabled(&self) -> bool {
         self.tui && !self.tui_off
+    }
+
+    fn software_tag_enabled(&self) -> bool {
+        self.software_tag && !self.software_tag_off
     }
 
     pub fn tui_settings(&self) -> tui::Settings {
@@ -730,6 +755,7 @@ fn parse_trace_buffer_limits(s: &str) -> anyhow::Result<(usize, usize)> {
 #[allow(clippy::expect_used)]
 fn parse_args(args: Args) -> anyhow::Result<Config> {
     let tui_off = !args.tui_enabled();
+    let software_tag = if args.software_tag_enabled() { amaru::version::software_tag() } else { SoftwareTag::OptOut };
     let network = NetworkName::from(args.network);
 
     let era_history = match network.as_era_history().cloned() {
@@ -883,7 +909,7 @@ fn parse_args(args: Args) -> anyhow::Result<Config> {
         tx_submission_responder_params: tx_submission_params,
         forging_credentials: forging_credentials
             .map(|credentials| Arc::new(credentials) as Arc<dyn amaru_ouroboros::ForgingCredentials>),
-        software_tag: if args.software_tag_off { SoftwareTag::OptOut } else { amaru::version::software_tag() },
+        software_tag,
         ..Config::default()
     })
 }
@@ -971,12 +997,13 @@ mod tests {
     }
 
     #[test]
-    fn peers_sharing_and_tui_default_on() {
+    fn peers_sharing_tui_and_software_tag_default_on() {
         let _lock = lock_switch_env();
         let _env = isolated_switch_env();
         let args = parse(&[]);
         assert!(args.peers_sharing);
         assert!(args.tui_enabled());
+        assert!(args.software_tag_enabled());
     }
 
     #[test]
@@ -985,6 +1012,48 @@ mod tests {
         let _env = isolated_switch_env();
         assert!(!parse(&["--peers-sharing", "false"]).peers_sharing);
         assert!(parse(&["--peers-sharing", "true"]).peers_sharing);
+    }
+
+    #[test]
+    fn software_tag_boolean_keeps_software_tag_off() {
+        let _lock = lock_switch_env();
+        let _env = isolated_switch_env();
+        assert!(!parse(&["--software-tag", "false"]).software_tag_enabled());
+        assert!(!parse(&["--software-tag", "off"]).software_tag_enabled());
+        assert!(!parse(&["--software-tag-off"]).software_tag_enabled());
+        assert!(parse(&["--software-tag-off", "--software-tag", "true"]).software_tag_enabled());
+    }
+
+    #[test]
+    fn software_tag_help_shows_the_boolean_and_hides_the_legacy_flag() {
+        use clap::CommandFactory as _;
+
+        let mut help = Vec::new();
+        Args::command().write_long_help(&mut help).unwrap();
+        let help = String::from_utf8(help).unwrap();
+        assert!(help.contains("--software-tag <BOOL>"), "{help}");
+        assert!(help.contains("AMARU_SOFTWARE_TAG"), "{help}");
+        assert!(!help.contains("--software-tag-off"), "{help}");
+        assert!(!help.contains("AMARU_SOFTWARE_TAG_OFF"), "{help}");
+    }
+
+    #[test]
+    fn legacy_software_tag_env_is_inverted_and_loses_to_the_new_variable() {
+        let _lock = lock_switch_env();
+        let _env = isolated_switch_env();
+        // SAFETY: the test restores the process environment through `EnvRestore`.
+        unsafe {
+            env::set_var(amaru::env_vars::SOFTWARE_TAG_OFF, "true");
+        }
+        crate::cli::remap_legacy_environment_variables();
+        assert!(!parse(&[]).software_tag_enabled());
+
+        // SAFETY: the test restores the process environment through `EnvRestore`.
+        unsafe {
+            env::set_var(amaru::env_vars::SOFTWARE_TAG, "yes");
+        }
+        crate::cli::remap_legacy_environment_variables();
+        assert!(parse(&[]).software_tag_enabled());
     }
 
     #[test]
@@ -1040,10 +1109,17 @@ mod tests {
     }
 
     fn isolated_switch_env() -> Vec<EnvRestore> {
-        [amaru::env_vars::PEERS_SHARING, amaru::env_vars::TUI, amaru::env_vars::TUI_OFF, amaru::env_vars::NO_TUI]
-            .into_iter()
-            .map(EnvRestore::unset)
-            .collect()
+        [
+            amaru::env_vars::PEERS_SHARING,
+            amaru::env_vars::SOFTWARE_TAG,
+            amaru::env_vars::SOFTWARE_TAG_OFF,
+            amaru::env_vars::TUI,
+            amaru::env_vars::TUI_OFF,
+            amaru::env_vars::NO_TUI,
+        ]
+        .into_iter()
+        .map(EnvRestore::unset)
+        .collect()
     }
 
     struct EnvRestore {

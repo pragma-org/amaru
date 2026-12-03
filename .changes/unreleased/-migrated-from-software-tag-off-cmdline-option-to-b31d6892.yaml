@@ -1,0 +1,5 @@
+kind: Changed
+body: Migrated from `--software-tag-off` cmdline option to `--software-tag <BOOL>` defaulting to `true`.
+time: 2026-12-03T17:59:47.678833+01:00
+custom:
+  Area: "amaru"
