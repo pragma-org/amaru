@@ -153,7 +153,7 @@ pub use cardano::{
     operational_cert::{self, OperationalCert},
     orphan_proposal::{self, OrphanProposal},
     output_reference::OutputReference,
-    peer::{DnsName, DnsNameError, Peer, PeerCandidate, PeerCandidateParseError, PeerError},
+    peer::{AddressScope, DnsName, DnsNameError, Peer, PeerCandidate, PeerCandidateParseError, PeerError},
     plutus_data::{self, MemoizedPlutusData, PlutusData, PlutusDataSet, PlutusDatums},
     plutus_script::PlutusScript,
     plutus_version::{IsKnownPlutusVersion, KnownPlutusVersion, PlutusVersion, reify_plutus_version},

@@ -48,6 +48,9 @@ impl PeerPerformance {
 
     /// Insert peers learned from a share reply (skips other origins and the donor).
     ///
+    /// Addresses with a narrower scope than the donor are skipped: a loopback or private address
+    /// from a peer reached over a public address belongs to that peer's own network.
+    ///
     /// Once [`super::SHARED_PEERS_CAP`] is reached, further newcomers are counted in `dropped`
     /// and the addresses already learned stay. A repeat does not refresh the learned instant.
     pub fn ingest_shared_peers(&mut self, from: &Peer, addrs: &[SocketAddr], at: Instant) -> SharedIngestResult {
@@ -67,6 +70,7 @@ impl PeerPerformance {
             };
             let candidate = PeerCandidate::from(peer);
             if &peer == from
+                || !peer.is_reachable_from(*from)
                 || self.static_peers.contains(&candidate)
                 || self.snapshot_candidates.contains(&candidate)
                 || self.ledger_candidates.contains(&candidate)

@@ -17,7 +17,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
 };
 
-use amaru_kernel::{DnsName, Peer, PeerCandidate, Relay, cardano::fixed_bytes::FixedBytes};
+use amaru_kernel::{AddressScope, DnsName, Peer, PeerCandidate, Relay, cardano::fixed_bytes::FixedBytes};
 use amaru_observability::{info_span, warn};
 
 use crate::store::{ReadStore, StoreError};
@@ -65,7 +65,7 @@ fn push_socket(ip: Option<IpAddr>, port: u16, set: &mut BTreeSet<PeerCandidate>)
     let Some(ip) = ip else {
         return;
     };
-    if is_excluded_relay_ip(ip) {
+    if AddressScope::of(ip) != Some(AddressScope::Public) {
         return;
     }
     let addr = SocketAddr::new(ip, port);
@@ -106,26 +106,6 @@ fn nullable_ipv6_to_ip(null: &FixedBytes<16>) -> IpAddr {
     IpAddr::V6(Ipv6Addr::from_octets(bytes))
 }
 
-fn is_excluded_relay_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_unspecified()
-                || v4.is_documentation()
-        }
-        IpAddr::V6(v6) => {
-            v6.is_loopback() || v6.is_unicast_link_local() || is_unique_local_v6(&v6) || v6.is_unspecified()
-        }
-    }
-}
-
-fn is_unique_local_v6(v6: &Ipv6Addr) -> bool {
-    (v6.segments()[0] & 0xfe00) == 0xfc00
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,6 +131,16 @@ mod tests {
         let mut set = BTreeSet::new();
         push_relay_candidates(
             &Relay::SingleHostAddr(Some(3001), Some(ipv4_bytes(Ipv4Addr::new(10, 0, 0, 1))), None),
+            &mut set,
+        );
+        assert!(set.is_empty());
+    }
+
+    #[test]
+    fn shared_address_space_ipv4_is_excluded() {
+        let mut set = BTreeSet::new();
+        push_relay_candidates(
+            &Relay::SingleHostAddr(Some(3001), Some(ipv4_bytes(Ipv4Addr::new(100, 64, 0, 1))), None),
             &mut set,
         );
         assert!(set.is_empty());

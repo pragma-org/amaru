@@ -1295,6 +1295,35 @@ fn keepalive_rtt_summary_keeps_latest_and_smoothed() {
 }
 
 #[test]
+fn shared_peers_narrower_than_the_donor_are_not_ingested() {
+    let addr = |s: &str| s.parse::<SocketAddr>().unwrap();
+    let received = [
+        addr("127.0.0.1:7002"),
+        addr("192.168.90.173:9045"),
+        addr("10.42.0.1:3001"),
+        addr("100.100.100.100:100"),
+        addr("[fd00::1]:3001"),
+        addr("8.8.8.8:3001"),
+    ];
+
+    let mut peers = PeerPerformance::new();
+    let public_donor = peer("1.1.1.1:3001");
+    let result = peers.ingest_shared_peers(&public_donor, &received, t(1));
+    assert_eq!(result.added, 1);
+    assert!(peers.shared_contains(&peer("8.8.8.8:3001")));
+
+    let private_donor = peer("192.168.1.20:3001");
+    let result = peers.ingest_shared_peers(&private_donor, &received, t(2));
+    assert_eq!(result.added, 4);
+    assert!(!peers.shared_contains(&peer("127.0.0.1:7002")));
+
+    let loopback_donor = peer("127.0.0.1:3010");
+    let result = peers.ingest_shared_peers(&loopback_donor, &received, t(3));
+    assert_eq!(result.added, 1);
+    assert!(peers.shared_contains(&peer("127.0.0.1:7002")));
+}
+
+#[test]
 fn shared_peers_and_share_requests_are_recorded() {
     let mut peers = PeerPerformance::new();
     let donor = Peer::for_test(4001);
