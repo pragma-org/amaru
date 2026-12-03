@@ -83,10 +83,10 @@ pub fn assert_all<'a>(
 ) -> Result<Vec<Assertion<'a>>, AssertHeaderError> {
     // Grab all the values we need to validate the block
     let absolute_slot = header.slot();
-    let issuer = ed25519::VerifyingKey::try_from(&header.body().issuer_verification_key[..])
+    let issuer = ed25519::VerifyingKey::try_from(&header.body().issuer_verification_key()[..])
         .map_err(|_| AssertHeaderError::InvalidEd25519PublicKey)?;
 
-    let declared_vrf_key: &'a vrf::PublicKey = &header.body().vrf_verification_key;
+    let declared_vrf_key: &'a vrf::PublicKey = header.body().vrf_verification_key();
 
     let (registered_vrf_key, leader_relative_stake): (Hash<{ vrf::PublicKey::HASH_SIZE }>, FixedDecimal) = {
         let leader_relative_stake = if pool_summary.active_stake == 0 {
@@ -106,7 +106,7 @@ pub fn assert_all<'a>(
             Ok(())
         }),
         Box::new(move || {
-            AssertVrfProofError::new(absolute_slot, epoch_nonce, declared_vrf_key, &header.body().vrf_result)?;
+            AssertVrfProofError::new(absolute_slot, epoch_nonce, declared_vrf_key, header.body().vrf_result())?;
             Ok(())
         }),
         Box::new(move || {
@@ -120,14 +120,14 @@ pub fn assert_all<'a>(
         }),
         Box::new(move || {
             AssertOperationalCertificateError::new(
-                &header.body().operational_cert,
+                header.body().operational_cert(),
                 &issuer,
                 last_opcert_sequence_number,
             )?;
             Ok(())
         }),
         Box::new(move || {
-            let opcert = &header.body().operational_cert;
+            let opcert = header.body().operational_cert();
             AssertKesSignatureError::new(
                 slot_to_kes_period,
                 opcert.operational_cert_kes_period,

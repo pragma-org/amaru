@@ -57,7 +57,7 @@ impl<'a> BlockBodyBuilder<'a> {
     /// Build a body while deriving each transaction's reference-script bound from its fee.
     pub fn try_from_iter(
         mut self,
-        transactions: impl IntoIterator<Item = &'a Transaction>,
+        transactions: impl IntoIterator<Item=&'a Transaction>,
         constraints: &BlockBuilderConstraints,
     ) -> Result<Self, BlockBodyBuilderError> {
         for transaction in transactions {
@@ -95,6 +95,18 @@ impl<'a> BlockBodyBuilder<'a> {
         self.len() == 0
     }
 
+    pub fn serialization_size(&self) -> u32 {
+        self.sizes().serialization
+    }
+
+    pub fn ex_units(&self) -> ExUnits {
+        self.sizes().ex_units
+    }
+
+    pub fn ref_scripts_size(&self) -> u64 {
+        self.sizes().ref_scripts
+    }
+
     #[cfg(any(test, feature = "test-utils"))]
     pub fn sizes_mut(&mut self) -> &mut BlockBodyBuilderSizes {
         match self {
@@ -106,21 +118,6 @@ impl<'a> BlockBodyBuilder<'a> {
     #[cfg(any(test, feature = "test-utils"))]
     pub fn protocol_version(&self) -> ProtocolVersion {
         self.sizes().protocol_version
-    }
-
-    #[cfg(any(test, feature = "test-utils"))]
-    pub fn serialization_size(&self) -> u32 {
-        self.sizes().serialization
-    }
-
-    #[cfg(any(test, feature = "test-utils"))]
-    pub fn ex_units(&self) -> ExUnits {
-        self.sizes().ex_units
-    }
-
-    #[cfg(any(test, feature = "test-utils"))]
-    pub fn ref_scripts_size(&self) -> u64 {
-        self.sizes().ref_scripts
     }
 }
 
@@ -152,7 +149,7 @@ impl<'a> BlockBodyBuilder<'a> {
             BlockBodyBuilder::Conway(_) => ConwayBlockBodyBuilder::transaction_size(transaction, index, witnesses_size),
             BlockBodyBuilder::Dijkstra(_) => DijkstraBlockBodyBuilder::transaction_size(transaction, witnesses_size),
         }
-        .ok_or(BlockBodyBuilderError::SizeOverflow)?;
+            .ok_or(BlockBodyBuilderError::SizeOverflow)?;
 
         let ex_units = witnesses.total_ex_units();
 
@@ -211,7 +208,8 @@ pub enum BlockBodyBuilderError {
     TooManyTransactions,
     #[error("serialized block body exceeds the u32 size limit")]
     SizeOverflow,
-    #[error("serialized block body size mismatch: counted {counted} bytes, encoded {encoded} bytes")]
+    #[error("serialized block body size mismatch: counted {counted} bytes, encoded {encoded} bytes"
+    )]
     SizeMismatch { counted: u32, encoded: u32 },
     #[error("block body builder protocol version changed from {expected} to {actual}")]
     ProtocolVersionMismatch { expected: ProtocolVersion, actual: ProtocolVersion },
@@ -288,7 +286,7 @@ mod tests {
                 + transaction.witnesses().len() as u64
                 + transaction.auxiliary_data().unwrap().len(),
         )
-        .unwrap();
+            .unwrap();
 
         for protocol_version in &[PROTOCOL_VERSION_11, PROTOCOL_VERSION_12] {
             // Conway adds one index key for the auxiliary data and one invalid index. Dijkstra adds the
@@ -305,8 +303,8 @@ mod tests {
             let parts = builder.finalize().expect("tracked size matches encoded body").0;
             let commitment = parts.commitment();
             let mut header = run_strategy(any::<Header>());
-            header.body_mut().block_body_hash = commitment.hash;
-            header.body_mut().block_body_size = commitment.size;
+            header.body_mut().set_block_body_hash(commitment.hash);
+            header.body_mut().set_block_body_size(commitment.size);
 
             let block = parts
                 .try_into_block(&header, &era_history_for(*protocol_version))
@@ -491,8 +489,8 @@ mod tests {
         let parts = ConwayBlockBodyBuilder::default().finalize().unwrap().0;
         let commitment = parts.commitment();
         let mut header = run_strategy(any::<Header>());
-        header.body_mut().block_body_hash = commitment.hash;
-        header.body_mut().block_body_size = commitment.size;
+        header.body_mut().set_block_body_hash(commitment.hash);
+        header.body_mut().set_block_body_size(commitment.size);
 
         let raw = parts.try_into_block(&header, &EraHistory::default()).expect("matching commitment");
         let block = raw.decode().expect("spliced block");

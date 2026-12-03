@@ -570,8 +570,8 @@ impl FetchBlocks {
         debug!(consensus::blocks::RECEIVED, point);
 
         // check that body belongs to header
-        if block.header().body().block_body_hash != block.body_hash() {
-            let expected = block.header().body().block_body_hash;
+        if block.header().block_body_hash() != block.body_hash() {
+            let expected = block.header().block_body_hash();
             let actual = block.body_hash();
             warn!(consensus::block::MISMATCHED_HASH, peer, header_hash = point.hash(), expected, actual);
             eff.send(

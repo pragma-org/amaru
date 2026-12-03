@@ -49,7 +49,7 @@ pub fn make_encoded_chain(seeds: impl IntoIterator<Item = Header>, era_history: 
             if first {
                 first = false;
             } else {
-                seed.body_mut().prev_hash = parent;
+                seed.body_mut().set_prev_hash(parent);
             }
             let block = EncodedTestBlock::from_seed(&seed, era_history);
             parent = Some(block.header.hash());
@@ -82,7 +82,8 @@ pub fn make_block_with_header(header: &Header) -> Block {
     // Re-encode and decode to rebuild the cached metadata fields.
     let bytes = to_cbor(&block);
     let mut block = cbor::decode::<Block>(bytes.as_slice()).expect("block encoding should round-trip");
-    block.header_mut().body_mut().block_body_hash = block.body_hash();
+    let body_hash = block.body_hash();
+    block.header_mut().body_mut().set_block_body_hash(body_hash);
     cbor::decode(&to_cbor(&block)).expect("block encoding should round-trip")
 }
 
@@ -104,7 +105,7 @@ mod encoded_test_block {
         let era = EraHistory::default();
         let block = EncodedTestBlock::from_seed(&make_header(1, 0, None), &era);
         assert_eq!(block.header, block.raw.decode_header().unwrap());
-        assert_eq!(block.header.body().block_body_hash, block.raw.decode().unwrap().body_hash());
+        assert_eq!(block.header.block_body_hash(), block.raw.decode().unwrap().body_hash());
 
         let again = EncodedTestBlock::from_seed(&block.header, &era);
         assert_eq!(again.header.hash(), block.header.hash());

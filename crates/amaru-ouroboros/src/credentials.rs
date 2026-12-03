@@ -21,9 +21,9 @@
 use std::{fmt, path::Path, sync::Mutex};
 
 use amaru_kernel::{
-    Bytes, Ed25519Signature, Hash, Header, HeaderBody, HeaderHash, KesPeriod, KesSignature, NetworkName,
-    OperationalCert, Point, ProtocolVersion, TransactionId, VerificationKey, VerificationKeyWitness, VrfCert,
-    cardano::fixed_bytes::FixedBytes, cbor, ed25519, size::BLOCK_BODY,
+    Bytes, ConwayHeaderBody, Ed25519Signature, Hash, Header, HeaderBody, HeaderHash, KesPeriod, KesSignature,
+    NetworkName, OperationalCert, Point, ProtocolVersion, TransactionId, VerificationKey, VerificationKeyWitness,
+    VrfCert, cardano::fixed_bytes::FixedBytes, cbor, ed25519, size::BLOCK_BODY,
 };
 use amaru_ouroboros_traits::{ChainStore, ForgingCredentials, ForgingCredentialsError, IssuerFields, StoreError};
 use thiserror::Error;
@@ -261,7 +261,7 @@ fn cold_verifying_key(cold: &VerificationKey) -> Option<ed25519::VerifyingKey> {
 /// Header whose parent is `parent`. The chain store reads the opcert counter as of that parent.
 fn header_parented_on(parent: HeaderHash) -> Header {
     Header::new(
-        HeaderBody {
+        HeaderBody::Conway(ConwayHeaderBody {
             block_number: 0,
             slot: 0,
             prev_hash: Some(parent),
@@ -277,7 +277,7 @@ fn header_parented_on(parent: HeaderHash) -> Header {
                 operational_cert_sigma: Ed25519Signature::zeroes(),
             },
             protocol_version: ProtocolVersion::new(11, 0),
-        },
+        }),
         KesSignature::zeroes(),
     )
 }
@@ -620,7 +620,7 @@ mod tests {
     }
 
     fn assert_signature(credentials: &InProcessCredentials, period: KesPeriod, header: &Header) {
-        let ocert = &header.body().operational_cert;
+        let ocert = header.body().operational_cert();
         let hot = kes::PublicKey::from(ocert.operational_cert_kes_verification_key.as_array());
         let signature = kes::Signature::from(header.signature().as_array());
         AssertKesSignatureError::new(
@@ -840,7 +840,7 @@ mod tests {
     fn store_producer_header(store: &InMemoryChainStore, credentials: &InProcessCredentials, slot: u64) -> Point {
         let issuer = credentials.issuer_fields();
         let header = Header::new(
-            HeaderBody {
+            HeaderBody::Conway(ConwayHeaderBody {
                 block_number: 1,
                 slot,
                 prev_hash: None,
@@ -851,7 +851,7 @@ mod tests {
                 block_body_hash: Hash::new([0u8; BLOCK_BODY]),
                 operational_cert: issuer.operational_cert,
                 protocol_version: ProtocolVersion::new(11, 0),
-            },
+            }),
             KesSignature::zeroes(),
         );
         store.store_header(&header).unwrap();

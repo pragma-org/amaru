@@ -143,7 +143,7 @@ mod tests {
     }
 
     fn verify(credentials: &TestCredentials, period: KesPeriod, header: &Header, max: u64) {
-        let ocert = &header.body().operational_cert;
+        let ocert = header.body().operational_cert();
         let hot = kes::PublicKey::from(ocert.operational_cert_kes_verification_key.as_array());
         let signature = kes::Signature::from(header.signature().as_array());
         assert_eq!(ocert, credentials.operational_cert());
@@ -192,8 +192,8 @@ mod tests {
 
         let at_start = signed(&credentials, start, 1).unwrap();
         verify(&credentials, start, &at_start, max);
-        assert_eq!(at_start.body().issuer_verification_key, credentials.issuer_verification_key());
-        assert_eq!(at_start.body().vrf_verification_key, credentials.vrf_verification_key());
+        assert_eq!(*at_start.body().issuer_verification_key(), credentials.issuer_verification_key());
+        assert_eq!(*at_start.body().vrf_verification_key(), credentials.vrf_verification_key());
 
         let later = KesPeriod::from(5);
         let at_later = signed(&credentials, later, 2).unwrap();
