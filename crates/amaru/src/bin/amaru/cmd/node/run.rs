@@ -283,9 +283,6 @@ pub struct Args {
     log: crate::cli::LogOptions,
 
     /// Show the embedded terminal dashboard in an interactive terminal.
-    ///
-    /// `--no-tui` and `--tui-off` are shorthands for `false`. `AMARU_TUI_OFF=true` and
-    /// `AMARU_NO_TUI=true` still disable the dashboard.
     #[arg(
         long,
         value_name = amaru::value_names::BOOL,
@@ -301,6 +298,7 @@ pub struct Args {
     /// Shorthand for `--tui false`. `--tui-off` remains accepted.
     #[arg(
         long,
+        hidden,
         alias = "no-tui",
         action = ArgAction::SetTrue,
         overrides_with = "tui",

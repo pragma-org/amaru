@@ -11,9 +11,8 @@ description: A tour of the Amaru node's embedded terminal dashboard.
 
 The dashboard starts by default when Amaru runs in an interactive terminal on Linux or macOS. It stays off when any of these hold:
 
-- `--tui false`, or the shorthand `--tui-off` (the older `--no-tui` is the same shorthand)
+- `--tui=false`; or
 - Environment variable `AMARU_TUI` is set to `false`
-- Environment variable `AMARU_TUI_OFF` or `AMARU_NO_TUI` is set to `true`
 - JSON logs are enabled with `--log-json` or `AMARU_LOG_JSON`
 - Environment variable `TERM` is set to `dumb`
 
@@ -21,7 +20,7 @@ When the TUI is disabled, logs go to standard output. That mode is recommended w
 
 | Flag | Environment variable | Default | Purpose |
 |---|---|---|---|
-| `--tui` | `AMARU_TUI` | `true` | Show the dashboard. `--no-tui` and `--tui-off` force it off. `AMARU_TUI_OFF=true` and `AMARU_NO_TUI=true` still do the same. |
+| `--tui` | `AMARU_TUI` | `true` | Show the dashboard when `true`, hides it otherwise. |
 | `--tui-log-retention` | `AMARU_TUI_LOG_RETENTION` | `100MiB` | Memory the log pane may use. See [Log retention](#log-retention). |
 | | `AMARU_TUI_ALIASES` | none | Remap keys. See [Customizing keys](#customizing-keys). |
 

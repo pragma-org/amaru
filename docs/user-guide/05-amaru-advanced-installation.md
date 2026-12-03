@@ -150,7 +150,6 @@ AMARU_S3_REGION="auto"
 AMARU_TUI_LOG_RETENTION="100MiB"
 
 # <BOOL> Show the embedded terminal dashboard in an interactive terminal.
-# `AMARU_TUI_OFF=true` and `AMARU_NO_TUI=true` still disable the dashboard.
 AMARU_TUI=true
 
 # <MILLISECONDS> Interval between two OTLP metrics exports.
