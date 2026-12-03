@@ -21,4 +21,5 @@ This guide has two paths, depending on what you're trying to do:
 - **[Advanced Installation on Mainnet](03-amaru-advanced.md)** — a production-grade setup for operating Amaru on mainnet, in two parts:
   - **[System Hardening](04-amaru-advanced-hardening.md)**
   - **[Advanced Installation](05-amaru-advanced-installation.md)**
+  - **[Block Producer](06-amaru-block-producer.md)**
 

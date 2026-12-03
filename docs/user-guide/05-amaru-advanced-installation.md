@@ -452,3 +452,5 @@ Best practice is to back up `--db-chain`/`--db-ledger` before upgrading across a
 :::warning
 When using the CLI directly, `AMARU_DB_CHAIN_AUTOMATIC_MIGRATION` defaults to `false`, so if a db migration is needed, Amaru won't start and will ask to use `--db-chain-automatic-migration` in order to perform the upgrade.
 :::
+
+To forge blocks with this node, continue to [Block Producer](06-amaru-block-producer.md).
