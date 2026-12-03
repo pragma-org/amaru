@@ -295,7 +295,7 @@ mod tests {
             Ok((era_version, block)) => {
                 assert_eq!(era_version, EraName::Conway);
 
-                assert_eq!(hex::encode(&block.hash[..]), hex::encode(&block.header.body().block_body_hash()[..]),);
+                assert_eq!(hex::encode(&block.hash[..]), hex::encode(&block.header.block_body_hash()[..]),);
 
                 assert_eq!(block.header.hash(), id);
                 assert_eq!(block.header.slot().as_u64(), slot);

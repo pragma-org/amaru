@@ -66,11 +66,11 @@ impl BlockBodyParts {
     #[expect(clippy::expect_used)]
     pub fn try_into_block(&self, header: &Header, era_history: &EraHistory) -> Result<RawBlock, BlockBodyPartsError> {
         let commitment = self.commitment();
-        if header.body().block_body_hash != commitment.hash || header.body().block_body_size != commitment.size {
+        if header.block_body_hash() != commitment.hash || header.block_body_size() != commitment.size {
             return Err(BlockBodyPartsError::CommitmentMismatch);
         }
 
-        let era_tag = era_history.slot_to_era_tag(Slot::from(header.body().slot))?;
+        let era_tag = era_history.slot_to_era_tag(Slot::from(header.body().slot()))?;
         let header_bytes = amaru_minicbor_extra::to_cbor(header);
 
         // The block is a definite array of the header followed by the body items:

@@ -105,19 +105,19 @@ impl IsHeader for Header {
     }
 
     fn parent(&self) -> Option<HeaderHash> {
-        self.body().prev_hash
+        self.body().prev_hash()
     }
 
     fn block_height(&self) -> BlockHeight {
-        self.body().block_number.into()
+        self.body().block_number().into()
     }
 
     fn slot(&self) -> Slot {
-        self.body().slot.into()
+        self.body().slot().into()
     }
 
     fn vrf_output(&self) -> &[u8] {
-        &self.body().vrf_result.output
+        &self.body().vrf_result().output
     }
 }
 
@@ -133,6 +133,47 @@ impl Header {
         header
     }
 
+    pub fn body(&self) -> &HeaderBody {
+        &self.body
+    }
+
+    pub fn block_body_hash(&self) -> HeaderHash {
+        self.body.block_body_hash()
+    }
+
+    pub fn block_body_size(&self) -> u32 {
+        self.body.block_body_size()
+    }
+
+    pub fn signature(&self) -> &KesSignature {
+        &self.signature
+    }
+
+    pub fn parent_hash(&self) -> Option<HeaderHash> {
+        self.body().prev_hash()
+    }
+
+    pub fn vrf_proof(&self) -> &[u8] {
+        &self.body().vrf_result().proof
+    }
+
+    pub fn issuer_verification_key(&self) -> &FixedBytes<32> {
+        self.body().issuer_verification_key()
+    }
+
+    pub fn issuer(&self) -> Result<ed25519::VerifyingKey, anyhow::Error> {
+        ed25519::VerifyingKey::try_from(&self.body().issuer_verification_key()[..])
+            .map_err(|e| anyhow!("cannot convert issuer_verification_key bytes to Ed25519 VerifyingKey").context(e))
+    }
+
+    pub fn pool_id(&self) -> PoolId {
+        Hasher::<{ 8 * POOL_COLD_KEY }>::hash(&self.body().issuer_verification_key()[..]).into()
+    }
+
+    pub fn op_cert_seq(&self) -> u64 {
+        self.body().operational_cert().operational_cert_sequence_number
+    }
+
     #[cfg(any(test, feature = "test-utils"))]
     pub fn with_hash(mut self, hash: HeaderHash) -> Self {
         self.hash = hash;
@@ -144,43 +185,9 @@ impl Header {
         self.signature = signature;
         self
     }
-
-    pub fn body(&self) -> &HeaderBody {
-        &self.body
-    }
-
     #[cfg(any(test, feature = "test-utils"))]
     pub fn body_mut(&mut self) -> &mut HeaderBody {
         &mut self.body
-    }
-
-    pub fn signature(&self) -> &KesSignature {
-        &self.signature
-    }
-
-    pub fn parent_hash(&self) -> Option<HeaderHash> {
-        self.body().prev_hash
-    }
-
-    pub fn vrf_proof(&self) -> &[u8] {
-        &self.body().vrf_result.proof
-    }
-
-    pub fn issuer_verification_key(&self) -> &FixedBytes<32> {
-        &self.body().issuer_verification_key
-    }
-
-    pub fn issuer(&self) -> Result<ed25519::VerifyingKey, anyhow::Error> {
-        ed25519::VerifyingKey::try_from(&self.body().issuer_verification_key[..])
-            .map_err(|e| anyhow!("cannot convert issuer_verification_key bytes to Ed25519 VerifyingKey").context(e))
-    }
-
-    pub fn pool_id(&self) -> PoolId {
-        Hasher::<{ 8 * POOL_COLD_KEY }>::hash(&self.body().issuer_verification_key[..]).into()
-    }
-
-    pub fn op_cert_seq(&self) -> u64 {
-        self.body().operational_cert.operational_cert_sequence_number
     }
 }
 
@@ -260,7 +267,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        Bytes, Hash, Header, KesPeriod, OperationalCert, Point, ProtocolVersion, VrfCert,
+        Bytes, ConwayHeaderBody, Hash, Header, KesPeriod, OperationalCert, Point, ProtocolVersion, VrfCert,
         cardano::{
             fixed_bytes::FixedBytes,
             network_block::{EncodedTestBlock, make_block},
@@ -293,7 +300,7 @@ mod tests {
         let (block_body_hash, block_body_size) = *TEST_BLOCK_BODY;
 
         Header::new(
-            HeaderBody {
+            HeaderBody::Conway(ConwayHeaderBody {
                 block_number,
                 slot,
                 prev_hash,
@@ -309,7 +316,7 @@ mod tests {
                     operational_cert_sigma: FixedBytes::zeroes(),
                 },
                 protocol_version: ProtocolVersion::new(1, 2),
-            },
+            }),
             FixedBytes::zeroes(),
         )
     }
@@ -338,9 +345,10 @@ mod tests {
                 .into_iter()
                 .map({
                     |mut header| {
-                        header.body_mut().slot = (parent.slot_or_default() + 1).as_u64();
-                        header.body_mut().block_number = header.body().slot;
-                        header.body_mut().prev_hash = Some(parent.hash());
+                        header.body_mut().set_slot((parent.slot_or_default() + 1).as_u64());
+                        let slot = header.body().slot();
+                        header.body_mut().set_block_number(slot);
+                        header.body_mut().set_prev_hash(Some(parent.hash()));
                         let header = EncodedTestBlock::from_seed(&header, &crate::EraHistory::default()).header;
                         parent = header.point();
                         header

@@ -25,11 +25,12 @@ pub struct VrfCert {
     pub proof: FixedBytes<VRF_PROOF>,
 }
 
-/// Unlike most records, the ledger reads this one with `enforceSize`, which asks for the array
-/// length outright. An indefinite-length encoding is rejected at every protocol version.
+/// Up to protocol version 11 the ledger reads this record with `enforceSize`, which asks for the array
+/// length outright, so an indefinite-length encoding is rejected. From protocol version 12 both forms
+/// are accepted.
 impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for VrfCert {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        cbor::heterogeneous_array_definite(d, 2, |d| {
+        cbor::heterogeneous_array_v12(d, ctx, 2, |d, ctx| {
             Ok(Self { output: d.decode_with(ctx)?, proof: d.decode_with(ctx)? })
         })
     }
@@ -60,13 +61,13 @@ mod tests {
         bytes
     }
 
-    /// The ledger reads this record with `enforceSize`, which asks for the array length outright,
-    /// so indefinite-length encodings are rejected at every protocol version, as is any extra
-    /// element.
+    /// Before protocol version 12 the ledger reads this record with `enforceSize`, which asks for the
+    /// array length outright, so indefinite-length encodings are rejected. Any extra element is rejected
+    /// at every version.
     #[test_case(PROTOCOL_VERSION_10, definite()   => matches Ok(_)  ; "definite before v12")]
     #[test_case(PROTOCOL_VERSION_12, definite()   => matches Ok(_)  ; "definite from v12")]
     #[test_case(PROTOCOL_VERSION_10, indefinite() => matches Err(_) ; "indefinite before v12")]
-    #[test_case(PROTOCOL_VERSION_12, indefinite() => matches Err(_) ; "indefinite from v12")]
+    #[test_case(PROTOCOL_VERSION_12, indefinite() => matches Ok(_)  ; "indefinite from v12")]
     #[test_case(PROTOCOL_VERSION_10, too_long()   => matches Err(_) ; "three elements")]
     fn decode_requires_a_definite_two_element_array(
         mut version: crate::ProtocolVersion,

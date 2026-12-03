@@ -67,7 +67,7 @@ pub fn validate_header(
     let nonces = debug_span!(consensus::header::EVOLVE_NONCE, header_hash = header.hash())
         .in_scope(|| PraosChainStore::new(consensus_parameters.clone(), store.clone()).evolve_nonce(header))?;
 
-    debug_span!(consensus::header::CHECK, issuer_key = &header.body().issuer_verification_key).in_scope(|| {
+    debug_span!(consensus::header::CHECK, issuer_key = header.body().issuer_verification_key()).in_scope(|| {
         let pool_id = header.pool_id();
         let last_opcert_sequence_number =
             store.get_latest_opcert_sequence_number(&pool_id, header).map_err(ConsensusError::StoreError)?;

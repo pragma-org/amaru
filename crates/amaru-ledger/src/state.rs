@@ -699,7 +699,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             ledger::block_validation_context::CREATE,
             block_id = block.header_hash(),
             block_number = block.header().block_height().into_u64(),
-            block_body_size = block.header().body().block_body_size
+            block_body_size = block.header().block_body_size()
         )
         .in_scope(|| {
             let mut ctx = DefaultPreparationContext::new();
@@ -840,7 +840,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             // 2. Epoch transition
             BlockValidation::from(self.try_epoch_transition(point))?;
 
-            let issuer = PoolId::from(Hasher::<224>::hash(&block.header().body().issuer_verification_key[..]));
+            let issuer = PoolId::from(Hasher::<224>::hash(&block.header().body().issuer_verification_key()[..]));
 
             let metrics = self.new_metrics(&point, block, issuer);
 
@@ -901,7 +901,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
     fn new_metrics(&self, point: &Point, block: &Block, issuer: PoolId) -> LedgerMetrics {
         let slot = point.slot_or_default();
 
-        let prev_hash = block.header().body().prev_hash;
+        let prev_hash = block.header().body().prev_hash();
 
         let block_height = block.block_height().into_u64();
 

@@ -262,8 +262,8 @@ impl UtxoPool {
         let commitment = block_body.commitment();
 
         let mut header = make_header(height.into_u64(), height.into_u64(), None);
-        header.body_mut().block_body_hash = commitment.hash;
-        header.body_mut().block_body_size = commitment.size;
+        header.body_mut().set_block_body_hash(commitment.hash);
+        header.body_mut().set_block_body_size(commitment.size);
 
         (
             block_body
