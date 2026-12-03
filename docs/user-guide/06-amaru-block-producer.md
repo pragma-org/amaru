@@ -6,6 +6,7 @@ description: Forging blocks with Amaru for a registered stake pool, from moving 
 ---
 
 This page turns an Amaru node into the block producer of a stake pool. It assumes Amaru is installed as a systemd service and synced, see [Advanced Installation](05-amaru-advanced-installation.md) first if you haven't done that yet.
+
 :::note Scope
 `amaru node run` forges blocks on every network, mainnet included. Stake pool registration still goes through cardano-cli.
 :::
@@ -43,13 +44,13 @@ Never run two block producers with the same keys: both would forge in the pool's
 
     ```bash title="/etc/default/amaru"
     [...]
-    # <FILEPATH> Operational certificate, as an unencrypted cardano-cli `node.cert` text envelope.
+    # <FILEPATH> Operational certificate, as binary CBOR or a legacy cardano-cli `node.cert` text envelope.
     AMARU_OPERATOR_CERT="/var/lib/amaru/secret/node.cert"
 
-    # <FILEPATH> KES signing key, as an unencrypted cardano-cli `kes.skey` text envelope.
+    # <FILEPATH> KES signing key, as raw bytes (legacy cardano-cli `kes.skey` text envelopes are also accepted).
     AMARU_OPERATOR_KES="/var/lib/amaru/secret/kes.skey"
 
-    # <FILEPATH> VRF signing key, as an unencrypted cardano-cli `vrf.skey` text envelope.
+    # <FILEPATH> VRF signing key, as a raw 32-byte seed or an unencrypted cardano-cli `vrf.skey` text envelope.
     AMARU_OPERATOR_VRF="/var/lib/amaru/secret/vrf.skey"
     ```
 
@@ -114,6 +115,7 @@ The `reason` of `forge.missed_slot` is one of:
 With forging credentials, Amaru exports the same KES metrics as cardano-node. See them in the [list of metrics](https://amaru.global/metrics/?KESPeriod), and [Logs, Metrics and Monitoring](05-amaru-advanced-installation.md#5-logs-metrics-and-monitoring) to collect them.
 
 A Prometheus alert on `cardano_node_metrics_remainingKESPeriods_int < 5` gives about a week's notice on mainnet (a KES period lasts 36 hours).
+
 ## 4. Leader schedule
 
 `amaru pool schedule inspect` prints the slots your pool leads in an epoch, computed from the node's chain and ledger databases:
@@ -215,11 +217,21 @@ Restart the block producer to apply the new settings: `sudo systemctl restart am
 
 ## 6. Rotating the KES key
 
-The operational certificate is valid for 62 KES periods of 129,600 slots, about 93 days on mainnet. Check how many periods are left with the metrics above, or:
+The operational certificate is valid for 62 KES periods of 129,600 slots, about 93 days on mainnet. Check how many periods are left with the metrics above, or on the block producer:
 
 ```bash
-amaru pool cert inspect --cert node.cert
-amaru pool kes period --cert node.cert --slot <current slot>
+# Current mainnet slot (preprod: 1655683200, preview: 1666656000)
+SLOT=$(( $(date +%s) - 1591566291 ))
+sudo -u amaru amaru pool kes period --cert /var/lib/amaru/secret/node.cert --slot $SLOT
+```
+
+```json
+{
+  "kes_period_current": 1579,
+  "kes_period_cert": 1561,
+  "periods_used": 18,
+  "periods_remaining": 44
+}
 ```
 
 A rotation creates a new KES key on the block producer, and a new operational certificate on the offline machine.
@@ -232,7 +244,7 @@ A rotation creates a new KES key on the block producer, and a new operational ce
       --verification-key /var/lib/amaru/secret/kes-new.vkey
     ```
 
-    Copy only `kes-new.vkey` to the offline machine.
+    Copy only `kes-new.vkey` to the offline machine, and note `kes_period_current` from the command above.
 
 2. **On the offline machine**, issue the certificate with the cold key and its counter:
 
@@ -245,9 +257,31 @@ A rotation creates a new KES key on the block producer, and a new operational ce
       --cert node-new.cert
     ```
 
-    `--kes-period` is the period the certificate starts at: use `kes_period_current` from the `amaru pool kes period` command above, run on the online node. The counter is advanced before the certificate is written, so an interrupted run never reuses a number. Don't remove the `COUNTER.lock` file next to the counter, and don't issue with another tool at the same time. If a `COUNTER.cert-recovery` file remains after an interruption, recover the certificate from it and check the counter before issuing again.
+    `--kes-period` is the period the certificate starts at: use the `kes_period_current` noted in step 1. The counter is advanced before the certificate is written, so an interrupted run never reuses a number. Don't remove the `cold.counter.lock` file next to the counter, and don't issue with another tool at the same time. If a `cold.counter.cert-recovery` file remains after an interruption, recover the certificate from it and check the counter before issuing again.
 
-3. **On the block producer**, replace the KES key and certificate with the new ones (or point `AMARU_OPERATOR_KES` and `AMARU_OPERATOR_CERT` to them), then `sudo systemctl restart amaru`, and check that the `build.forging` log line shows the new `sequence` and `kes_period`.
+3. Copy `node-new.cert` to the block producer. There, replace the KES key and the certificate, and keep the old ones:
+
+    ```bash
+    sudo install -o amaru -g amaru -m 600 node-new.cert /var/lib/amaru/secret/
+    sudo mv /var/lib/amaru/secret/kes.skey /var/lib/amaru/secret/kes-old.skey
+    sudo mv /var/lib/amaru/secret/node.cert /var/lib/amaru/secret/node-old.cert
+    sudo mv /var/lib/amaru/secret/kes-new.skey /var/lib/amaru/secret/kes.skey
+    sudo mv /var/lib/amaru/secret/node-new.cert /var/lib/amaru/secret/node.cert
+    ```
+
+4. Restart the node when no leader slot is near (see `next_slot` in the `forge.schedule` log line). After a restart, it can't forge until the leader schedule is computed again, which takes a few minutes on mainnet:
+
+    ```bash
+    sudo systemctl restart amaru
+    ```
+
+5. Check that the `build.forging` log line shows the new `sequence` and `kes_period`. Once a block forged with the new certificate is on chain, delete `kes-old.skey`, `node-old.cert` and `kes-new.vkey` from `/var/lib/amaru/secret`. Amaru never overwrites existing files, so `kes-new.vkey` would block the next rotation.
+
+To roll back, put the old KES key and certificate back and restart the node. This only works until a block forged with the new certificate is on chain: after that, Amaru refuses the old one.
+
+:::warning cardano-cli can't read the counter afterwards
+`amaru pool cert create` reads a cardano-cli counter, but writes it back in binary. From then on, `cardano-cli conway node issue-op-cert` can't use it. To go back to cardano-cli, create a new counter file with `cardano-cli conway node new-counter`.
+:::
 
 :::note
 - Amaru evolves the KES key in memory and never rewrites the key file, so a restart within the certificate's validity is safe.
@@ -284,4 +318,4 @@ Blocks forged by Amaru carry its producer ID and release day in the header's pro
 amaru dev software-tag current
 ```
 
-To opt out, set `AMARU_SOFTWARE_TAG_OFF=true` (or pass `--software-tag-off`): the header then carries the CIP-0203 opt-out value.
+To not share this information, set `AMARU_SOFTWARE_TAG_OFF=true` (or pass `--software-tag-off`). Your blocks then only say that the operator opted out, without naming Amaru or its release.

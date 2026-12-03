@@ -89,7 +89,7 @@ AMARU_LOG_JSON=true
 # <mainnet|preprod|preview|testnet_<U32>> Target Cardano network.
 AMARU_NETWORK="mainnet"
 
-# <FILEPATH> Operational certificate, as an unencrypted cardano-cli `node.cert` text envelope.
+# <FILEPATH> Operational certificate, as binary CBOR or a legacy cardano-cli `node.cert` text envelope.
 # AMARU_OPERATOR_CERT=
 
 # <FILEPATH> KES signing key, as raw bytes (legacy cardano-cli `kes.skey` text envelopes are also accepted).
