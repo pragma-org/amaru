@@ -101,8 +101,8 @@ impl PeerSharingResponder {
 /// Append `own` to a share sample without exceeding `amount` or [`SHARE_POLICY_MAX`].
 ///
 /// A full sample drops its last address to make room. A missing address, the requester, or an
-/// address with a narrower scope than the requester (see [`Peer::is_reachable_from`]) is left
-/// out. An address already in the sample is not repeated.
+/// address the requester cannot reach is left out. An address already in the sample is not
+/// repeated.
 fn include_own_address(
     mut peers: Vec<SocketAddr>,
     own: Option<SocketAddr>,

@@ -51,8 +51,7 @@ pub fn share_reply_seed(requester: &Peer) -> u64 {
 /// Draw a share reply from a candidate snapshot.
 ///
 /// Eligible rows are sorted by peer, shuffled with `seed`, then truncated to `amount`
-/// (at most [`SHARE_POLICY_MAX`]). The requester is left out, and so are addresses with a
-/// narrower scope than the requester (see [`Peer::is_reachable_from`]).
+/// (at most [`SHARE_POLICY_MAX`]). The requester and addresses it cannot reach are left out.
 pub fn sample_share_peers(requester: &Peer, amount: u8, candidates: &[ShareCandidate], seed: u64) -> Vec<SocketAddr> {
     let n = (amount.min(SHARE_POLICY_MAX)) as usize;
     if n == 0 {

@@ -17,6 +17,7 @@
 //! hostname+port (A/AAAA), or a DNS name for SRV lookup.
 
 use std::{
+    cmp::Ordering,
     fmt,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
     num::NonZeroU16,
@@ -121,12 +122,6 @@ impl Peer {
         }
     }
 
-    /// Whether this address is worth handing to `other`, or taking from it.
-    ///
-    /// An address is kept when its [`AddressScope`] is at least as wide as `other`'s: a host address
-    /// only travels between peers on the same host, a link-local one only between peers on the same
-    /// link, and a site one only between peers that are not reached over a global address. An
-    /// address without a scope is never kept, and neither is anything shared with such a peer.
     pub fn is_reachable_from(self, other: Peer) -> bool {
         match (AddressScope::of(self.ip()), AddressScope::of(other.ip())) {
             (Some(this), Some(that)) => this >= that,
@@ -135,8 +130,7 @@ impl Peer {
     }
 }
 
-/// How far an IP address reaches, ordered from the narrowest to the widest.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum AddressScope {
     /// The host itself: loopback (`127.0.0.0/8`, `::1`).
     Host,
@@ -148,9 +142,28 @@ pub enum AddressScope {
     Global,
 }
 
+impl Ord for AddressScope {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.width().cmp(&other.width())
+    }
+}
+
+impl PartialOrd for AddressScope {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 impl AddressScope {
-    /// The scope of `ip`, or `None` for an address no peer listens on: unspecified, broadcast,
-    /// multicast or documentation.
+    fn width(self) -> u8 {
+        match self {
+            Self::Host => 0,
+            Self::Link => 1,
+            Self::Site => 2,
+            Self::Global => 3,
+        }
+    }
+
     pub fn of(ip: IpAddr) -> Option<Self> {
         match ip {
             IpAddr::V4(v4) => {
