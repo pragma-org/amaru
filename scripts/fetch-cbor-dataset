@@ -1,5 +1,5 @@
 #!/bin/bash
-# Download the Conway CBOR conformance corpus consumed by
+# Download the Conway and Dijkstra CBOR conformance corpora consumed by
 # `crates/amaru-kernel/tests/test_cbor_dataset.rs`.
 #
 # The corpus comes from https://github.com/r2rationality/cardano-cbor-dataset, which also checks it
@@ -13,7 +13,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEST_DIR="$REPO_ROOT/crates/amaru-kernel/tests/data/cbor.dataset"
 PIN_FILE="$DEST_DIR.pin"
-CORPUS="conway"
+CORPORA=("conway" "dijkstra")
 
 COMMIT="$(tr -d '[:space:]' < "$PIN_FILE")"
 URL="https://codeload.github.com/r2rationality/cardano-cbor-dataset/tar.gz/$COMMIT"
@@ -28,11 +28,19 @@ rm -rf "$DEST_DIR"
 mkdir -p "$DEST_DIR"
 echo "Downloading cardano-cbor-dataset@$COMMIT ..."
 
-# --strip-components=2 drops the `<repo>-<commit>/dataset/` prefix, leaving `$CORPUS` directly under
-# $DEST_DIR, with its `<rule>/<category>` sub-directories. Only
-# the Conway corpus is downloaded for now.
+MEMBERS=()
+for corpus in "${CORPORA[@]}"; do
+  MEMBERS+=("*/dataset/$corpus/*")
+done
+
+# --strip-components=2 drops the `<repo>-<commit>/dataset/` prefix, leaving each corpus directly under
+# $DEST_DIR, with its `<rule>/<category>` sub-directories.
 #
 # shellcheck disable=SC2086  # unquoted so an empty $WILDCARDS expands to no argument at all
-curl -Lsf "$URL" | tar -xz -C "$DEST_DIR" --strip-components=2 ${WILDCARDS:-} "*/dataset/$CORPUS/*"
+curl -Lsf "$URL" | tar -xz -C "$DEST_DIR" --strip-components=2 ${WILDCARDS:-} "${MEMBERS[@]}"
+
+for corpus in "${CORPORA[@]}"; do
+  echo "Extracted $(find "$DEST_DIR/$corpus" -name '*.input.cbor' | wc -l | tr -d ' ') $corpus samples"
+done
 
 echo "Extracted $(find "$DEST_DIR" -name '*.input.cbor' | wc -l | tr -d ' ') samples into $DEST_DIR"

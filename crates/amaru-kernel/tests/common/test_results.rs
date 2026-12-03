@@ -196,12 +196,14 @@ impl TestResults {
         let observed: BTreeSet<(String, String)> =
             self.failures.iter().map(|(key, reason)| (key.rule().to_string(), error_class(reason))).collect();
         let acknowledged = test_configuration.acknowledged_failures();
+        let corpus = test_configuration.corpus().to_string();
 
         self.unacknowledged =
-            observed.iter().filter(|(rule, class)| !acknowledged.contains(rule, class)).cloned().collect();
+            observed.iter().filter(|(rule, class)| !acknowledged.contains(&corpus, rule, class)).cloned().collect();
 
         // Only collect stale acknowledgements if no filter is applied, otherwise the stale list would be incomplete and misleading.
-        self.stale = if test_configuration.filter().is_none() { acknowledged.stale(&observed) } else { Vec::new() };
+        self.stale =
+            if test_configuration.filter().is_none() { acknowledged.stale(&corpus, &observed) } else { Vec::new() };
     }
 }
 

@@ -27,6 +27,27 @@ const TEST_FILTER: &str = "AMARU_TEST_FILTER";
 /// The `AMARU_TEST_REPORT_DIRECTORY` environment variable names the directory where the run writes its results as JSON.
 const TEST_REPORT_DIRECTORY: &str = "AMARU_TEST_REPORT_DIRECTORY";
 
+/// The `AMARU_TEST_CORPUS` environment variable restricts the run to one corpus: `conway` or `dijkstra`.
+/// When it is unset, both corpora are tested.
+const TEST_CORPUS: &str = "AMARU_TEST_CORPUS";
+
+/// The corpus that is tested with a protocol version.
+pub fn corpus_for(protocol_version: ProtocolVersion) -> Corpus {
+    // only one corpus is supported for now
+    if protocol_version == PROTOCOL_VERSION_12 { Corpus::Dijkstra } else { Corpus::Conway }
+}
+
+/// Whether `AMARU_TEST_CORPUS` allows testing the given corpus. An unknown value is an error.
+pub fn is_corpus_selected(corpus: Corpus) -> anyhow::Result<bool> {
+    match std::env::var(TEST_CORPUS) {
+        Err(_) => Ok(true),
+        Ok(selected) => match selected.as_str() {
+            "conway" | "dijkstra" => Ok(selected == corpus.to_string()),
+            other => anyhow::bail!("{TEST_CORPUS} must be `conway` or `dijkstra`, not `{other}`"),
+        },
+    }
+}
+
 /// Where the acknowledged failures are declared, relative to the crate root.
 const ACKNOWLEDGED_FAILURES_FILE: &str = "tests/acknowledged-failures.toml";
 
@@ -50,8 +71,7 @@ pub struct TestConfiguration {
 impl TestConfiguration {
     /// Create a new test configuration for the given protocol version.
     pub fn create(protocol_version: ProtocolVersion) -> anyhow::Result<Option<Self>> {
-        // only one corpus is supported for now
-        let corpus = if protocol_version == PROTOCOL_VERSION_12 { Corpus::Dijkstra } else { Corpus::Conway };
+        let corpus = corpus_for(protocol_version);
         let report_directory =
             std::env::var(TEST_REPORT_DIRECTORY).ok().map(|d| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(d));
         let acknowledged_failures_file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(ACKNOWLEDGED_FAILURES_FILE);
@@ -105,6 +125,13 @@ impl TestConfiguration {
 
     pub fn corpus(&self) -> Corpus {
         self.corpus
+    }
+
+    /// Whether the corpus holds a directory for the rule.
+    pub fn has_rule(&self, rule: &str) -> anyhow::Result<bool> {
+        Ok(read_directory(&self.root)?.into_iter().map(|entry| entry.path()).any(|path| {
+            path.is_dir() && path.file_name().is_some_and(|name| normalize_rule_name(&name.to_string_lossy()) == rule)
+        }))
     }
 
     /// Read the tests keys for a given rule, filtering them by the substring filter if any.

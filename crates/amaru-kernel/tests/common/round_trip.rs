@@ -51,6 +51,10 @@ where
 pub fn round_trip_block(bytes: &[u8], version: ProtocolVersion) -> Result<Vec<u8>, cbor::decode::Error> {
     let mut version = version;
     let block: Block = from_cbor_no_leftovers_with(bytes, &mut version)?;
+    if matches!(block, Block::Dijkstra(_)) {
+        // A Dijkstra transaction carries its own auxiliary data, so there is no map whose order could differ.
+        return Ok(to_cbor_with(&block, &mut version));
+    }
     let order = auxiliary_data_order(bytes)?;
     encode_block(&block, &order, &mut version)
         .map_err(|e| cbor::decode::Error::message(format!("re-encoding the block: {e}")))
