@@ -53,8 +53,8 @@ use crate::{
     },
     startup::{StartupContext, StartupHook},
     state::volatile::{
-        AnchoredVolatileFragment, StoreUpdate, VolatileDB, VolatileFragment, VolatileMempool, VolatileSequence,
-        VolatileView,
+        AnchoredVolatileFragment, GovernanceActivityReset, StoreUpdate, VolatileDB, VolatileFragment, VolatileMempool,
+        VolatileSequence, VolatileView,
     },
     store::{HistoricalStores, ReadStore, Snapshot, Store, StoreError, TransactionalContext},
     summary::{
@@ -416,6 +416,20 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                         Ok(())
                     })
                     .map_err(StateError::Storage)?;
+
+                // NOTE: Keep volatile's governance activity in sync when storing a stable block
+                //
+                // We must keep the governance activity synchronized with the immutable state. This
+                // happens in two places:
+                //
+                // - here, when the necessary conditions yield a governance activity reset (e.g.
+                //   presence of governance proposals in the block).
+                //
+                // - when flushing an epoch overlay, influenced by the state of governance at the
+                //   beginning of the epoch.
+                if let Some(GovernanceActivityReset::Reset) = governance_activity_reset {
+                    self.volatile.reset_governance_activity()
+                }
 
                 Ok(())
             },

@@ -251,31 +251,8 @@ impl VolatileSequence for VolatileDB {
         self.draining.into_iter().chain(self.current.into_iter())
     }
 
-    /// **invariant**:
-    ///
-    /// Fragments removed from the volatile db, are assumed to then be persisted it into a stable
-    /// store. This call will, therefore, treat effects on the stable store as also persisting on
-    /// the volatile cached in the volatile db such as the governance activity. An evicted fragment
-    /// that contains a GovernanceActivityReset will thus cause the VolatileDB's governance activity
-    /// internal value to reset precisely at that moment.
     fn pop_front(&mut self) -> Option<Self::Item> {
-        let item = self.draining.pop_front().or_else(|| self.current.pop_front());
-
-        // NOTE: Governance activity syncing when popping fragment
-        //
-        // We must keep the governance activity synchronized with the immutable state. This is
-        // indirectly implied by the assumption that popped fragments are now immutable and their
-        // effect should be persisted in time.
-        //
-        // A non-empty proposals map signals this long-term effect on the state. Note also that we
-        // cannot perform this reset before because the fragment may still be rolled back.
-        if let Some(ref anchor) = item
-            && !anchor.fragment.proposals.is_empty()
-        {
-            self.governance_activity = GovernanceActivity { consecutive_dormant_epochs: 0 }
-        }
-
-        item
+        self.draining.pop_front().or_else(|| self.current.pop_front())
     }
 
     fn push_back(&mut self, item: Self::Item) {
@@ -357,6 +334,11 @@ impl VolatileDB {
         }
 
         governance_activity
+    }
+
+    /// Reset cached governance activity after observing the necessary conditions.
+    pub fn reset_governance_activity(&mut self) {
+        self.governance_activity = GovernanceActivity { consecutive_dormant_epochs: 0 }
     }
 
     /// The guardrails script every proposal's policy must name, preferring the constitution
@@ -1117,6 +1099,8 @@ mod tests {
         db.push_back(some_block_with_a_proposal(10));
         assert_eq!(db.governance_activity(), GovernanceActivity::default());
         db.pop_front();
+        assert_eq!(db.governance_activity(), initial_activity);
+        db.reset_governance_activity();
         assert_eq!(db.governance_activity(), GovernanceActivity::default());
     }
 
@@ -1145,6 +1129,8 @@ mod tests {
         db.push_back(AnchoredVolatileFragment::fixture(20, 2));
         assert_one_consecutive_dormant_epochs(&db);
         db.pop_front();
+        assert_eq!(db.governance_activity(), GovernanceActivity { consecutive_dormant_epochs: 4 });
+        db.reset_governance_activity();
         assert_one_consecutive_dormant_epochs(&db);
     }
 
