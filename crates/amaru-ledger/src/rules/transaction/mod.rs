@@ -23,7 +23,6 @@ use amaru_uplc::arena_pool::ArenaPool;
 
 use crate::{
     context::ValidationContext,
-    epoch_transition::GovernanceActivity,
     rules::{
         block::TransactionInvalid,
         transaction::{phase_one::PhaseOneError, phase_two::TagMismatch},
@@ -41,7 +40,6 @@ pub struct Environment<'a> {
     pub protocol_parameters: &'a ProtocolParameters,
     pub era_history: &'a EraHistory,
     pub global_parameters: &'a GlobalParameters,
-    pub governance_activity: GovernanceActivity,
     pub guardrail_script: Option<Hash<SCRIPT>>,
     pub pointer: TransactionPointer,
     pub mode: ValidationMode,
@@ -304,6 +302,7 @@ mod tests {
             proposals,
             proposals_roots,
             pots.treasury,
+            governance_activity,
         );
 
         let arena_pool = ArenaPool::new(1, 1_024_000);
@@ -315,7 +314,6 @@ mod tests {
             &protocol_parameters,
             &era_history,
             fixture.network.as_global_parameters().expect("missing global parameters for network"),
-            governance_activity,
             guardrail_script,
             fixture.point,
             tx.tx_ref(),

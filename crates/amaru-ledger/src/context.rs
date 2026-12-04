@@ -29,7 +29,7 @@ use amaru_kernel::{
 use thiserror::Error;
 
 pub use crate::store::columns::cc_members::Row as CCMember;
-use crate::{state::volatile, store::StoreError};
+use crate::{epoch_transition::GovernanceActivity, state::volatile, store::StoreError};
 
 mod default;
 pub use default::*;
@@ -274,6 +274,11 @@ pub trait DRepsSlice {
     /// The DRep registration at this point in the block: the block-start record, or a fresh in-block
     /// registration that supersedes it. Unlike accounts this never merges, so it returns a reference.
     fn lookup(&self, credential: &Credential) -> Option<&DRepRegistration>;
+
+    /// Obtain the governance activity at the beginning of the validation. There is purposely no way
+    /// to mutate the governance activity during validation. We ALWAYS use the value at the
+    /// beginning of the block validation.
+    fn governance_activity(&self) -> GovernanceActivity;
 }
 
 /// An interface for modifying a subset of the DReps state.

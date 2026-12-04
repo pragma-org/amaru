@@ -277,6 +277,7 @@ fn import_recently_unregistered_accounts(
             transaction.save(
                 era_history,
                 protocol_parameters,
+                Default::default(),
                 None,
                 point,
                 None,
@@ -677,6 +678,7 @@ fn save_point(
     transaction.save(
         era_history,
         protocol_parameters,
+        Default::default(),
         None,
         point,
         None,
@@ -721,6 +723,7 @@ fn import_block_issuers(
                 era_history,
                 // TODO: Unused when storing block issuers; require API change.
                 &PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
+                GovernanceActivity::default(),
                 None,
                 // NOTE: Synthetic keys for historical issuer counts
                 //
@@ -785,6 +788,7 @@ fn import_dreps(
     transaction.save(
         era_history,
         protocol_parameters,
+        GovernanceActivity::default(),
         None,
         point,
         None,
@@ -832,6 +836,7 @@ fn import_proposals(
     transaction.save(
         era_history,
         protocol_parameters,
+        GovernanceActivity::default(),
         None,
         point,
         None,
@@ -969,6 +974,7 @@ fn import_stake_pools(
         era_history,
         // TODO: Unused when storing block issuers; require API change.
         protocol_parameters,
+        GovernanceActivity::default(),
         None,
         point,
         None,
@@ -1092,6 +1098,7 @@ fn import_constitutional_committee(
     transaction.save(
         era_history,
         protocol_parameters,
+        GovernanceActivity::default(),
         None,
         point,
         None,
@@ -1170,6 +1177,7 @@ fn import_votes(
     transaction.save(
         era_history,
         protocol_parameters,
+        GovernanceActivity::default(),
         None,
         point,
         None,

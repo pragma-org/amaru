@@ -820,6 +820,7 @@ impl TransactionalContext<'_> for RocksDBTransactionalContext<'_> {
         &self,
         era_history: &EraHistory,
         protocol_parameters: &ProtocolParameters,
+        GovernanceActivity { consecutive_dormant_epochs }: GovernanceActivity,
         governance_activity_reset: Option<GovernanceActivityReset>,
         point: &Point,
         issuer: Option<&scolumns::pools::Key>,
@@ -862,10 +863,8 @@ impl TransactionalContext<'_> for RocksDBTransactionalContext<'_> {
                     slots::put(&self.db, &tip, scolumns::slots::Row::new(*issuer))?;
                 }
 
-                let drep_validity_on_update = current_epoch + u64::from(protocol_parameters.drep_expiry)
-                    - governance_activity_reset.map_or(0, |GovernanceActivityReset { consecutive_dormant_epochs }| {
-                        consecutive_dormant_epochs as u64
-                    });
+                let drep_validity_on_update =
+                    current_epoch + u64::from(protocol_parameters.drep_expiry) - consecutive_dormant_epochs as u64;
 
                 utxo::add(&self.db, add.utxo)?;
                 pools::add(&self.db, add.pools)?;
@@ -893,7 +892,7 @@ impl TransactionalContext<'_> for RocksDBTransactionalContext<'_> {
                 // The ongoing dormant epoch counter is subtracted from freshly registered DReps, so
                 // it's important that they are credited the missing expiry back through this loop
                 // as well.
-                if let Some(GovernanceActivityReset { consecutive_dormant_epochs }) = governance_activity_reset
+                if let Some(GovernanceActivityReset::Reset) = governance_activity_reset
                     && consecutive_dormant_epochs > 0
                 {
                     self.with_dreps(|iterator| {
@@ -907,7 +906,7 @@ impl TransactionalContext<'_> for RocksDBTransactionalContext<'_> {
                         }
                     })?;
 
-                    self.set_governance_activity(GovernanceActivity::default())?;
+                    self.set_governance_activity(GovernanceActivity { consecutive_dormant_epochs: 0 })?;
                 }
             }
         }

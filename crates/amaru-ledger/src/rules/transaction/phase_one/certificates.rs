@@ -21,12 +21,9 @@ use amaru_kernel::{
 };
 use thiserror::Error;
 
-use crate::{
-    context::{
-        AccountState, AccountsSlice, AccountsSliceMut, BalanceSlice, CommitteeSliceMut, DRepsSlice, DRepsSliceMut,
-        DelegateError, PoolsSlice, PoolsSliceMut, RegisterError, UnregisterError, UpdateError, WitnessSlice,
-    },
-    epoch_transition::GovernanceActivity,
+use crate::context::{
+    AccountState, AccountsSlice, AccountsSliceMut, BalanceSlice, CommitteeSliceMut, DRepsSlice, DRepsSliceMut,
+    DelegateError, PoolsSlice, PoolsSliceMut, RegisterError, UnregisterError, UpdateError, WitnessSlice,
 };
 
 /// Largest pool metadata hash a registration may carry, which is the size of a ledger hash.
@@ -92,7 +89,6 @@ pub(crate) fn when_valid<C>(
     network: Network,
     protocol_parameters: &ProtocolParameters,
     era_history: &EraHistory,
-    governance_activity: GovernanceActivity,
     transaction: TransactionPointer,
     certificates: Option<Certificates>,
 ) -> Result<(), InvalidCertificates>
@@ -107,7 +103,6 @@ where
                 network,
                 protocol_parameters,
                 era_history,
-                governance_activity,
                 CertificatePointer { transaction, certificate_index },
                 certificate,
             )
@@ -216,7 +211,6 @@ fn execute_one<C>(
     network: Network,
     protocol_parameters: &ProtocolParameters,
     era_history: &EraHistory,
-    governance_activity: GovernanceActivity,
     pointer: CertificatePointer,
     certificate: Certificate,
 ) -> Result<(), InvalidCertificates>
@@ -364,7 +358,7 @@ where
 
             let valid_until = era_history.slot_to_epoch_unchecked_horizon(pointer.slot())?
                 + u64::from(protocol_parameters.drep_expiry)
-                - governance_activity.consecutive_dormant_epochs as u64;
+                - context.governance_activity().consecutive_dormant_epochs as u64;
 
             DRepsSliceMut::register(
                 context,
@@ -417,32 +411,32 @@ where
 
         Certificate::StakeVoteDeleg(credential, pool, drep) => {
             let drep_deleg = Certificate::VoteDeleg(credential, drep);
-            execute_one(context, network, protocol_parameters, era_history, governance_activity, pointer, drep_deleg)?;
+            execute_one(context, network, protocol_parameters, era_history, pointer, drep_deleg)?;
             let pool_deleg = Certificate::StakeDelegation(credential, pool);
-            execute_one(context, network, protocol_parameters, era_history, governance_activity, pointer, pool_deleg)
+            execute_one(context, network, protocol_parameters, era_history, pointer, pool_deleg)
         }
 
         Certificate::StakeRegDeleg(credential, pool, coin) => {
             let reg = Certificate::Reg(credential, coin);
-            execute_one(context, network, protocol_parameters, era_history, governance_activity, pointer, reg)?;
+            execute_one(context, network, protocol_parameters, era_history, pointer, reg)?;
             let pool_deleg = Certificate::StakeDelegation(credential, pool);
-            execute_one(context, network, protocol_parameters, era_history, governance_activity, pointer, pool_deleg)
+            execute_one(context, network, protocol_parameters, era_history, pointer, pool_deleg)
         }
 
         Certificate::StakeVoteRegDeleg(credential, pool, drep, coin) => {
             let reg = Certificate::Reg(credential, coin);
-            execute_one(context, network, protocol_parameters, era_history, governance_activity, pointer, reg)?;
+            execute_one(context, network, protocol_parameters, era_history, pointer, reg)?;
             let pool_deleg = Certificate::StakeDelegation(credential, pool);
-            execute_one(context, network, protocol_parameters, era_history, governance_activity, pointer, pool_deleg)?;
+            execute_one(context, network, protocol_parameters, era_history, pointer, pool_deleg)?;
             let drep_deleg = Certificate::VoteDeleg(credential, drep);
-            execute_one(context, network, protocol_parameters, era_history, governance_activity, pointer, drep_deleg)
+            execute_one(context, network, protocol_parameters, era_history, pointer, drep_deleg)
         }
 
         Certificate::VoteRegDeleg(credential, drep, coin) => {
             let reg = Certificate::Reg(credential, coin);
-            execute_one(context, network, protocol_parameters, era_history, governance_activity, pointer, reg)?;
+            execute_one(context, network, protocol_parameters, era_history, pointer, reg)?;
             let drep_deleg = Certificate::VoteDeleg(credential, drep);
-            execute_one(context, network, protocol_parameters, era_history, governance_activity, pointer, drep_deleg)
+            execute_one(context, network, protocol_parameters, era_history, pointer, drep_deleg)
         }
     }
 }

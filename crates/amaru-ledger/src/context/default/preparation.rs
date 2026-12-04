@@ -29,6 +29,7 @@ use crate::{
         PrepareAccountsSlice, PrepareCommitteeSlice, PrepareDRepsSlice, PreparePoolsSlice, PrepareProposalsSlice,
         PrepareUtxoSlice, ProposalStateSlim, UnresolvedInputPolicy,
     },
+    epoch_transition::GovernanceActivity,
     state::volatile::{Bind, Existence, VolatileDB, VolatileState},
     store::ReadStore,
 };
@@ -121,6 +122,7 @@ impl<'block> DefaultPreparationContext<'block> {
         self,
         policy: UnresolvedInputPolicy,
         proposal_roots: ProposalsRoots,
+        governance_activity: GovernanceActivity,
         volatile: &'volatile impl VolatileState<
             TransactionOutput<'volatile> = <VolatileDB as VolatileState>::TransactionOutput<'volatile>,
             Pool = <VolatileDB as VolatileState>::Pool,
@@ -149,6 +151,7 @@ impl<'block> DefaultPreparationContext<'block> {
             resolve_proposals(volatile, db, self.proposals.into_iter())?,
             proposal_roots,
             treasury,
+            governance_activity,
         ))
     }
 }

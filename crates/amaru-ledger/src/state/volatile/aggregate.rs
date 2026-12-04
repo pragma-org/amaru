@@ -161,7 +161,7 @@ impl VolatileAggregate {
             accounts,
             dreps,
             committee,
-            governance_activity_reset: _,
+            governance_activity: _,
             dreps_deregistrations: _,
             votes: _,
         } = fragment;
@@ -215,7 +215,7 @@ impl VolatileAggregate {
             committee,
             dreps,
             pools,
-            governance_activity_reset: _,
+            governance_activity: _,
             dreps_deregistrations: _,
             votes: _,
         } = fragment;

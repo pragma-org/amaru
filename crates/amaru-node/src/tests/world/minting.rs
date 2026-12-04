@@ -345,6 +345,7 @@ fn write_ledger(network: &MintNetwork, dir: &Path, pools: &[Arc<TestCredentials>
     tx.save(
         &network.era_history,
         &network.protocol_parameters,
+        Default::default(),
         None,
         &anchor.point(),
         Some(&issuer),

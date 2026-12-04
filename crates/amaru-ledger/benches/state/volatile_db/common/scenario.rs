@@ -334,7 +334,7 @@ impl Scenario {
         (0..scale.volatile_size).for_each(|ix| {
             let mut fragment = VolatileFragment::default();
             self.mut_fragment(&mut fragment, rng, ix as u64, scale);
-            db.push_back(fragment.anchor(fixture::tip(rng, ix as u64), fixture::default_pool_id(), Default::default()));
+            db.push_back(fragment.anchor(fixture::tip(rng, ix as u64), fixture::default_pool_id()));
         });
 
         db
@@ -344,7 +344,7 @@ impl Scenario {
     pub fn new_fragment(self, rng: &mut impl Rng, scale: &BenchScale) -> AnchoredVolatileFragment {
         let mut fragment = VolatileFragment::default();
         self.mut_fragment(&mut fragment, rng, scale.volatile_size as u64, scale);
-        fragment.anchor(fixture::tip(rng, scale.volatile_size as u64), fixture::default_pool_id(), Default::default())
+        fragment.anchor(fixture::tip(rng, scale.volatile_size as u64), fixture::default_pool_id())
     }
 }
 
@@ -359,7 +359,7 @@ pub fn new_mixed_volatile_db(rng: &mut impl Rng, scale: &BenchScale, only: &[Sce
     (0..scale.volatile_size).for_each(|ix| {
         let mut fragment = VolatileFragment::default();
         step_fragment_mixed(&mut fragment, ix as u64, scale, Some(only));
-        db.push_back(fragment.anchor(fixture::tip(rng, ix as u64), fixture::default_pool_id(), Default::default()));
+        db.push_back(fragment.anchor(fixture::tip(rng, ix as u64), fixture::default_pool_id()));
     });
 
     db

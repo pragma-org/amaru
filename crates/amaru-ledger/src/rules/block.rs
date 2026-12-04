@@ -29,7 +29,6 @@ use thiserror::Error;
 
 use crate::{
     context::ValidationContext,
-    epoch_transition::GovernanceActivity,
     rules::transaction::{Environment, Execute, phase_one::PhaseOneError, phase_two::TagMismatch},
 };
 
@@ -204,7 +203,6 @@ pub fn execute<C, S: From<C>>(
     protocol_params: &ProtocolParameters,
     era_history: &EraHistory,
     global_parameters: &GlobalParameters,
-    governance_activity: GovernanceActivity,
     guardrail_script: Option<Hash<SCRIPT>>,
     block: &Block,
 ) -> BlockValidation<(), anyhow::Error>
@@ -252,7 +250,6 @@ where
                 protocol_params,
                 era_history,
                 global_parameters,
-                governance_activity,
                 guardrail_script,
                 TransactionPointer { slot, transaction_index: i as usize },
                 transaction,
@@ -287,7 +284,6 @@ pub fn validate_transaction<C>(
     protocol_params: &ProtocolParameters,
     era_history: &EraHistory,
     global_parameters: &GlobalParameters,
-    governance_activity: GovernanceActivity,
     guardrail_script: Option<Hash<SCRIPT>>,
     pointer: TransactionPointer,
     transaction: TransactionRef<'_>,
@@ -302,7 +298,6 @@ where
         protocol_parameters: protocol_params,
         era_history,
         global_parameters,
-        governance_activity,
         guardrail_script,
         pointer,
         mode,

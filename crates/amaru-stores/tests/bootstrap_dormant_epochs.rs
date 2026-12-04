@@ -67,6 +67,7 @@ fn bootstrap_preserves_dormant_epochs_across_utxo_import() {
                 .save(
                     &PREPROD_ERA_HISTORY,
                     &PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
+                    Default::default(),
                     None,
                     &point,
                     None,
@@ -108,6 +109,7 @@ fn bootstrap_preserves_dormant_epochs_across_utxo_import() {
                 .save(
                     &PREPROD_ERA_HISTORY,
                     &PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
+                    Default::default(),
                     None,
                     &point,
                     None,
@@ -179,10 +181,12 @@ fn dormant_epochs_do_not_revive_expired_dreps() {
         let store = RocksDB::empty(&cfg).expect("open empty store");
         {
             let context = store.create_transaction();
+            let governance_activity = GovernanceActivity { consecutive_dormant_epochs: DORMANT_EPOCHS };
             context
                 .save(
                     &PREPROD_ERA_HISTORY,
                     &PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
+                    governance_activity,
                     None,
                     &point,
                     None,
@@ -223,9 +227,7 @@ fn dormant_epochs_do_not_revive_expired_dreps() {
                     std::iter::empty(),
                 )
                 .expect("import save");
-            context
-                .set_governance_activity(GovernanceActivity { consecutive_dormant_epochs: DORMANT_EPOCHS })
-                .expect("set GovernanceActivity");
+            context.set_governance_activity(governance_activity).expect("set GovernanceActivity");
             context.commit().expect("commit");
         }
         store.next_snapshot(epoch).expect("snapshot");

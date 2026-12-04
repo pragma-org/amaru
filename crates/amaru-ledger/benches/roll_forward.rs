@@ -148,11 +148,7 @@ impl Bench {
 
         for block_height in 1..=max_height {
             let point = Point::Specific(block_height.into(), Hash::new([block_height as u8; 32]), block_height.into());
-            let result = state.forward_fragment(VolatileFragment::default().anchor(
-                point,
-                PoolId::new([0; 28]),
-                Default::default(),
-            ));
+            let result = state.forward_fragment(VolatileFragment::default().anchor(point, PoolId::new([0; 28])));
             assert!(matches!(result, Ok(())), "warming must not flush a volatile fragment");
         }
 
@@ -202,6 +198,7 @@ impl UtxoPool {
                 transaction.save(
                     &ERA_HISTORY,
                     &PROTOCOL_PARAMETERS,
+                    Default::default(),
                     None,
                     &Point::Origin,
                     None,

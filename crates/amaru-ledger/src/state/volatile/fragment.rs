@@ -17,7 +17,7 @@ use std::sync::Arc;
 use amaru_kernel::{
     Anchor, Ballot, BallotId, CertificatePointer, CompactMap, CompactSet, ConstitutionalCommitteeMemberStatus,
     Credential, DRep, DRepRegistration, Epoch, Lovelace, MemoizedTransactionOutput, Point, PoolId, PoolParams,
-    ProposalId, Slot, TransactionInput, cbor, cbor as minicbor,
+    ProposalId, Slot, TransactionInput,
 };
 
 use crate::{
@@ -76,34 +76,23 @@ pub struct VolatileFragment {
     pub votes: VoteDiff,
     pub fees: Lovelace,
     pub donations: Lovelace,
-    pub governance_activity_reset: Option<GovernanceActivityReset>,
+    pub governance_activity: GovernanceActivity,
 }
 
 impl VolatileFragment {
-    pub fn anchor(
-        mut self,
-        tip: Point,
-        issuer: PoolId,
-        GovernanceActivity { consecutive_dormant_epochs }: GovernanceActivity,
-    ) -> AnchoredVolatileFragment {
-        if consecutive_dormant_epochs > 0 && !self.proposals.is_empty() {
-            self.governance_activity_reset = Some(GovernanceActivityReset { consecutive_dormant_epochs });
-        }
+    pub fn anchor(self, tip: Point, issuer: PoolId) -> AnchoredVolatileFragment {
         AnchoredVolatileFragment { anchor: (tip, issuer), fragment: self }
     }
 }
 
 // ------------------------------------------------------------------------- GovernanceActivityReset
 
-/// Isomorphic to `GovernanceActivity`, but named differently to avoid conflating the two semantics.
-/// One (the `GovernanceActivity`) describes a current value/state, whereas this one describes a command
-/// to alter that state or value. The value they carry has different meaning.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Default, cbor::Encode, cbor::Decode, serde::Serialize, serde::Deserialize,
-)]
-pub struct GovernanceActivityReset {
-    #[n(0)]
-    pub consecutive_dormant_epochs: u32,
+/// A flag to inform a caller that the governance activity must be reset as a result of applying this
+/// fragment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum GovernanceActivityReset {
+    #[default]
+    Reset,
 }
 
 // ------------------------------------------------------------------------ AnchoredVolatileFragment
@@ -166,7 +155,7 @@ impl AnchoredVolatileFragment {
                     votes,
                     fees,
                     donations,
-                    governance_activity_reset,
+                    governance_activity,
                 },
             anchor: (tip, issuer),
         } = self;
@@ -176,7 +165,8 @@ impl AnchoredVolatileFragment {
             issuer,
             fees,
             donations,
-            governance_activity_reset,
+            governance_activity,
+            governance_activity_reset: if proposals.is_empty() { None } else { Some(GovernanceActivityReset::Reset) },
             withdrawals: withdrawals.into_iter(),
             add: store::Columns {
                 utxo: utxo.produced.into_iter().map(|(input, output)| (input, Arc::unwrap_or_clone(output))),
@@ -228,7 +218,7 @@ pub struct StoreUpdate<W, A, R> {
     pub issuer: PoolId,
     pub fees: Lovelace,
     pub donations: Lovelace,
-    // Optional expiry epochs to credit existing DReps after the end of a dormant period.
+    pub governance_activity: GovernanceActivity,
     pub governance_activity_reset: Option<GovernanceActivityReset>,
     pub withdrawals: W,
     pub add: A,

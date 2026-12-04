@@ -193,6 +193,7 @@ pub mod tests {
             context.save(
                 &PREPROD_ERA_HISTORY,
                 &PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
+                Default::default(),
                 None,
                 &point,
                 Some(&slot_leader),
@@ -333,6 +334,7 @@ pub mod tests {
         context.save(
             &PREPROD_ERA_HISTORY,
             &PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
+            Default::default(),
             None,
             &point,
             None,
@@ -364,6 +366,7 @@ pub mod tests {
         context.save(
             &PREPROD_ERA_HISTORY,
             &PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
+            Default::default(),
             None,
             &point,
             None,
@@ -394,6 +397,7 @@ pub mod tests {
         context.save(
             &PREPROD_ERA_HISTORY,
             &PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
+            Default::default(),
             None,
             &point,
             None,
@@ -437,6 +441,7 @@ pub mod tests {
         context.save(
             &PREPROD_ERA_HISTORY,
             &PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
+            Default::default(),
             None,
             &point,
             None,

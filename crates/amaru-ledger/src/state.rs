@@ -387,6 +387,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                     add,
                     remove,
                     withdrawals,
+                    governance_activity,
                     governance_activity_reset,
                 } = now_stable.into_store_update();
 
@@ -395,6 +396,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                         batch.save(
                             &self.era_history,
                             protocol_parameters,
+                            governance_activity,
                             governance_activity_reset,
                             &stable_point,
                             Some(&stable_issuer),
@@ -713,6 +715,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                 // roots on startup, from the "stable" roots (last changed after last
                 // ratification), and all the currently pending proposals.
                 self.volatile.proposals_roots().cloned().unwrap_or(db.proposals_roots().map_err(StateError::Storage)?),
+                self.governance_activity(),
                 &self.volatile,
                 db,
             )
@@ -735,6 +738,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             ctx.into_validation_context(
                 UnresolvedInputPolicy::Reject,
                 self.volatile.proposals_roots().cloned().unwrap_or(db.proposals_roots().map_err(StateError::Storage)?),
+                self.governance_activity(),
                 &volatile,
                 db,
             )
@@ -768,7 +772,6 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             self.protocol_parameters(),
             self.era_history(),
             self.global_parameters(),
-            self.governance_activity(),
             self.guardrail_script(),
             TransactionPointer { slot, transaction_index: 0 },
             transaction.tx_ref(),
@@ -843,13 +846,12 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                 self.protocol_parameters(),
                 self.era_history(),
                 self.global_parameters(),
-                self.governance_activity(),
                 self.guardrail_script(),
                 block,
             )?;
 
             // 5. Record new volatile state
-            let fragment = VolatileFragment::from(context).anchor(point, issuer, self.governance_activity());
+            let fragment = VolatileFragment::from(context).anchor(point, issuer);
             if let Some(now_stable) = BlockValidation::from(self.push_fragment(fragment))? {
                 // 6. Apply now-stable block
                 BlockValidation::from(self.apply_block(now_stable))?;
