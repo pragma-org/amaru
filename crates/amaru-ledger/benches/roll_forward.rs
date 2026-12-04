@@ -32,6 +32,7 @@ use amaru_ledger::{
     state::{State, volatile::VolatileFragment},
     store::{Columns, Store, TransactionalContext},
 };
+use amaru_ouroboros_traits::has_stake_distribution::LatestPoolSummaries;
 use amaru_stores::rocksdb::{RocksDB, RocksDBHistoricalStores, RocksDbConfig};
 use amaru_uplc::arena_pool::ArenaPool;
 use divan::{Bencher, black_box};
@@ -118,6 +119,7 @@ impl Bench {
             PROTOCOL_PARAMETERS.clone(),
             GovernanceActivity::default(),
             None,
+            LatestPoolSummaries::default(),
         );
 
         let current_height = Self::warm_volatile(&mut state);

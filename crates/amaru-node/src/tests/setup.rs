@@ -17,8 +17,7 @@ use std::sync::Arc;
 use amaru_consensus::{
     effects::{
         ConsensusMode, GenerateRandomSeed, ResourceBlockValidation, ResourceConsensusParameters, ResourceEraHistory,
-        ResourceHasStakePools, ResourcePoolSummaries, ResourceTxValidation, StakeDistributionSource,
-        ValidateHeaderEffect,
+        ResourceHasStakePools, ResourcePoolSummaries, ResourceTxValidation, ValidateHeaderEffect,
     },
     stages::test_utils::start_in_era,
 };
@@ -26,8 +25,8 @@ use amaru_kernel::{ConsensusParameters, IsHeader, NetworkName, NonEmptyVec, Tran
 use amaru_ledger::state::volatile::VolatileFragment;
 use amaru_metrics::Meter;
 use amaru_ouroboros::{
-    BaseReadChainStore, ConnectionsResource, DiagnosticChainStore, MockBlockValidator, MockCanValidateTxs, Nonces,
-    PoolSummaries, ResourceMempool, has_stake_pools::MockHasStakePools,
+    BaseReadChainStore, ConnectionsResource, DiagnosticChainStore, LatestPoolSummaries, MockBlockValidator,
+    MockCanValidateTxs, Nonces, ResourceMempool, has_stake_pools::MockHasStakePools,
 };
 use amaru_protocols::{
     manager::ManagerMessage,
@@ -251,8 +250,7 @@ fn set_resources(node_config: &NodeTestConfig, stage_graph: &mut impl StageGraph
     stage_graph.resources().put::<ResourceConsensusParameters>(cp);
     stage_graph.resources().put::<ResourceEraHistory>(era.clone());
     stage_graph.resources().put(ConsensusMode::Sync);
-    let (_, summaries) = StakeDistributionSource::new(PoolSummaries::default());
-    stage_graph.resources().put::<ResourcePoolSummaries>(summaries);
+    stage_graph.resources().put::<ResourcePoolSummaries>(LatestPoolSummaries::default());
     stage_graph.resources().put::<ResourceMempool<Transaction, VolatileFragment>>(node_config.mempool.clone());
     stage_graph.resources().put(node_config.connections.clone());
     Ok(())

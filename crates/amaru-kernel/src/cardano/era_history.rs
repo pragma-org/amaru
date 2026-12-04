@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::{
+    cmp::Ordering,
     fs::File,
     io::BufReader,
     path::Path,
@@ -25,7 +26,7 @@ use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 use crate::{
     Epoch, EraBound, EraName, EraSummary, MAINNET_GLOBAL_PARAMETERS, PREPROD_GLOBAL_PARAMETERS,
-    PREVIEW_GLOBAL_PARAMETERS, Slot,
+    PREVIEW_GLOBAL_PARAMETERS, Point, Slot,
     cardano::{era_params::EraParams, slot::SlotArithmeticError},
     cbor,
 };
@@ -571,6 +572,23 @@ impl EraHistory {
         Err(EraHistoryError::InvalidEraHistory)
     }
 
+    // NOTE: calculating current epoch from slot on block application.
+    //
+    // This is only safe provided the next_tip is within the foreseeable window. If this isn't
+    // the case, it's a clear signal of something going very wrong in the consensus/networking
+    // pipeline feeding blocks to the ledger since they'd be attempting to feed a block that is
+    // many day after the last applied block!
+    pub fn unsafe_slot_to_epoch(&self, slot: Slot) -> Epoch {
+        self.slot_to_epoch_unchecked_horizon(slot)
+            .unwrap_or_else(|e| unreachable!("impossible; failed to compute epoch from tip ({slot:?}): {e:?}"))
+    }
+
+    /// Return the Epoch for a given point.
+    /// (see the NOTE above).
+    pub fn unsafe_point_to_epoch(&self, point: Point) -> Epoch {
+        self.unsafe_slot_to_epoch(point.slot_or_default())
+    }
+
     pub fn next_epoch_first_slot(&self, epoch: Epoch, tip: &Slot) -> Result<Slot, EraHistoryError> {
         for era in &self.eras {
             if era.start.epoch > epoch {
@@ -633,6 +651,24 @@ impl EraHistory {
         let bounds = self.epoch_bounds(epoch)?;
         let elapsed = slot.elapsed_from(bounds.start)?;
         Ok(Slot::new(elapsed))
+    }
+
+    /// Return true if the slot is valid for a given epoch and inside the stability window.
+    pub fn is_stable(&self, slot: Slot) -> bool {
+        let Ok(relative_slot) = self.slot_in_epoch(slot, slot) else { return false };
+        relative_slot >= self.stability_window
+    }
+
+    /// Return true if:
+    ///
+    /// - The slot is in the stability window of the given epoch, OR
+    /// - The slot is in an epoch strictly greater that the given epoch
+    pub fn is_slot_stable_for(&self, slot: Slot, epoch: &Epoch) -> bool {
+        match self.unsafe_slot_to_epoch(slot).cmp(epoch) {
+            Ordering::Greater => true,
+            Ordering::Equal => self.is_stable(slot),
+            Ordering::Less => false,
+        }
     }
 
     /// Returns the era index (0-based) for the given slot.

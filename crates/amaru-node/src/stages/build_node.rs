@@ -19,7 +19,7 @@ use amaru_consensus::{
     effects::{
         ConsensusMode, ResourceBlockBuilderConstraints, ResourceBlockValidation, ResourceConsensusParameters,
         ResourceEraHistory, ResourceHasStakePools, ResourceMeter, ResourcePoolSummaries, ResourceTxValidation,
-        StakeDistributionSource, find_best_candidate,
+        find_best_candidate,
     },
     performance::{BlockDelayWindow, Performance},
     stages::track_peers::TrackPeersMsg,
@@ -38,15 +38,18 @@ use amaru_metrics::Meter;
 use amaru_network::{connection::TokioConnections, resolve::init_resolver};
 use amaru_observability::warn;
 use amaru_ouroboros::{
-    BaseReadChainStore, ChainStore, ConnectionsResource, PoolSummaries, ResourceMempool, StoreError as ChainStoreError,
+    BaseReadChainStore, ChainStore, ConnectionsResource, ResourceMempool, StoreError as ChainStoreError,
 };
-use amaru_ouroboros_traits::Mempool;
+use amaru_ouroboros_traits::{
+    Mempool,
+    has_stake_distribution::{LatestPoolSummaries, PoolSummaryUpdates},
+};
 use amaru_protocols::{
     manager::ManagerMessage,
     store_effects::{ResourceHeaderStore, ResourceParameters},
 };
 use amaru_pure_stage::{
-    BoxFuture, Name, StageGraph, StageGraphRunning,
+    BoxFuture, Name, Sender, StageGraph, StageGraphRunning,
     drop_guard::DropGuard,
     tokio::{TokioBuilder, TokioRunning},
     trace_buffer::TraceBuffer,
@@ -435,14 +438,15 @@ pub fn build_node(
     let chain_store = make_chain_store(config)?;
 
     // Make the ledger state and get its tip
-    let (mut state, initial_pool_summaries) =
+    let (mut state, pool_summaries) =
         make_state(&config.ledger_config, Some(with_startup_hook::<RocksDB>), chain_store.clone())?;
     state.set_observers(config.observers.clone());
     let ledger_tip = state.tip().into_owned();
     amaru_observability::info!(node::build::LEDGER_OPENED, tip = ledger_tip);
 
-    let (stake_distribution_publisher, pool_summaries) = StakeDistributionSource::new(initial_pool_summaries);
-    let max_epoch = pool_summaries.snapshot().max_epoch();
+    // Subscribe before the ledger starts, so that the forwarder below misses no new epoch.
+    let mut stake_dist_updates = pool_summaries.subscribe();
+    let max_epoch = stake_dist_updates.current_epoch();
     let protocol_version = state.protocol_version();
 
     // Production restarts drop the volatile ledger, so the chain store can be ahead of the
@@ -506,20 +510,13 @@ pub fn build_node(
     );
 
     let track_peers_sender = node_stages.track_peers_stake_dist_sender();
-    block_validator.set_on_stake_dist_updated(Arc::new(move |new_summaries| {
-        let max_epoch = new_summaries.max_epoch();
-        stake_distribution_publisher.publish(new_summaries);
-        let send = async {
-            if track_peers_sender.send(TrackPeersMsg::StakeDistUpdated(max_epoch)).await.is_err() {
-                amaru_observability::warn!(node::build::STAKE_DIST_NOTIFY_FAILED);
-            }
-        };
-        // The callback runs on the ledger thread; its join also covers notification delivery.
+    std::thread::Builder::new().name("stake-dist-notifier".to_string()).spawn(move || {
+        // `build_node` has no Tokio runtime, and its callers can run without one.
         #[expect(clippy::expect_used)]
         let rt = tokio::runtime::Builder::new_current_thread().build().expect("cannot build current thread runtime");
-        rt.block_on(send);
-    }));
-    block_validator.start_background_computations();
+        rt.block_on(forward_stake_dist_updates(stake_dist_updates, track_peers_sender));
+    })?;
+    block_validator.start();
 
     // Open a port to listen for downstream peers
     stage_builder
@@ -527,6 +524,17 @@ pub fn build_node(
         .map_err(|e| anyhow!(format!("{e:?}")))?;
 
     Ok((node_stages, pool))
+}
+
+/// Forward each new stake distribution epoch to `track_peers`, until the pool summaries are
+/// dropped. Epochs published during a send merge into one message with the latest epoch:
+/// `track_peers` reads the current summaries from the resources, so only the latest epoch matters.
+async fn forward_stake_dist_updates(mut updates: PoolSummaryUpdates, track_peers: Sender<TrackPeersMsg>) {
+    while let Some(epoch) = updates.changed_epoch().await {
+        if track_peers.send(TrackPeersMsg::StakeDistUpdated(epoch)).await.is_err() {
+            warn!(node::build::STAKE_DIST_NOTIFY_FAILED);
+        }
+    }
 }
 
 /// Parent of `tip`, used to preload forging.
@@ -553,7 +561,7 @@ fn register_resources(
     stage_graph: &mut impl StageGraph,
     chain_store: Arc<dyn ChainStore>,
     global_parameters: &GlobalParameters,
-    pool_summaries: StakeDistributionSource,
+    pool_summaries: LatestPoolSummaries,
     block_validator: Arc<BlockValidator>,
     consensus_parameters: Arc<ConsensusParameters>,
     era_history: EraHistory,
@@ -665,7 +673,7 @@ pub fn make_state(
     config: &LedgerConfig,
     on_startup: Option<StartupHook<RocksDB>>,
     chain_store: Arc<dyn BaseReadChainStore>,
-) -> anyhow::Result<(State<RocksDB, RocksDBHistoricalStores>, PoolSummaries)> {
+) -> anyhow::Result<(State<RocksDB, RocksDBHistoricalStores>, LatestPoolSummaries)> {
     let store = RocksDB::new(&config.ledger_store)
         .map_err(|error| ledger_store_error(error, StoreOpenOperation::LedgerWritable))?;
     store.set_chain_store(chain_store);

@@ -610,11 +610,15 @@ fn synthesized_snapshot_splits_stake_evenly() {
     let stakes: Vec<_> = epoch2.pools.values().map(|pool| pool.stake).collect();
     assert!(stakes.iter().all(|stake| *stake == stakes[0] && *stake > 0), "{stakes:?}");
     assert_eq!(epoch2.active_stake, stakes[0] * POOLS as u64);
-    let summaries = PoolSummaries::from(&epoch2);
+    let (epoch, pool_summaries) = epoch2.get_pool_summaries();
+    let mut summaries = PoolSummaries::new(epoch);
+    summaries.set_pool_summaries(pool_summaries);
     let slot = Slot::from(4 * network.global_parameters.epoch_length());
     for credentials in &fixture.pools {
-        let summary =
-            summaries.get_pool(slot, &credentials.pool_id(), &network.era_history).expect("lookup").expect("pool");
+        let summary = summaries
+            .get_pool_summary_for_header_verification(slot, &credentials.pool_id(), &network.era_history)
+            .expect("lookup")
+            .expect("pool");
         assert_eq!(summary.stake * POOLS as u64, summary.active_stake);
         let vrf = Hasher::<256>::hash(credentials.vrf_verification_key().as_slice());
         assert_eq!(summary.vrf, vrf);
