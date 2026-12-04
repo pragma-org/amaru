@@ -31,7 +31,7 @@ use amaru_kernel::{
 use amaru_ledger::{
     epoch_transition::GovernanceActivity,
     state::volatile::Resettable,
-    store::{Columns, EpochTransitionProgress, ReadStore, Store, TransactionalContext},
+    store::{Columns, EpochTransitionProgress, ReadStore, Store, TransactionalContext, columns::dreps},
     summary::governance::GovernanceSummary,
 };
 use amaru_stores::rocksdb::{RocksDB, RocksDBHistoricalStores, RocksDbConfig};
@@ -76,10 +76,14 @@ fn bootstrap_preserves_dormant_epochs_across_utxo_import() {
                         accounts: std::iter::empty(),
                         dreps: std::iter::once((
                             drep_key,
-                            (
-                                Resettable::Unchanged,
-                                Some(DRepRegistration { deposit: 500_000_000, registered_at, valid_until: epoch }),
-                            ),
+                            dreps::Value::Create {
+                                registration: DRepRegistration {
+                                    deposit: 500_000_000,
+                                    registered_at,
+                                    valid_until: epoch,
+                                },
+                                anchor: Resettable::Unchanged,
+                            },
                         )),
                         cc_members: std::iter::empty(),
                         proposals: std::iter::empty(),
@@ -189,25 +193,25 @@ fn dormant_epochs_do_not_revive_expired_dreps() {
                         dreps: [
                             (
                                 Credential::KeyHash(active_hash),
-                                (
-                                    Resettable::Unchanged,
-                                    Some(DRepRegistration {
+                                dreps::Value::Create {
+                                    anchor: Resettable::Unchanged,
+                                    registration: DRepRegistration {
                                         deposit: 500_000_000,
                                         registered_at,
                                         valid_until: active_raw,
-                                    }),
-                                ),
+                                    },
+                                },
                             ),
                             (
                                 Credential::KeyHash(expired_hash),
-                                (
-                                    Resettable::Unchanged,
-                                    Some(DRepRegistration {
+                                dreps::Value::Create {
+                                    anchor: Resettable::Unchanged,
+                                    registration: DRepRegistration {
                                         deposit: 500_000_000,
                                         registered_at,
                                         valid_until: expired_raw,
-                                    }),
-                                ),
+                                    },
+                                },
                             ),
                         ]
                         .into_iter(),

@@ -151,10 +151,10 @@ pub mod tests {
 
         let drep_iter = std::iter::once((
             drep_key,
-            (
-                Resettable::Set(anchor),
-                Some(DRepRegistration { deposit, registered_at, valid_until: drep_row.valid_until }),
-            ),
+            dreps::Value::Create {
+                registration: DRepRegistration { deposit, registered_at, valid_until: drep_row.valid_until },
+                anchor: Resettable::Set(anchor),
+            },
         ));
 
         // proposals (Does not generate proposal row on Windows due to stack overflow)

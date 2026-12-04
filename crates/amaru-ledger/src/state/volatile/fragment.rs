@@ -273,7 +273,13 @@ pub(crate) fn add_dreps(
     iterator: impl Iterator<Item = (Credential, Bind<Box<Anchor>, Empty, DRepRegistration>)>,
 ) -> impl Iterator<Item = (dreps::Key, dreps::Value)> {
     iterator.map(move |(credential, Bind { left: anchor, right: _, value: registration }): (_, Bind<_, Empty, _>)| {
-        (credential, (anchor, registration))
+        (
+            credential,
+            match registration {
+                None => dreps::Value::Update { anchor },
+                Some(registration) => dreps::Value::Create { registration, anchor },
+            },
+        )
     })
 }
 

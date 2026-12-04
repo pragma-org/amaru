@@ -42,7 +42,7 @@ use crate::{
     state::volatile::{DiffEpochReg, Resettable},
     store::{
         self, Store, StoreError, TransactionalContext,
-        columns::{accounts, proposals},
+        columns::{accounts, dreps, proposals},
     },
 };
 
@@ -801,7 +801,7 @@ fn import_dreps(
                 let registration =
                     DRepRegistration { deposit: state.deposit, valid_until: state.expiry, registered_at };
 
-                (credential, (Resettable::from(state.anchor), Some(registration)))
+                (credential, dreps::Value::Create { registration, anchor: Resettable::from(state.anchor) })
             }),
             cc_members: iter::empty(),
             proposals: iter::empty(),
