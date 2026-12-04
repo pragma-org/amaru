@@ -42,7 +42,7 @@ use crate::{
     state::volatile::{DiffEpochReg, Resettable},
     store::{
         self, Store, StoreError, TransactionalContext,
-        columns::{accounts, proposals},
+        columns::{accounts, dreps, proposals},
     },
 };
 
@@ -277,6 +277,7 @@ fn import_recently_unregistered_accounts(
             transaction.save(
                 era_history,
                 protocol_parameters,
+                Default::default(),
                 None,
                 point,
                 None,
@@ -677,13 +678,16 @@ fn save_point(
     transaction.save(
         era_history,
         protocol_parameters,
-        Some(governance_activity),
+        Default::default(),
+        None,
         point,
         None,
         Default::default(),
         Default::default(),
         iter::empty(),
     )?;
+
+    transaction.set_governance_activity(governance_activity)?;
 
     transaction.commit()?;
 
@@ -719,6 +723,7 @@ fn import_block_issuers(
                 era_history,
                 // TODO: Unused when storing block issuers; require API change.
                 &PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
+                GovernanceActivity::default(),
                 None,
                 // NOTE: Synthetic keys for historical issuer counts
                 //
@@ -783,6 +788,7 @@ fn import_dreps(
     transaction.save(
         era_history,
         protocol_parameters,
+        GovernanceActivity::default(),
         None,
         point,
         None,
@@ -799,7 +805,7 @@ fn import_dreps(
                 let registration =
                     DRepRegistration { deposit: state.deposit, valid_until: state.expiry, registered_at };
 
-                (credential, (Resettable::from(state.anchor), Some(registration)))
+                (credential, dreps::Value::Create { registration, anchor: Resettable::from(state.anchor) })
             }),
             cc_members: iter::empty(),
             proposals: iter::empty(),
@@ -830,6 +836,7 @@ fn import_proposals(
     transaction.save(
         era_history,
         protocol_parameters,
+        GovernanceActivity::default(),
         None,
         point,
         None,
@@ -967,6 +974,7 @@ fn import_stake_pools(
         era_history,
         // TODO: Unused when storing block issuers; require API change.
         protocol_parameters,
+        GovernanceActivity::default(),
         None,
         point,
         None,
@@ -1090,6 +1098,7 @@ fn import_constitutional_committee(
     transaction.save(
         era_history,
         protocol_parameters,
+        GovernanceActivity::default(),
         None,
         point,
         None,
@@ -1168,6 +1177,7 @@ fn import_votes(
     transaction.save(
         era_history,
         protocol_parameters,
+        GovernanceActivity::default(),
         None,
         point,
         None,

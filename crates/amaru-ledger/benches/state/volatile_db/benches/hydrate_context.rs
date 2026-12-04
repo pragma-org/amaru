@@ -57,8 +57,14 @@ impl HydrateContext {
             })
             .bench_local_values(|(db, ctx, roots)| {
                 assert!(
-                    ctx.into_validation_context(UnresolvedInputPolicy::Defer, roots, &db, &self.scenario.mock_store())
-                        .is_ok()
+                    ctx.into_validation_context(
+                        UnresolvedInputPolicy::Defer,
+                        roots,
+                        db.governance_activity(),
+                        &db,
+                        &self.scenario.mock_store()
+                    )
+                    .is_ok()
                 );
             })
     }

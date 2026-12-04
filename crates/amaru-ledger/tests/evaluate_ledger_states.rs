@@ -315,6 +315,7 @@ pub mod tests {
             proposals,
             proposals_roots,
             decoded.treasury,
+            governance_activity,
         );
 
         let arena_pool = ArenaPool::new(1, 1_024_000);
@@ -345,7 +346,6 @@ pub mod tests {
                 &protocol_parameters,
                 era_history,
                 global_parameters,
-                governance_activity,
                 decoded.constitution.guardrail_script,
                 pointer,
                 tx.tx_ref(),

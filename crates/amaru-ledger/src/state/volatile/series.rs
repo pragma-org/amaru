@@ -143,6 +143,11 @@ impl VolatileSeries {
         self.aggregate.resolve_committee_candidates()
     }
 
+    /// Returns `true` is the volatile series has observed any governance proposal.
+    pub fn has_proposals(&self) -> bool {
+        self.aggregate.has_proposals()
+    }
+
     /// Rebuild the aggregate from scratch by re-folding the surviving sequence. Only rollback uses
     /// this; stabilization retracts a single fragment off the front exactly and incrementally (see
     /// [`VolatileAggregate::remove_fragment`]).

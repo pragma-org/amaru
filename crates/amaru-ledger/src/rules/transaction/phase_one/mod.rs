@@ -132,15 +132,7 @@ where
     let _guard = span.enter();
     let mut meter = Instant::now();
 
-    let Environment {
-        arena_pool,
-        protocol_parameters,
-        era_history,
-        governance_activity,
-        guardrail_script,
-        pointer,
-        ..
-    } = *environment;
+    let Environment { arena_pool, protocol_parameters, era_history, guardrail_script, pointer, .. } = *environment;
     let mut transaction_body = transaction.body.clone();
     let transaction_id = transaction_body.tx_id();
 
@@ -214,7 +206,6 @@ where
         network,
         protocol_parameters,
         era_history,
-        governance_activity,
         pointer,
         mem::take(&mut transaction_body.certificates),
     )?;

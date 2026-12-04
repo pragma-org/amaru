@@ -42,8 +42,8 @@ pub use resettable::Resettable;
 
 pub(crate) mod fragment;
 pub use fragment::{
-    AnchoredVolatileFragment, BindError, DiffBind, DiffEpochReg, DiffSet, RegisterError, Registrations, StoreUpdate,
-    UtxoDiff, VolatileFragment,
+    AnchoredVolatileFragment, BindError, DiffBind, DiffEpochReg, DiffSet, GovernanceActivityReset, RegisterError,
+    Registrations, StoreUpdate, UtxoDiff, VolatileFragment,
 };
 
 mod series;

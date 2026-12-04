@@ -22,7 +22,10 @@ use amaru_kernel::{
 
 use crate::{
     context::ProposalState,
-    state::volatile::{Bind, Empty},
+    state::{
+        GovernanceActivity,
+        volatile::{Bind, Empty},
+    },
     store::{self, columns::*},
 };
 
@@ -73,6 +76,7 @@ pub struct VolatileFragment {
     pub votes: VoteDiff,
     pub fees: Lovelace,
     pub donations: Lovelace,
+    pub governance_activity: GovernanceActivity,
 }
 
 impl VolatileFragment {
@@ -81,7 +85,17 @@ impl VolatileFragment {
     }
 }
 
-// --------------------------------------------------------------------------- AnchoredVolatileFragment
+// ------------------------------------------------------------------------- GovernanceActivityReset
+
+/// A flag to inform a caller that the governance activity must be reset as a result of applying this
+/// fragment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum GovernanceActivityReset {
+    #[default]
+    Reset,
+}
+
+// ------------------------------------------------------------------------ AnchoredVolatileFragment
 
 /// A [`VolatileFragment`] anchored to a specific point and block issuer.
 #[derive(Debug, Clone)]
@@ -141,6 +155,7 @@ impl AnchoredVolatileFragment {
                     votes,
                     fees,
                     donations,
+                    governance_activity,
                 },
             anchor: (tip, issuer),
         } = self;
@@ -150,6 +165,8 @@ impl AnchoredVolatileFragment {
             issuer,
             fees,
             donations,
+            governance_activity,
+            governance_activity_reset: if proposals.is_empty() { None } else { Some(GovernanceActivityReset::Reset) },
             withdrawals: withdrawals.into_iter(),
             add: store::Columns {
                 utxo: utxo.produced.into_iter().map(|(input, output)| (input, Arc::unwrap_or_clone(output))),
@@ -201,6 +218,8 @@ pub struct StoreUpdate<W, A, R> {
     pub issuer: PoolId,
     pub fees: Lovelace,
     pub donations: Lovelace,
+    pub governance_activity: GovernanceActivity,
+    pub governance_activity_reset: Option<GovernanceActivityReset>,
     pub withdrawals: W,
     pub add: A,
     pub remove: R,
@@ -244,7 +263,13 @@ pub(crate) fn add_dreps(
     iterator: impl Iterator<Item = (Credential, Bind<Box<Anchor>, Empty, DRepRegistration>)>,
 ) -> impl Iterator<Item = (dreps::Key, dreps::Value)> {
     iterator.map(move |(credential, Bind { left: anchor, right: _, value: registration }): (_, Bind<_, Empty, _>)| {
-        (credential, (anchor, registration))
+        (
+            credential,
+            match registration {
+                None => dreps::Value::Update { anchor },
+                Some(registration) => dreps::Value::Create { registration, anchor },
+            },
+        )
     })
 }
 

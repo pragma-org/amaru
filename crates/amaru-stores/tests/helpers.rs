@@ -29,7 +29,10 @@ use amaru_kernel::{
 use amaru_ledger::{
     epoch_transition::GovernanceActivity,
     rules::block::BlockValidation,
-    state::{State, volatile::VolatileFragment},
+    state::{
+        State,
+        volatile::{GovernanceActivityReset, VolatileFragment},
+    },
     store::{
         Columns, EpochTransitionProgress, HistoricalStores, ReadStore, Store, StoreError, TransactionalContext,
         columns::{accounts, cc_members, dreps, pools, pots, proposals, recently_unregistered_accounts, utxo, votes},
@@ -492,7 +495,8 @@ impl<'a> TransactionalContext<'a> for MockTransaction<'a> {
         &self,
         _era_history: &EraHistory,
         _protocol_parameters: &ProtocolParameters,
-        _governance_activity: Option<GovernanceActivity>,
+        _governance_activity: GovernanceActivity,
+        _governance_activity_reset: Option<GovernanceActivityReset>,
         point: &Point,
         _issuer: Option<&pools::Key>,
         _add: Columns<

@@ -256,9 +256,6 @@ impl VolatileSequence for VolatileDB {
     }
 
     fn push_back(&mut self, item: Self::Item) {
-        // FIXME:
-        // Reset governance activity if a proposal is present.
-
         // By design, we should never be pushing to the back of the draining sequence
         self.current.push_back(item);
     }
@@ -326,28 +323,22 @@ impl VolatileDB {
     /// Obtain the latest governance activity, folding in any pending dormant-epoch bump from the
     /// volatile overlay.
     pub fn governance_activity(&self) -> GovernanceActivity {
-        let mut governance_activity = self.governance_activity;
+        let mut governance_activity = if self.draining.has_proposals() || self.current.has_proposals() {
+            GovernanceActivity { consecutive_dormant_epochs: 0 }
+        } else {
+            self.governance_activity
+        };
 
-        if self.overlay.is_dormant_epoch() {
+        if self.overlay.is_dormant_epoch() && !self.current.has_proposals() {
             governance_activity.consecutive_dormant_epochs += 1;
         }
 
         governance_activity
     }
 
-    /// Similar to [`Self::protocol_parameters_for`], we need to hold onto the governance activity at
-    /// the time of a block, and not the value at the tip (since we apply blocks with `k` blocks of
-    /// delay).
-    pub fn governance_activity_for(&self, epoch: Epoch) -> Option<GovernanceActivity> {
-        let current_epoch = self.epoch();
-
-        if epoch == current_epoch {
-            Some(self.governance_activity())
-        } else if epoch + 1 == current_epoch {
-            Some(self.governance_activity)
-        } else {
-            None
-        }
+    /// Reset cached governance activity after observing the necessary conditions.
+    pub fn reset_governance_activity(&mut self) {
+        self.governance_activity = GovernanceActivity { consecutive_dormant_epochs: 0 }
     }
 
     /// The guardrails script every proposal's policy must name, preferring the constitution
@@ -906,10 +897,6 @@ mod tests {
         );
     }
 
-    // #[test]
-    // fn recover_across_epoch_survives_a_fork_remains_in_same_epoch() {
-    // }
-
     #[test]
     fn recover_across_epoch_survives_a_fork_that_crosses_the_epoch_boundary_again() {
         // Pre-rollback: draining [10, 20] (closing epoch), current [30, 40] (opening epoch).
@@ -1100,6 +1087,60 @@ mod tests {
 
         assert_eq!(db.pop_front().map(|fragment| fragment.slot()), Some(Slot::from(30)));
         assert!(db.is_empty());
+    }
+
+    #[test]
+    fn stabilizing_a_proposal_resets_governance_activity() {
+        let initial_activity = GovernanceActivity { consecutive_dormant_epochs: 3 };
+        let mut db =
+            VolatileDB::new(Epoch::default(), PREPROD_DEFAULT_PROTOCOL_PARAMETERS.clone(), initial_activity, None);
+
+        assert_eq!(db.governance_activity(), initial_activity);
+        db.push_back(some_block_with_a_proposal(10));
+        assert_eq!(db.governance_activity(), GovernanceActivity::default());
+        db.pop_front();
+        assert_eq!(db.governance_activity(), initial_activity);
+        db.reset_governance_activity();
+        assert_eq!(db.governance_activity(), GovernanceActivity::default());
+    }
+
+    #[test]
+    fn stabilizing_a_proposal_in_draining_does_not_reset_next_dormant() {
+        let initial_activity = GovernanceActivity { consecutive_dormant_epochs: 3 };
+        let mut db =
+            VolatileDB::new(Epoch::default(), PREPROD_DEFAULT_PROTOCOL_PARAMETERS.clone(), initial_activity, None);
+
+        assert_eq!(db.governance_activity(), initial_activity);
+        db.push_back(some_block_with_a_proposal(10));
+        db.simple_transition(GovernanceUpdates {
+            is_dormant_epoch: true,
+            ..GovernanceUpdates::default(PREPROD_DEFAULT_PROTOCOL_PARAMETERS.clone())
+        });
+
+        let assert_one_consecutive_dormant_epochs = |db: &VolatileDB| {
+            assert_eq!(
+                db.governance_activity(),
+                GovernanceActivity { consecutive_dormant_epochs: 1 },
+                "proposal in draining should not impact next dormant period"
+            )
+        };
+
+        assert_one_consecutive_dormant_epochs(&db);
+        db.push_back(AnchoredVolatileFragment::fixture(20, 2));
+        assert_one_consecutive_dormant_epochs(&db);
+        db.pop_front();
+        assert_eq!(db.governance_activity(), GovernanceActivity { consecutive_dormant_epochs: 4 });
+        db.reset_governance_activity();
+        assert_one_consecutive_dormant_epochs(&db);
+    }
+
+    #[test]
+    fn stabilizing_a_non_proposal_does_not_reset_governance_activity() {
+        let activity = GovernanceActivity { consecutive_dormant_epochs: 3 };
+        let mut db = VolatileDB::new(Epoch::default(), PREPROD_DEFAULT_PROTOCOL_PARAMETERS.clone(), activity, None);
+        db.push_back(AnchoredVolatileFragment::fixture(10, 1));
+        db.pop_front();
+        assert_eq!(db.governance_activity(), activity);
     }
 
     #[test]
@@ -1548,6 +1589,10 @@ mod tests {
         }
         .unwrap();
         block
+    }
+
+    fn some_block_with_a_proposal(slot: u64) -> AnchoredVolatileFragment {
+        update_committee_block(slot, run_strategy(any::<ProposalId>()), cred(1))
     }
 
     fn update_committee_block(slot: u64, id: ProposalId, candidate: Credential) -> AnchoredVolatileFragment {

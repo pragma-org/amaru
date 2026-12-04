@@ -34,6 +34,7 @@ use crate::{
         ProposalStateSlim, ProposalsSlice, ProposalsSliceMut, RegisterError, UnregisterError, UpdateError, UtxoSlice,
         UtxoSliceMut, ValidationContext, WitnessSlice, blanket_known_scripts,
     },
+    epoch_transition::GovernanceActivity,
     state::volatile::{BindError, Existence, VolatileFragment},
 };
 
@@ -67,8 +68,10 @@ impl DefaultValidationContext {
         proposals: BTreeMap<ProposalId, ProposalStateSlim>,
         proposals_roots: ProposalsRoots,
         treasury: Lovelace,
+        governance_activity: GovernanceActivity,
     ) -> Self {
-        Self { utxo, pools, accounts, dreps, committee, proposals, proposals_roots, treasury, ..Self::default() }
+        let state = VolatileFragment { governance_activity, ..Default::default() };
+        Self { utxo, pools, accounts, dreps, committee, proposals, proposals_roots, treasury, state, ..Self::default() }
     }
 
     pub fn with_utxo(self, utxo: BTreeMap<TransactionInput, MemoizedTransactionOutput>) -> Self {
@@ -269,6 +272,10 @@ impl DRepsSlice for DefaultValidationContext {
             // untouched in-block; the block-start state
             None => self.dreps.get(credential),
         }
+    }
+
+    fn governance_activity(&self) -> GovernanceActivity {
+        self.state.governance_activity
     }
 }
 

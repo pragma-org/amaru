@@ -36,7 +36,7 @@ pub mod tests {
     #[cfg(not(target_os = "windows"))]
     use amaru_ledger::store::columns::proposals;
     use amaru_ledger::{
-        epoch_transition::{GovernanceActivity, GovernanceUpdates, pools_updates::PoolCertificates},
+        epoch_transition::{GovernanceUpdates, pools_updates::PoolCertificates},
         state::volatile::Resettable,
         store::{
             Columns, ReadStore, Store, StoreError, TransactionalContext, apply_governance_updates,
@@ -151,10 +151,10 @@ pub mod tests {
 
         let drep_iter = std::iter::once((
             drep_key,
-            (
-                Resettable::Set(anchor),
-                Some(DRepRegistration { deposit, registered_at, valid_until: drep_row.valid_until }),
-            ),
+            dreps::Value::Create {
+                registration: DRepRegistration { deposit, registered_at, valid_until: drep_row.valid_until },
+                anchor: Resettable::Set(anchor),
+            },
         ));
 
         // proposals (Does not generate proposal row on Windows due to stack overflow)
@@ -193,7 +193,8 @@ pub mod tests {
             context.save(
                 &PREPROD_ERA_HISTORY,
                 &PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
-                Some(GovernanceActivity::default()),
+                Default::default(),
+                None,
                 &point,
                 Some(&slot_leader),
                 Columns {
@@ -333,7 +334,8 @@ pub mod tests {
         context.save(
             &PREPROD_ERA_HISTORY,
             &PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
-            Some(GovernanceActivity::default()),
+            Default::default(),
+            None,
             &point,
             None,
             Columns::empty(),
@@ -364,7 +366,8 @@ pub mod tests {
         context.save(
             &PREPROD_ERA_HISTORY,
             &PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
-            Some(GovernanceActivity::default()),
+            Default::default(),
+            None,
             &point,
             None,
             Columns::empty(),
@@ -394,7 +397,8 @@ pub mod tests {
         context.save(
             &PREPROD_ERA_HISTORY,
             &PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
-            Some(GovernanceActivity::default()),
+            Default::default(),
+            None,
             &point,
             None,
             Columns::empty(),
@@ -437,7 +441,8 @@ pub mod tests {
         context.save(
             &PREPROD_ERA_HISTORY,
             &PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
-            Some(GovernanceActivity::default()),
+            Default::default(),
+            None,
             &point,
             None,
             Columns::empty(),

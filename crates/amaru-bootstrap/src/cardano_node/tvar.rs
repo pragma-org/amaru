@@ -118,6 +118,7 @@ pub(crate) fn import_utxo_from_tvar(
                     transaction.save(
                         era_history,
                         &protocol_parameters,
+                        Default::default(),
                         None,
                         point,
                         None,

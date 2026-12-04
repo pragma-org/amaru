@@ -53,8 +53,8 @@ use crate::{
     },
     startup::{StartupContext, StartupHook},
     state::volatile::{
-        AnchoredVolatileFragment, StoreUpdate, VolatileDB, VolatileFragment, VolatileMempool, VolatileSequence,
-        VolatileView,
+        AnchoredVolatileFragment, GovernanceActivityReset, StoreUpdate, VolatileDB, VolatileFragment, VolatileMempool,
+        VolatileSequence, VolatileView,
     },
     store::{HistoricalStores, ReadStore, Snapshot, Store, StoreError, TransactionalContext},
     summary::{
@@ -155,12 +155,6 @@ impl<S: Store, HS: HistoricalStores> State<S, HS> {
     /// volatile overlay.
     pub fn governance_activity(&self) -> GovernanceActivity {
         self.volatile.governance_activity()
-    }
-
-    /// Like `Self::governance_activity` but for a given epoch (must be reachable; i.e. current or
-    /// previous)
-    pub fn governance_activity_for(&self, epoch: Epoch) -> Option<GovernanceActivity> {
-        self.volatile.governance_activity_for(epoch)
     }
 
     /// The guardrails script of the enacted constitution, folding in a constitution enacted by the
@@ -385,19 +379,25 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                 });
 
                 // Persist changes for this block
-                let StoreUpdate { point: stable_point, issuer: stable_issuer, fees, donations, add, remove, withdrawals } =
-                    now_stable.into_store_update();
+                let StoreUpdate {
+                    point: stable_point,
+                    issuer: stable_issuer,
+                    fees,
+                    donations,
+                    add,
+                    remove,
+                    withdrawals,
+                    governance_activity,
+                    governance_activity_reset,
+                } = now_stable.into_store_update();
 
                 self.stable
                     .with_transaction(|batch| {
                         batch.save(
                             &self.era_history,
                             protocol_parameters,
-                            Some(self.governance_activity_for(immutable_epoch).unwrap_or_else(|| unreachable! {
-                                "invariant violation: asking governance activity for an unreachable epoch; immutable epoch = {}; volatile epoch = {}",
-                                immutable_epoch,
-                                self.epoch(),
-                            })),
+                            governance_activity,
+                            governance_activity_reset,
                             &stable_point,
                             Some(&stable_issuer),
                             add,
@@ -416,6 +416,20 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                         Ok(())
                     })
                     .map_err(StateError::Storage)?;
+
+                // NOTE: Keep volatile's governance activity in sync when storing a stable block
+                //
+                // We must keep the governance activity synchronized with the immutable state. This
+                // happens in two places:
+                //
+                // - here, when the necessary conditions yield a governance activity reset (e.g.
+                //   presence of governance proposals in the block).
+                //
+                // - when flushing an epoch overlay, influenced by the state of governance at the
+                //   beginning of the epoch.
+                if let Some(GovernanceActivityReset::Reset) = governance_activity_reset {
+                    self.volatile.reset_governance_activity()
+                }
 
                 Ok(())
             },
@@ -715,6 +729,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                 // roots on startup, from the "stable" roots (last changed after last
                 // ratification), and all the currently pending proposals.
                 self.volatile.proposals_roots().cloned().unwrap_or(db.proposals_roots().map_err(StateError::Storage)?),
+                self.governance_activity(),
                 &self.volatile,
                 db,
             )
@@ -737,6 +752,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             ctx.into_validation_context(
                 UnresolvedInputPolicy::Reject,
                 self.volatile.proposals_roots().cloned().unwrap_or(db.proposals_roots().map_err(StateError::Storage)?),
+                self.governance_activity(),
                 &volatile,
                 db,
             )
@@ -770,7 +786,6 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             self.protocol_parameters(),
             self.era_history(),
             self.global_parameters(),
-            self.governance_activity(),
             self.guardrail_script(),
             TransactionPointer { slot, transaction_index: 0 },
             transaction.tx_ref(),
@@ -845,7 +860,6 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                 self.protocol_parameters(),
                 self.era_history(),
                 self.global_parameters(),
-                self.governance_activity(),
                 self.guardrail_script(),
                 block,
             )?;

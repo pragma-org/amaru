@@ -48,43 +48,46 @@ pub fn add<DB>(
     valid_until_on_update: Epoch,
     rows: impl Iterator<Item = (Key, Value)>,
 ) -> Result<(), StoreError> {
-    for (credential, (anchor, registration)) in rows {
+    for (credential, value) in rows {
         let key = as_key(&PREFIX, credential);
 
-        // Registration already exists. Which represents one of two cases:
-        //
-        // 1. The DRep is simply updating (register is None).
-        // 2. The DRep is re-registering after a previous deregistration.
         let row = if let Some(mut row) =
             db.get_pinned(&key).map_err(|err| StoreError::Internal(err.into()))?.map(|d| unsafe_decode::<Row>(&d))
         {
-            // Re-registration
-            if let Some(DRepRegistration { deposit, registered_at, valid_until, .. }) = registration {
-                row.deposit = deposit;
-                row.registered_at = registered_at;
-                row.valid_until = valid_until;
-            } else {
-                row.valid_until = valid_until_on_update;
+            // Registration already exists. Which represents one of two cases:
+            //
+            // 1. The DRep is simply updating (register is None).
+            // 2. The DRep is re-registering after a previous deregistration.
+            match value {
+                // Re-registration
+                Value::Create { registration: DRepRegistration { deposit, registered_at, valid_until }, anchor } => {
+                    anchor.set_or_reset(&mut row.anchor);
+                    row.deposit = deposit;
+                    row.registered_at = registered_at;
+                    row.valid_until = valid_until;
+                }
+                // Update
+                Value::Update { anchor } => {
+                    anchor.set_or_reset(&mut row.anchor);
+                    row.valid_until = valid_until_on_update;
+                }
             }
-
             Some(row)
-        } else if let Some(DRepRegistration { deposit, registered_at, valid_until, .. }) = registration {
-            // Brand new registration.
-            Some(Row { deposit, registered_at, valid_until, anchor: None })
         } else {
-            // Technically impossible, sign of a logic error.
-            None
+            match value {
+                // Brand new registration.
+                Value::Create { registration: DRepRegistration { deposit, registered_at, valid_until }, anchor } => {
+                    Some(Row { deposit, registered_at, valid_until, anchor: anchor.into_option(None) })
+                }
+                // Technically impossible, sign of a logic error.
+                Value::Update { .. } => None,
+            }
         };
 
-        match row {
-            Some(mut row) => {
-                anchor.set_or_reset(&mut row.anchor);
-
-                db.put(key, as_value(row)).map_err(|err| StoreError::Internal(err.into()))?;
-            }
-            None => {
-                error!(stores::ledger::dreps::ADD, credential, reason = "registration without a deposit");
-            }
+        if let Some(row) = row {
+            db.put(key, as_value(row)).map_err(|err| StoreError::Internal(err.into()))?;
+        } else {
+            error!(stores::ledger::dreps::ADD, credential, reason = "update to non-existing drep");
         }
     }
 

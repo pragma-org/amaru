@@ -20,7 +20,10 @@ use crate::state::volatile::Resettable;
 /// Iterator used to browse rows from the DRep column. Meant to be referenced using qualified imports.
 pub type Iter<'a, 'b> = IterBorrow<'a, 'b, Key, Option<Row>>;
 
-pub type Value = (Resettable<Box<Anchor>>, Option<DRepRegistration>);
+pub enum Value {
+    Create { registration: DRepRegistration, anchor: Resettable<Box<Anchor>> },
+    Update { anchor: Resettable<Box<Anchor>> },
+}
 
 pub type Key = Credential;
 

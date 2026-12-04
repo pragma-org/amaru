@@ -137,6 +137,7 @@ impl Setup {
                 context.save(
                     &PREPROD_ERA_HISTORY,
                     &PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
+                    Default::default(),
                     None,
                     &crate::point(69_200_000),
                     None,

@@ -179,7 +179,6 @@ pub(crate) mod tests {
     use super::*;
     use crate::{
         context::{DefaultPreparationContext, DefaultValidationContext},
-        epoch_transition::GovernanceActivity,
         rules::block::{BlockValidation, InvalidBlockDetails},
         tests::{fake_input, fake_output},
     };
@@ -226,7 +225,6 @@ pub(crate) mod tests {
             &pp,
             &PREPROD_ERA_HISTORY,
             &PREPROD_GLOBAL_PARAMETERS,
-            GovernanceActivity { consecutive_dormant_epochs: 0 },
             None,
             &block,
         );

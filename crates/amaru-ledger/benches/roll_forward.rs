@@ -198,6 +198,7 @@ impl UtxoPool {
                 transaction.save(
                     &ERA_HISTORY,
                     &PROTOCOL_PARAMETERS,
+                    Default::default(),
                     None,
                     &Point::Origin,
                     None,

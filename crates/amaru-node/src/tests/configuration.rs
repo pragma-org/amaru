@@ -470,7 +470,8 @@ impl NodeTestConfig {
                 tx.save(
                     self.era_history(),
                     pp,
-                    Some(governance_activity),
+                    governance_activity,
+                    None,
                     &chain_anchor,
                     None,
                     Columns::empty(),

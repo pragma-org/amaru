@@ -21,15 +21,15 @@ use amaru_kernel::{
     Epoch,
     EraHistory,
     Lovelace,
-    // NOTE: We have to import cbor as minicbor here because we derive 'Encode' and 'Decode' traits
-    // instances for some types, and the macro rule handling that seems to be explicitly looking
-    // for 'minicbor' in scope, and not an alias of any sort...
     ProposalId,
     ProposalsRoots,
     ProposalsRootsRc,
     ProtocolParameters,
     RatificationStatus,
     cbor,
+    // NOTE: We have to import cbor as minicbor here because we derive 'Encode' and 'Decode' traits
+    // instances for some types, and the macro rule handling that seems to be explicitly looking
+    // for 'minicbor' in scope, and not an alias of any sort...
     cbor as minicbor,
 };
 use amaru_observability::{debug, info, info_span};
