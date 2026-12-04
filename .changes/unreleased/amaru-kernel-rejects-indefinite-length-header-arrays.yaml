@@ -1,0 +1,5 @@
+kind: Fixed
+body: reject headers / header bodies with an indefinite-length CBOR array.
+time: 2026-12-04T12:00:00.000000+01:00
+custom:
+    Area: amaru-kernel
