@@ -40,7 +40,7 @@ use crate::{
     store_effects::Store,
 };
 
-/// Maximum number of blocks that can be streamed for a single request
+/// Maximum number of blocks that can be streamed for a single request.
 pub const MAX_FETCHED_BLOCKS: usize = 1000;
 
 make_states!(pub Proto { Idle; Done });

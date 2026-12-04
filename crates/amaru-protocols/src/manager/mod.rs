@@ -137,8 +137,10 @@ impl ManagerMessage {
 /// terminated (the handshake will be run, sending [`crate::protocol_messages::handshake::RefuseReason::Refused`]).
 ///
 /// An inbound connection is accepted when this peer has no inbound bearer yet and the inbound
-/// cap is not full. A handshake past the cap is refused: nothing is written, and the bearer is
-/// disconnected. When a connection dies, there are no retries.
+/// cap is not full. The cap includes both live bearers and handshakes in progress, so a peer
+/// cannot fill unbounded connection-stage buffers before completing the handshake. A handshake
+/// past the cap is refused: nothing is written, and the bearer is disconnected. When a
+/// connection dies, there are no retries.
 ///
 /// An outbound connection is initiated by sending `ManagerMessage::AddPeer`. The manager makes
 /// one attempt. If it fails, the failure is written to the peer-tracking resource and the manager
@@ -272,7 +274,8 @@ pub struct ManagerConfig {
     ///
     /// Defaults to [`VersionNumber::CURRENT`] (V15). Tests pin V14 to check fallback.
     pub max_n2n_version: VersionNumber,
-    /// Live inbound bearers accepted at handshake. Further inbound handshakes are refused.
+    /// Maximum number of live or handshaking inbound bearers. Further inbound connections are
+    /// refused before a connection stage is started.
     pub max_inbound: usize,
     /// Delay after the maintenance group starts before the first share request.
     pub share_request_initial_delay: Duration,
@@ -474,9 +477,12 @@ where
     }
 
     async fn accepted(&mut self, peer: Peer, conn_id: ConnectionId, eff: &Effects<ManagerMessage>) {
-        // Remember the id before the stage runs. Duplicate detection (at most one inbound per peer)
-        // happens after handshake; extras are terminated then. The handshake itself always runs.
         if self.outstanding(conn_id) {
+            return;
+        }
+        if self.inbound_slots_used() >= self.config.max_inbound {
+            info!(protocols::manager::peer::INBOUND_REFUSED, peer, conn_id = conn_id.as_u64());
+            close_connection(eff, &peer, conn_id).await;
             return;
         }
         self.start_connection_stage(eff, peer, conn_id, ConnectionDirection::Inbound).await;
@@ -521,6 +527,11 @@ where
 
     fn outstanding(&self, conn_id: ConnectionId) -> bool {
         self.pending.contains_key(&conn_id) || self.connections.contains_key(&conn_id)
+    }
+
+    fn inbound_slots_used(&self) -> usize {
+        self.peers.values().filter(|state| state.inbound.is_some()).count()
+            + self.pending.values().filter(|pending| pending.direction == ConnectionDirection::Inbound).count()
     }
 
     #[expect(clippy::too_many_arguments)]
