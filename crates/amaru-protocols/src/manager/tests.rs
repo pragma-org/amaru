@@ -359,7 +359,7 @@ fn rejected_outbound_duplicate_death_does_not_fail_the_live_connection() {
 }
 
 #[test]
-fn inbound_handshake_is_refused_once_the_cap_is_full() {
+fn inbound_connection_is_refused_before_handshake_when_the_cap_is_full() {
     let mut sim = harness_with(ManagerConfig::default().with_max_inbound(1));
     let first = Peer::for_test(4201);
     let second = Peer::for_test(4202);
@@ -371,7 +371,6 @@ fn inbound_handshake_is_refused_once_the_cap_is_full() {
             ManagerMessage::Accepted(first, live),
             ManagerMessage::Accepted(second, extra_id),
             handshake(first, sim.connection.clone(), live, Role::Responder, false),
-            handshake(second, sim.extra.clone(), extra_id, Role::Responder, false),
         ],
     );
     sim.running.run(Run::skip_and_resolve()).assert_idle();
@@ -381,8 +380,9 @@ fn inbound_handshake_is_refused_once_the_cap_is_full() {
     assert_eq!(sim.recorder.established()[0].0.peer, first);
     assert!(sim.recorder.closed().is_empty());
     assert!(sim.connection_rx.drain().next().is_none());
-    let extra: Vec<_> = sim.extra_rx.drain().collect();
-    assert_eq!(extra, vec![ConnectionMessage::Disconnect]);
+    assert!(sim.extra_rx.drain().next().is_none());
+    let state = sim.running.get_state(&sim.manager).expect("manager idle");
+    assert!(state.pending.is_empty());
 }
 
 #[test]
