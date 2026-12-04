@@ -1,0 +1,6 @@
+kind: Added
+body: '`amaru transaction submit` sends signed CBOR to a running node via `--submit-url`. Use `--wait` to submit and confirm through a temporary node using bootstrapped local stores. Stop any other node using those stores first.'
+time: 2026-12-02T16:27:30.973733+01:00
+custom:
+    Area: amaru
+    Issues: "1706"

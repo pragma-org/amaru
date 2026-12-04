@@ -25,6 +25,7 @@ pub(crate) mod peer;
 pub(crate) mod pool;
 pub(crate) mod shell_completions;
 pub(crate) mod snapshot;
+mod temporary_node;
 pub(crate) mod transaction;
 
 #[derive(Debug, Clone)]
