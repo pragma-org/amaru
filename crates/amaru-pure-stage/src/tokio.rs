@@ -377,8 +377,15 @@ enum PriorityMessage {
     Tombstone(Box<dyn SendData>),
 }
 
+// Registers a cleanup function to remove previously inserted stage when they are dropped, to
+// prevent the registry to grow indefinitely on retries.
+fn new_senders_drop_guard(inner: Arc<TokioInner>, stage_name: Name) -> DropGuard<(), impl FnOnce(())> {
+    DropGuard::new((), move |()| {
+        inner.senders.lock().remove(&stage_name);
+    })
+}
+
 // clippy is lying, changing to async fn does not work.
-#[expect(clippy::manual_async_fn)]
 fn run_stage_boxed(
     mut state: Box<dyn SendData>,
     mut rx: Receiver<Box<dyn SendData + 'static>>,
@@ -388,11 +395,16 @@ fn run_stage_boxed(
     stage_name: Name,
     inner: Arc<TokioInner>,
 ) -> impl Future<Output = ()> + Send {
+    let cleanup_senders_on_stage_drop = new_senders_drop_guard(Arc::clone(&inner), stage_name.clone());
+
     // Trying to write this as an async fn encounters a bug
     // in the Rust compiler.
     //
     // cc <https://github.com/rust-lang/rust/issues/161658>.
     async move {
+        // Move into the async closure, executes its underlying DropGuard when it is dropped;
+        // cleaning up any inserted stage and preventing memory-leak.
+        let _cleanup = cleanup_senders_on_stage_drop;
         tracing::debug!("running stage `{stage_name}`");
 
         let effect = Arc::new(Mutex::new(None));
@@ -718,12 +730,12 @@ async fn interpreter(
                 StageResponse::Unit
             }
             StageEffect::Send(target, None, msg) => {
-                let tx = {
-                    let senders = inner.senders.lock();
-                    #[expect(clippy::expect_used)]
-                    senders.get(&target).expect("stage ref contained unknown name").clone()
-                };
-                poll_with_ingress(tx.send(msg), timers, cancel_senders, timeouts, msgs).await.ok();
+                let tx = inner.senders.lock().get(&target).cloned();
+                if let Some(tx) = tx {
+                    poll_with_ingress(tx.send(msg), timers, cancel_senders, timeouts, msgs).await.ok();
+                } else {
+                    tracing::debug!(stage = %target, "message send dropped: stage gone");
+                }
                 StageResponse::Unit
             }
             StageEffect::TrySend(target, msg) => {
@@ -1001,5 +1013,34 @@ impl StageGraphRunning for TokioRunning {
         Box::pin(async move {
             rx.wait_for(|x| *x).await.ok();
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::StageGraph;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn terminated_dynamic_stages_are_removed_from_sender_registry() {
+        let mut graph = TokioBuilder::default();
+        let root = graph.stage("root", async |count: usize, (): (), eff| {
+            let child = eff.stage("child", async |(): (), (): (), eff| eff.terminate().await).await;
+            let child = eff.wire_up(child, ()).await;
+            eff.send(&child, ()).await;
+            if count == 15 { eff.terminate().await } else { count + 1 }
+        });
+        let root = graph.wire_up(root, 0usize);
+        let input = graph.input(&root);
+        let running = graph.run(tokio::runtime::Handle::current());
+        let inner = running.inner.clone();
+
+        for _ in 0..16 {
+            let _ = input.send(()).await;
+        }
+
+        let _ = running.join().await.expect("stages should stop without panicking");
+
+        assert!(inner.senders.lock().is_empty(), "terminated stages must not remain registered");
     }
 }
