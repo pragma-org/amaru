@@ -21,8 +21,8 @@ use proptest::{
 };
 
 use crate::{
-    CostModels, DRepVotingThresholds, ExUnitPrices, ExUnits, Lovelace, PoolVotingThresholds, RationalNumber,
-    UnitRationalNumber, cbor,
+    CostModels, DRepVotingThresholds, ExUnitPrices, ExUnits, Lovelace, MonetaryExpansionRate, PoolVotingThresholds,
+    RationalNumber, TreasuryExpansionRate, cbor,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, cbor::Encode)]
@@ -50,9 +50,9 @@ pub struct ProtocolParamUpdate {
     #[n(9)]
     pub pool_pledge_influence: Option<RationalNumber>,
     #[n(10)]
-    pub expansion_rate: Option<UnitRationalNumber>,
+    pub monetary_expansion_rate: Option<MonetaryExpansionRate>,
     #[n(11)]
-    pub treasury_growth_rate: Option<UnitRationalNumber>,
+    pub treasury_expansion_rate: Option<TreasuryExpansionRate>,
     #[n(16)]
     pub min_pool_cost: Option<Lovelace>,
     #[n(17)]
@@ -109,8 +109,8 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for ProtocolParamUpdat
                     7 => st.maximum_epoch = Some(d.decode_with(ctx)?),
                     8 => st.desired_number_of_stake_pools = Some(d.decode_with(ctx)?),
                     9 => st.pool_pledge_influence = Some(d.decode_with(ctx)?),
-                    10 => st.expansion_rate = Some(d.decode_with(ctx)?),
-                    11 => st.treasury_growth_rate = Some(d.decode_with(ctx)?),
+                    10 => st.monetary_expansion_rate = Some(d.decode_with(ctx)?),
+                    11 => st.treasury_expansion_rate = Some(d.decode_with(ctx)?),
                     16 => st.min_pool_cost = Some(d.decode_with(ctx)?),
                     17 => st.ada_per_utxo_byte = Some(d.decode_with(ctx)?),
                     18 => st.cost_models_for_script_languages = Some(d.decode_with(ctx)?),
@@ -202,9 +202,9 @@ pub fn display_protocol_parameters_update(update: &ProtocolParamUpdate, prefix: 
 
     push_opt(&mut s, &mut is_first, prefix, "pool_pledge_influence", &update.pool_pledge_influence)?;
 
-    push_opt(&mut s, &mut is_first, prefix, "expansion_rate", &update.expansion_rate)?;
+    push_opt(&mut s, &mut is_first, prefix, "monetary_expansion_rate", &update.monetary_expansion_rate)?;
 
-    push_opt(&mut s, &mut is_first, prefix, "treasury_growth_rate", &update.treasury_growth_rate)?;
+    push_opt(&mut s, &mut is_first, prefix, "treasury_expansion_rate", &update.treasury_expansion_rate)?;
 
     push_opt(&mut s, &mut is_first, prefix, "min_pool_cost", &update.min_pool_cost)?;
 
@@ -326,8 +326,8 @@ impl Arbitrary for ProtocolParamUpdate {
             option::of(any::<u64>()),
             option::of(any::<Lovelace>()),
             option::of(any::<Lovelace>()),
-            option::of(any::<UnitRationalNumber>()),
-            option::of(any::<UnitRationalNumber>()),
+            option::of(any::<MonetaryExpansionRate>()),
+            option::of(any::<TreasuryExpansionRate>()),
             option::of(any::<Lovelace>()),
             option::of(any::<Lovelace>()),
             option::of(any::<ExUnitPrices>()),
@@ -367,8 +367,8 @@ impl Arbitrary for ProtocolParamUpdate {
                     minfee_b,
                     key_deposit,
                     pool_deposit,
-                    expansion_rate,
-                    treasury_growth_rate,
+                    monetary_expansion_rate,
+                    treasury_expansion_rate,
                     min_pool_cost,
                     ada_per_utxo_byte,
                     execution_costs,
@@ -403,8 +403,8 @@ impl Arbitrary for ProtocolParamUpdate {
                     maximum_epoch,
                     desired_number_of_stake_pools,
                     pool_pledge_influence,
-                    expansion_rate,
-                    treasury_growth_rate,
+                    monetary_expansion_rate,
+                    treasury_expansion_rate,
                     min_pool_cost,
                     ada_per_utxo_byte,
                     cost_models_for_script_languages,

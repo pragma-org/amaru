@@ -15,8 +15,8 @@
 use std::sync::LazyLock;
 
 use crate::{
-    CostModels, DRepVotingThresholds, ExUnitPrices, ExUnits, PROTOCOL_VERSION_10, PoolVotingThresholds,
-    ProtocolParameters, RationalNumber, UnitRationalNumber,
+    CostModels, DRepVotingThresholds, ExUnitPrices, ExUnits, MonetaryExpansionRate, PROTOCOL_VERSION_10,
+    PoolVotingThresholds, ProtocolParameters, RationalNumber, TreasuryExpansionRate, UnitRationalNumber,
 };
 
 // Cost-model vectors are defined in `cost_model.rs` and selected by protocol era.
@@ -49,9 +49,9 @@ pub static MAINNET_DEFAULT_PROTOCOL_PARAMETERS: LazyLock<ProtocolParameters> = L
     pledge_influence: RationalNumber::new(3, 10).expect("3/10 is a valid rational number"),
     optimal_stake_pools_count: 500,
     #[expect(clippy::expect_used)]
-    treasury_expansion_rate: UnitRationalNumber::new(2, 10).expect("2 <= 10"),
+    treasury_expansion_rate: TreasuryExpansionRate::new(2, 10).expect("2 <= 10"),
     #[expect(clippy::expect_used)]
-    monetary_expansion_rate: UnitRationalNumber::new(3, 1_000).expect("3 <= 1000"),
+    monetary_expansion_rate: MonetaryExpansionRate::new(3, 1_000).expect("3 <= 1000"),
     min_pool_cost: 170000000,
     collateral_percentage: 150,
     cost_models: CostModels::default_for(PROTOCOL_VERSION_10),
@@ -123,9 +123,9 @@ pub static PREPROD_DEFAULT_PROTOCOL_PARAMETERS: LazyLock<ProtocolParameters> = L
         pledge_influence: RationalNumber::new(3, 10).expect("3/10 is a valid rational number"),
         optimal_stake_pools_count: 500,
         #[expect(clippy::expect_used)]
-        treasury_expansion_rate: UnitRationalNumber::new(2, 10).expect("2 <= 10"),
+        treasury_expansion_rate: TreasuryExpansionRate::new(2, 10).expect("2 <= 10"),
         #[expect(clippy::expect_used)]
-        monetary_expansion_rate: UnitRationalNumber::new(3, 1_000).expect("3 <= 1000"),
+        monetary_expansion_rate: MonetaryExpansionRate::new(3, 1_000).expect("3 <= 1000"),
         min_pool_cost: 340000000,
         collateral_percentage: 150,
         cost_models: CostModels::default_for(PROTOCOL_VERSION_10),
@@ -198,9 +198,9 @@ pub static PREVIEW_DEFAULT_PROTOCOL_PARAMETERS: LazyLock<ProtocolParameters> = L
         pledge_influence: RationalNumber::new(3, 10).expect("3/10 is a valid rational number"),
         optimal_stake_pools_count: 500,
         #[expect(clippy::expect_used)]
-        treasury_expansion_rate: UnitRationalNumber::new(2, 10).expect("2 <= 10"),
+        treasury_expansion_rate: TreasuryExpansionRate::new(2, 10).expect("2 <= 10"),
         #[expect(clippy::expect_used)]
-        monetary_expansion_rate: UnitRationalNumber::new(3, 1_000).expect("3 <= 1000"),
+        monetary_expansion_rate: MonetaryExpansionRate::new(3, 1_000).expect("3 <= 1000"),
         min_pool_cost: 340000000,
         collateral_percentage: 150,
         cost_models: CostModels::default_for(PROTOCOL_VERSION_10),
