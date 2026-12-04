@@ -2958,6 +2958,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | `child_stopped` | `event` | info | public | A mini-protocol stage running on a connection stopped upon request | peer, conn_id, child |  |
 | `handshake_query_reply` | `event` | info | public | The handshake ended with a version query instead of a negotiation | peer, conn_id, role, version_table |  |
 | `handshake_refused` | `event` | error | public | The handshake ended without an agreed version. \`reason\` is our refusal as responder, and the peer's refusal (or why we rejected its acceptance) as initiator. | peer, conn_id, role, reason |  |
+| `inbound_idle` | `event` | warn | public | An inbound bearer had no running responder protocol for 5s and was closed. Reason ∈ {no_remote_protocol}. | peer, conn_id, reason |  |
 
 <details><summary>event: `accept_failed`</summary>
 
@@ -3006,6 +3007,16 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | `peer` | `string` | ✓ |
 | `conn_id` | `integer` | ✓ |
 | `role` | `string` | ✓ |
+| `reason` | `string` | ✓ |
+
+</details>
+
+<details><summary>event: `inbound_idle`</summary>
+
+| field | type | required |
+| --- | --- | --- |
+| `peer` | `string` | ✓ |
+| `conn_id` | `integer` | ✓ |
 | `reason` | `string` | ✓ |
 
 </details>
@@ -3365,7 +3376,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | `remote_use` | `event` | info | public | The derived remote temperature of a bearer changed. remote_use ∈ {none, maintenance, diffusion}. | peer, conn_id, remote_use |  |
 | `removed` | `event` | warn | public | A peer was removed after behaving adversarially | peer, direction, peer_state, is_static |  |
 | `resolve_failed` | `event` | warn | public | Name resolution for a bootstrap candidate failed (no viable address). | candidate, reason |  |
-| `resolved` | `event` | info | public | A selected bootstrap name resolved to a single peer, ready to dial. | candidate, origin, peer |  |
+| `resolved` | `event` | info | public | A selected bootstrap name resolved to one peer. | candidate, origin, peer |  |
 
 <details><summary>event: `add_skipped`</summary>
 

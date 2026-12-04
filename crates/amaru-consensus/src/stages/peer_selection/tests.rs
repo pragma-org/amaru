@@ -40,7 +40,14 @@ fn peer_view(
     connections: Vec<ViewConnection>,
     connect_failures: BTreeMap<Peer, ObservedAt>,
 ) -> PeerView {
-    PeerView { generation, connections, connect_failures, closes: BTreeMap::new(), uninteresting: Vec::new() }
+    PeerView {
+        generation,
+        connections,
+        connect_failures,
+        closes: BTreeMap::new(),
+        uninteresting: Vec::new(),
+        idle_closes: Vec::new(),
+    }
 }
 
 struct ViewConn(ViewConnection);
@@ -564,6 +571,150 @@ fn an_uninteresting_mark_after_rollback_demotes_for_180s() {
 }
 
 #[test]
+fn an_idle_close_holds_the_peer_off_the_next_dial() {
+    let peer = TestPrep::peer("9.9.9.9:9");
+    let mut prep = test_prep(&["9.9.9.9:9"]);
+    prep.state.target_upstream_peers = 1;
+    far_deadlines(&mut prep.state);
+    let mut view = peer_view(1, Vec::new(), BTreeMap::new());
+    view.idle_closes = vec![peer];
+    prep.scripted_view = Some(view);
+
+    let (running, _guards, _logs) = setup(&prep, PeerSelectionMsg::Tick);
+    let state = ps_state(&running);
+    assert_eq!(state.dial_holdoff.get(&PeerCandidate::from(peer)).copied(), Some(sim_t0() + UNINTERESTING_RETRY));
+    assert!(
+        !manager_sends(&running).iter().any(|msg| matches!(msg, ManagerMessage::AddPeer(dialed) if *dialed == peer))
+    );
+}
+
+fn relay() -> PeerCandidate {
+    PeerCandidate::host("relay.example".parse().unwrap(), 3001)
+}
+
+fn resolved(candidate: PeerCandidate, peer: Peer) -> PeerSelectionMsg {
+    PeerSelectionMsg::Resolved(ResolvePeerCandidateResult {
+        candidate,
+        origin: crate::performance::PeerSource::Ledger,
+        peer: Some(peer),
+    })
+}
+
+#[test]
+fn a_resolved_name_dials_when_the_peer_is_free() {
+    let peer = TestPrep::peer("9.9.9.9:9");
+    let name = relay();
+    let mut prep = test_prep(&[]);
+    prep.state.target_upstream_peers = 1;
+    far_deadlines(&mut prep.state);
+
+    let (running, _guards, _logs) = setup(&prep, resolved(name.clone(), peer));
+    let state = ps_state(&running);
+    assert_eq!(manager_sends(&running), vec![ManagerMessage::AddPeer(peer)]);
+    assert_eq!(state.bound.get(&name).copied(), Some(peer));
+    assert!(state.dial_holdoff.is_empty());
+    assert_eq!(counted_external::<crate::performance::NoteDialEffect>(&running), 1);
+}
+
+#[test]
+fn a_resolved_name_for_a_live_outbound_is_bound_without_another_dial() {
+    let peer = TestPrep::peer("9.9.9.9:9");
+    let name = relay();
+    let mut prep = test_prep(&[]);
+    prep.state.target_upstream_peers = 1;
+    far_deadlines(&mut prep.state);
+    prep.state
+        .outbound_peers
+        .insert(peer, OutboundIntent::Dialing { since: sim_t0(), candidate: PeerCandidate::from(peer) });
+
+    let (running, _guards, _logs) = setup(&prep, resolved(name.clone(), peer));
+    let state = ps_state(&running);
+    assert!(manager_sends(&running).is_empty());
+    assert_eq!(state.bound.get(&name).copied(), Some(peer));
+    assert!(state.dial_holdoff.is_empty());
+    assert_eq!(counted_external::<crate::performance::NoteDialEffect>(&running), 1);
+}
+
+#[test]
+fn a_resolved_name_for_an_idle_held_peer_is_parked_until_that_deadline() {
+    let peer = TestPrep::peer("9.9.9.9:9");
+    let name = relay();
+    let until = sim_t0() + UNINTERESTING_RETRY;
+    let mut prep = test_prep(&[]);
+    prep.state.target_upstream_peers = 1;
+    far_deadlines(&mut prep.state);
+    prep.state.dial_holdoff.insert(PeerCandidate::from(peer), until);
+
+    let (running, _guards, _logs) = setup(&prep, resolved(name.clone(), peer));
+    let state = ps_state(&running);
+    assert!(manager_sends(&running).is_empty());
+    assert!(state.bound.is_empty());
+    assert_eq!(state.dial_holdoff.get(&name).copied(), Some(until));
+    assert_eq!(state.dial_holdoff.get(&PeerCandidate::from(peer)).copied(), Some(until));
+    assert_eq!(counted_external::<crate::performance::NoteDialEffect>(&running), 0);
+}
+
+#[test]
+fn a_resolved_name_for_a_cooling_peer_is_parked_until_the_ban_ends() {
+    let peer = TestPrep::peer("9.9.9.9:9");
+    let name = relay();
+    let until = sim_t0() + Duration::from_secs(60);
+    let mut prep = test_prep(&[]);
+    prep.state.target_upstream_peers = 1;
+    far_deadlines(&mut prep.state);
+    prep.state.cooldowns.cooldown_until.insert(peer, until);
+
+    let (running, _guards, _logs) = setup(&prep, resolved(name.clone(), peer));
+    let state = ps_state(&running);
+    assert!(manager_sends(&running).is_empty());
+    assert!(state.bound.is_empty());
+    assert_eq!(state.dial_holdoff.get(&name).copied(), Some(until));
+    assert!(!state.dial_holdoff.contains_key(&PeerCandidate::from(peer)));
+    assert_eq!(counted_external::<crate::performance::NoteDialEffect>(&running), 0);
+}
+
+#[test]
+fn a_resolved_name_is_parked_until_the_later_of_ban_and_holdoff() {
+    let peer = TestPrep::peer("9.9.9.9:9");
+    let name = relay();
+    let ban = sim_t0() + Duration::from_secs(30);
+    let hold = sim_t0() + UNINTERESTING_RETRY;
+    let mut prep = test_prep(&[]);
+    prep.state.target_upstream_peers = 1;
+    far_deadlines(&mut prep.state);
+    prep.state.cooldowns.cooldown_until.insert(peer, ban);
+    prep.state.dial_holdoff.insert(PeerCandidate::from(peer), hold);
+
+    let (running, _guards, _logs) = setup(&prep, resolved(name.clone(), peer));
+    assert_eq!(ps_state(&running).dial_holdoff.get(&name).copied(), Some(hold));
+    assert!(manager_sends(&running).is_empty());
+}
+
+#[test]
+fn an_idle_close_holds_off_a_name_that_resolves_to_that_peer() {
+    let peer = TestPrep::peer("9.9.9.9:9");
+    let name = relay();
+    let mut prep = test_prep(&[]);
+    prep.state.target_upstream_peers = 1;
+    prep.peer_mix = "ledger~1".parse().expect("ledger-only mix");
+    far_deadlines(&mut prep.state);
+    prep.ledger_write = Some(BTreeSet::from([name.clone()]));
+    prep.resolve.insert(name.clone(), BTreeSet::from([peer]));
+    let mut view = peer_view(1, Vec::new(), BTreeMap::new());
+    view.idle_closes = vec![peer];
+    prep.scripted_view = Some(view);
+
+    let (running, _guards, _logs) = setup(&prep, PeerSelectionMsg::Tick);
+    let state = ps_state(&running);
+    let until = sim_t0() + UNINTERESTING_RETRY;
+    assert!(manager_sends(&running).is_empty(), "{:?}", manager_sends(&running));
+    assert!(state.bound.is_empty());
+    assert_eq!(state.dial_holdoff.get(&PeerCandidate::from(peer)).copied(), Some(until));
+    assert_eq!(state.dial_holdoff.get(&name).copied(), Some(until));
+    assert_eq!(counted_external::<crate::performance::NoteDialEffect>(&running), 0);
+}
+
+#[test]
 fn an_uninteresting_mark_for_a_gone_peer_does_nothing() {
     let peer = TestPrep::peer("5.5.5.5:5");
     let mut prep = test_prep(&[]);
@@ -615,6 +766,7 @@ fn a_repeated_close_leaves_the_refill_dial_in_flight() {
         connect_failures: BTreeMap::new(),
         closes,
         uninteresting: Vec::new(),
+        idle_closes: Vec::new(),
     };
 
     let mut prep = test_prep(&["1.1.1.1:1"]);

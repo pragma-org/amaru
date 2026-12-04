@@ -65,7 +65,7 @@ impl MiniProtocolUse {
 }
 
 /// One remote initiator protocol observed on a bearer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum RemoteProtocol {
     KeepAlive,
     PeerSharing,
@@ -210,6 +210,12 @@ pub trait PeerTracking: Send + Sync + 'static {
     /// asked for blocks. A query enqueued after [`Self::record_local_use_applied`] sees that write.
     fn may_initiate(&self) -> PeerTrackingFuture<BTreeSet<ConnectionId>>;
 
+    /// Derived remote temperature of one bearer.
+    ///
+    /// [`MiniProtocolUse::None`] when the bearer is unknown or every remote bit is clear.
+    /// A query enqueued after [`Self::record_remote_use`] sees that write.
+    fn remote_use(&self, conn_id: ConnectionId) -> PeerTrackingFuture<MiniProtocolUse>;
+
     /// One keep-alive round trip.
     fn record_keepalive_rtt(&self, peer: Peer, rtt: Duration, at: ObservedAt);
 
@@ -232,6 +238,12 @@ pub trait PeerTracking: Send + Sync + 'static {
     /// The latest mark for `peer` replaces any earlier one. The write bumps the generation peer
     /// selection watches. It does not choose the next header or block.
     fn record_uninteresting(&self, peer: Peer, conn_id: ConnectionId, after_rollback: bool, at: ObservedAt);
+
+    /// An established inbound bearer was closed because no responder protocol was running.
+    ///
+    /// The write bumps the generation peer selection watches and stays after the bearer is gone.
+    /// Selection decides whether to dial `peer` later.
+    fn record_idle_close(&self, peer: Peer, at: ObservedAt);
 
     /// Addresses to send in a share reply.
     ///

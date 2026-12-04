@@ -83,10 +83,13 @@ mod register {
         conn_id: ConnectionId,
         eff: &Effects<M>,
         tombstone: M,
+        notify: StageRef<crate::connection::ConnectionMessage>,
     ) -> StageRef<ResponderMessage> {
         let chainsync = eff.stage("chainsync-responder", responder()).await;
         let chainsync = eff.supervise(chainsync, tombstone);
-        let chainsync = eff.wire_up(chainsync, ChainSyncResponder::new(upstream, peer, conn_id, muxer.clone())).await;
+        let (state, mut stage) = ChainSyncResponder::new(upstream, peer, conn_id, muxer.clone());
+        stage.notify = Some(notify);
+        let chainsync = eff.wire_up(chainsync, (state, stage)).await;
         eff.send(
             muxer,
             MuxMessage::Register {
@@ -108,7 +111,7 @@ mod mailbox {
     use amaru_kernel::{Peer, Point};
     use amaru_ouroboros::ConnectionId;
     use amaru_pure_stage::{
-        Effect, StageGraph,
+        Effect, StageGraph, StageRef,
         simulation::{Run, SimulationBuilder},
     };
     use tokio::runtime::{Builder, Runtime};
@@ -181,6 +184,7 @@ mod mailbox {
                 ConnectionId::initial(),
                 &eff,
                 ConnectionMessage::Disconnect,
+                StageRef::blackhole(),
             )
             .await;
         });

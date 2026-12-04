@@ -2380,6 +2380,14 @@ define_schemas! {
                     required conn_id: u64
                     required child: String
                 }
+                /// An inbound bearer had no running responder protocol for 5s and was closed.
+                /// Reason ∈ {no_remote_protocol}.
+                public event INBOUND_IDLE {
+                    levels: warn
+                    required peer: %amaru_kernel::Peer
+                    required conn_id: u64
+                    required reason: String
+                }
                 /// The handshake ended without an agreed version. `reason` is our refusal as
                 /// responder, and the peer's refusal (or why we rejected its acceptance) as initiator.
                 public event HANDSHAKE_REFUSED {
@@ -2617,7 +2625,7 @@ define_schemas! {
                         required address: String
                         required reason: String
                     }
-                    /// A selected bootstrap name resolved to a single peer, ready to dial.
+                    /// A selected bootstrap name resolved to one peer.
                     public event RESOLVED {
                         levels: info
                         required candidate: String

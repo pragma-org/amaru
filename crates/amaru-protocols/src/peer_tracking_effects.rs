@@ -48,9 +48,12 @@ pub fn register_deserializers() -> DeserializerGuards {
         amaru_pure_stage::register_data_deserializer::<amaru_ouroboros::SharedPeersRecorded>().boxed(),
         amaru_pure_stage::register_data_deserializer::<RecordShareRequestServedEffect>().boxed(),
         amaru_pure_stage::register_data_deserializer::<RecordUninterestingEffect>().boxed(),
+        amaru_pure_stage::register_data_deserializer::<RecordIdleCloseEffect>().boxed(),
         amaru_pure_stage::register_data_deserializer::<QuerySharePeersEffect>().boxed(),
         amaru_pure_stage::register_data_deserializer::<Vec<SocketAddr>>().boxed(),
         amaru_pure_stage::register_data_deserializer::<MayInitiateEffect>().boxed(),
+        amaru_pure_stage::register_data_deserializer::<QueryRemoteUseEffect>().boxed(),
+        amaru_pure_stage::register_data_deserializer::<MiniProtocolUse>().boxed(),
         amaru_pure_stage::register_data_deserializer::<BTreeSet<ConnectionId>>().boxed(),
     ]
 }
@@ -111,23 +114,25 @@ impl<T> PeerTrack<'_, T> {
 
     /// Record one remote-initiator bit and emit `protocols::peer_selection::peer::REMOTE_USE`
     /// when the derived temperature changes.
+    ///
+    /// `Some(temperature)` is that new temperature. `None` means the bit was unchanged, the
+    /// bearer is unknown, or the temperature stayed the same.
     pub async fn note_remote_protocol(
         &self,
         peer: Peer,
         conn_id: ConnectionId,
         protocol: RemoteProtocol,
         active: bool,
-    ) {
+    ) -> Option<MiniProtocolUse> {
         let at = self.0.clock().await;
-        let Some(remote_use) = self.record_remote_use(peer, conn_id, protocol, active, at).await else {
-            return;
-        };
+        let remote_use = self.record_remote_use(peer, conn_id, protocol, active, at).await?;
         info!(
             protocols::peer_selection::peer::REMOTE_USE,
             peer,
             conn_id = conn_id.as_u64(),
             remote_use = remote_use.as_str(),
         );
+        Some(remote_use)
     }
 
     pub fn record_keepalive_rtt(&self, peer: Peer, rtt: Duration, at: Instant) -> BoxFuture<'static, ()> {
@@ -157,6 +162,10 @@ impl<T> PeerTrack<'_, T> {
         self.0.external(RecordUninterestingEffect { peer, conn_id, after_rollback, at })
     }
 
+    pub fn record_idle_close(&self, peer: Peer, at: Instant) -> BoxFuture<'static, ()> {
+        self.0.external(RecordIdleCloseEffect { peer, at })
+    }
+
     pub fn query_share_peers(&self, requester: Peer, amount: u8, now: Instant) -> BoxFuture<'static, Vec<SocketAddr>> {
         self.0.external(QuerySharePeersEffect { requester, amount, now })
     }
@@ -164,11 +173,30 @@ impl<T> PeerTrack<'_, T> {
     pub fn may_initiate(&self) -> BoxFuture<'static, BTreeSet<ConnectionId>> {
         self.0.external(MayInitiateEffect)
     }
+
+    /// Derived remote temperature. [`MiniProtocolUse::None`] when the bearer is unknown.
+    pub fn remote_use(&self, conn_id: ConnectionId) -> BoxFuture<'static, MiniProtocolUse> {
+        self.0.external(QueryRemoteUseEffect { conn_id })
+    }
 }
 
 /// Live bearers whose applied local use is diffusion.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MayInitiateEffect;
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct QueryRemoteUseEffect {
+    pub conn_id: ConnectionId,
+}
+
+impl ExternalEffectAPI for QueryRemoteUseEffect {
+    type Response = MiniProtocolUse;
+
+    fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
+        let tracking = require_tracking(&resources);
+        self.wrap(move |this| async move { tracking.remote_use(this.conn_id).await })
+    }
+}
 
 impl ExternalEffectAPI for MayInitiateEffect {
     type Response = BTreeSet<ConnectionId>;
@@ -345,6 +373,23 @@ impl ExternalEffectAPI for RecordUninterestingEffect {
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RecordIdleCloseEffect {
+    pub peer: Peer,
+    pub at: Instant,
+}
+
+impl ExternalEffectAPI for RecordIdleCloseEffect {
+    type Response = ();
+
+    fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
+        let tracking = require_tracking(&resources);
+        self.wrap(move |this| async move {
+            tracking.record_idle_close(this.peer, observed_at(this.at));
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct QuerySharePeersEffect {
     pub requester: Peer,
     pub amount: u8,
@@ -431,6 +476,7 @@ mod tests {
         drive(Box::new(RecordSharedPeersEffect { from: alice, addrs: vec![addr], at }));
         drive(Box::new(RecordShareRequestServedEffect { requester: alice, amount: 4, at }));
         drive(Box::new(RecordUninterestingEffect { peer: alice, conn_id: conn.conn_id, after_rollback: false, at }));
+        drive(Box::new(RecordIdleCloseEffect { peer: alice, at }));
         let response = rt.block_on(
             (Box::new(QuerySharePeersEffect { requester: alice, amount: 4, now: at }) as Box<dyn ExternalEffect>)
                 .run(resources.clone()),
@@ -445,6 +491,7 @@ mod tests {
         assert_eq!(recorder.shared_peers(), vec![(alice, vec![addr], seen)]);
         assert_eq!(recorder.share_requests(), vec![(alice, 4, seen)]);
         assert_eq!(recorder.uninteresting(), vec![(alice, conn.conn_id, false, seen)]);
+        assert_eq!(recorder.idle_closes(), vec![(alice, seen)]);
         assert_eq!(recorder.share_queries(), vec![(alice, 4, seen)]);
         assert_eq!(addrs, vec![reply]);
     }
