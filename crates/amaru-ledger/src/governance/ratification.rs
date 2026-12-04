@@ -293,7 +293,7 @@ impl<'distr> RatificationContext<'distr> {
 
                 Some(threshold == &SafeRatio::zero() || &tally() >= threshold)
             })
-            .unwrap_or(false)
+            .unwrap_or(matches!(proposal, ProposalEnum::ConstitutionalCommittee(..)))
     }
 
     fn is_accepted_by_stake_pool_operators(
@@ -417,16 +417,21 @@ mod tests {
         use std::{collections::BTreeMap, rc::Rc};
 
         use amaru_kernel::{
-            GovernanceAction, Hash, PREPROD_DEFAULT_PROTOCOL_PARAMETERS, ProposalId, ProposalPointer, ProposalsRootsRc,
-            ProtocolParamUpdate, ProtocolVersion, RatificationStatus, TransactionPointer, UnitRationalNumber,
-            safe_ratio, utils::tests::assert_strategy_sometimes_fails,
+            Ballot, DRep, Epoch, GovernanceAction, Hash, PREPROD_DEFAULT_PROTOCOL_PARAMETERS, ProposalId,
+            ProposalPointer, ProposalsRootsRc, ProtocolParamUpdate, ProtocolVersion, RatificationStatus,
+            TransactionPointer, UnitRationalNumber, Vote, Voter, safe_ratio,
+            utils::tests::{assert_strategy_sometimes_fails, run_strategy},
         };
         use proptest::{prelude::*, test_runner::RngSeed};
 
         use super::*;
         use crate::{
+            DRepState, PoolState,
             governance::ratification::{CandidateProposal, ConstitutionalCommittee, RatificationContext},
-            summary::stake_distribution::StakeDistribution,
+            summary::stake_distribution::{
+                StakeDistribution,
+                tests::{any_drep_state, any_pool_state},
+            },
         };
 
         fn proposal_id(id: u8) -> Rc<ProposalId> {
@@ -553,6 +558,75 @@ mod tests {
                     (proposal_id(3), RatificationStatus::NotRatified),
                 ])
             );
+        }
+
+        prop_compose! {
+            fn any_simple_governance_action()(governance_action in any::<GovernanceAction>()) -> GovernanceAction {
+                use GovernanceAction::*;
+
+                match governance_action {
+                    ParameterChange(_, update, guardrails) => ParameterChange(None, update, guardrails),
+                    HardForkInitiation(_, version) => HardForkInitiation(None, version),
+                    TreasuryWithdrawals(withdrawals, guardrails) => TreasuryWithdrawals(withdrawals, guardrails),
+                    NoConfidence(_) => NoConfidence(None),
+                    UpdateCommittee(_, removed, _added, quorum) => UpdateCommittee(None, removed, Default::default(), quorum),
+                    NewConstitution(_, constitution) => NewConstitution(None, constitution),
+                    Information => Information,
+                }
+            }
+        }
+
+        proptest! {
+            #[test]
+            fn can_ratify_committee_update_in_no_confidence(governance_action in any_simple_governance_action()) {
+                let pool = PoolState { stake: 100, voting_stake: 100, ..run_strategy(any_pool_state()) };
+                let pool_id = pool.parameters.id;
+                let drep = Hash::new([2; 28]);
+                let drep_state = DRepState { voting_stake: pool.voting_stake, ..run_strategy(any_drep_state(2, 2)) };
+
+                let distribution = StakeDistribution {
+                    active_stake: pool.stake,
+                    pools_voting_stake: pool.voting_stake,
+                    dreps_voting_stake: drep_state.voting_stake,
+                    pools: [(pool_id, pool)].into(),
+                    dreps: [(DRep::Key(drep), drep_state)].into(),
+                    ..Default::default()
+                };
+
+                let (proposal_id_ref, proposal) = candidate(1, 1, governance_action.clone());
+
+                let yes = || Ballot::new(Vote::Yes, None);
+
+                let mut ctx =
+                    RatificationContext {
+                        constitutional_committee: None,
+                        votes: [(
+                            *proposal_id_ref,
+                            vec![
+                                (Voter::StakePoolKey(pool_id), yes()),
+                                (Voter::DRepKey(drep), yes()),
+                            ],
+                        )].into(),
+                        ..ratification_context(&distribution)
+                    };
+
+                let (roots, _pruned_proposals) = ctx
+                    .ratify_proposals(&ERA_HISTORY, vec![(proposal_id_ref, proposal)], ProposalsRootsRc::default())
+                    .unwrap();
+
+                prop_assert_eq!(
+                    roots.constitutional_committee.is_some(),
+                    matches!(
+                        &governance_action,
+                        GovernanceAction::NoConfidence(..) | GovernanceAction::UpdateCommittee(..)
+                    ),
+                );
+
+                prop_assert_eq!(
+                    ctx.constitutional_committee.is_some(),
+                    matches!(&governance_action, GovernanceAction::UpdateCommittee(..)),
+                );
+            }
         }
 
         proptest! {
