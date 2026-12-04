@@ -92,8 +92,8 @@ impl ProtocolParameters {
         set(&mut self.stake_pool_max_retirement_epoch, u.maximum_epoch);
         set(&mut self.optimal_stake_pools_count, u.desired_number_of_stake_pools);
         set(&mut self.pledge_influence, u.pool_pledge_influence);
-        set(&mut self.treasury_expansion_rate, u.expansion_rate);
-        set(&mut self.monetary_expansion_rate, u.treasury_growth_rate);
+        set(&mut self.monetary_expansion_rate, u.monetary_expansion_rate);
+        set(&mut self.treasury_expansion_rate, u.treasury_expansion_rate);
         set(&mut self.min_pool_cost, u.min_pool_cost);
         set(&mut self.lovelace_per_utxo_byte, u.ada_per_utxo_byte);
         if let Some(cost_models) = u.cost_models_for_script_languages {
