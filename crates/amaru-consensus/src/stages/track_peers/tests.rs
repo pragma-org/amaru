@@ -14,7 +14,9 @@
 
 use std::{self, slice, time::Duration};
 
-use amaru_kernel::{BlockHeight, Epoch, EraHistory, EraName, HeaderHash, IsHeader, Peer, Point, num::CheckedSub};
+use amaru_kernel::{
+    BlockHeight, Epoch, EraHistory, EraName, Header, HeaderHash, IsHeader, Peer, Point, Slot, num::CheckedSub,
+};
 use amaru_observability::tracing::Level;
 use amaru_ouroboros::ConnectionId;
 use amaru_ouroboros_traits::{Nonces, has_stake_distribution::GetPoolError};
@@ -23,13 +25,13 @@ use amaru_protocols::{
     store_effects::GetBestChainTipEffect,
 };
 use amaru_pure_stage::{
-    Instant, assert_trace_contains, assert_trace_does_not_contain, assert_trace_no_clock,
-    simulation::running::OverrideResult, tm_send,
+    Instant, TraceMatch, assert_trace_contains, assert_trace_does_not_contain, assert_trace_no_clock,
+    simulation::running::OverrideResult, tm_external_effect_match, tm_send,
 };
 
 use crate::{
     consensus_mode::{Behind, ChainLagMonitor, PromptingHeader, tip_lateness},
-    effects::{MaxStakeEpochEffect, ValidateHeaderEffect, VolatileTipEffect},
+    effects::{MaxStakeEpochEffect, RequestPoolSummariesEffect, ValidateHeaderEffect, VolatileTipEffect},
     errors::ConsensusError,
     stages::{
         peer_selection::PeerSelectionMsg,
@@ -37,7 +39,7 @@ use crate::{
         track_peers::{
             TrackPeers, TrackPeersMsg,
             test_setup::{
-                SIM_INITIAL_CLOCK_SECS, build_store, build_store_with_nonces, ledger_recheck_schedule_id,
+                SIM_INITIAL_CLOCK_SECS, TestPrep, build_store, build_store_with_nonces, ledger_recheck_schedule_id,
                 make_block_header, new_tip, setup, setup_base, setup_base_through_one_timer,
                 setup_with_ledger_tip_until_sleeping, slot_start_to_header_micros, te_clear_peer_availability,
                 te_clock_suspend, te_get_best_chain_tip, te_get_nonces, te_header_rejected, te_load_header,
@@ -1256,9 +1258,7 @@ fn test_roll_forward_stake_dist_far_ahead_rejects() {
     let (running, _guards, mut logs) =
         setup_base(&prep.rt_handle(), state.clone(), [msg.clone()], build_store(&[]), |running| {
             running.override_external_effect::<ValidateHeaderEffect>(usize::MAX, move |_| {
-                OverrideResult::handled(Err(ValidateHeaderError::Consensus(ConsensusError::GetPoolError(
-                    GetPoolError::StakeDistributionNotAvailable(slot, Some(far_epoch)),
-                ))))
+                stake_distribution_not_available(slot, far_epoch)
             });
         });
 
@@ -1689,9 +1689,7 @@ fn test_pipelined_stake_defer_and_wake_sequence() {
             running.override_external_effect::<ValidateHeaderEffect>(usize::MAX, move |_| {
                 n += 1;
                 if n == 1 {
-                    OverrideResult::handled(Err(ValidateHeaderError::Consensus(ConsensusError::GetPoolError(
-                        GetPoolError::StakeDistributionNotAvailable(slot1, Some(target_epoch)),
-                    ))))
+                    stake_distribution_not_available(slot1, target_epoch)
                 } else {
                     OverrideResult::handled(Ok(Nonces::for_tests()))
                 }
@@ -1807,18 +1805,8 @@ fn test_redeferred_header_keeps_blocking_follow_ups() {
     let h1 = prep.headers[1].clone();
     let h2 = make_block_header(3, h1.slot().as_u64() + 1, Some(h1.hash()));
 
-    let msg1 = TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg {
-        peer,
-        conn_id: prep.conn_id,
-        handler: prep.handler.clone(),
-        msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(&h1, EraName::Conway), h1.point()),
-    });
-    let msg2 = TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg {
-        peer,
-        conn_id: prep.conn_id,
-        handler: prep.handler.clone(),
-        msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(&h2, EraName::Conway), h2.point()),
-    });
+    let msg1 = prep.roll_forward_from_upstream(&peer, &h1);
+    let msg2 = prep.roll_forward_from_upstream(&peer, &h2);
     // The first miss matches the published epoch, so the header is deferred.
     let first_target = prep.start_times.epoch.checked_sub(Epoch::ONE).unwrap();
     // The published epoch covers the first miss. Recheck retries, and the header now needs the
@@ -1843,9 +1831,7 @@ fn test_redeferred_header_keeps_blocking_follow_ups() {
             running.override_external_effect::<ValidateHeaderEffect>(usize::MAX, move |_| {
                 n += 1;
                 let target = if n == 1 { first_target } else { second_target };
-                OverrideResult::handled(Err(ValidateHeaderError::Consensus(ConsensusError::GetPoolError(
-                    GetPoolError::StakeDistributionNotAvailable(slot1, Some(target)),
-                ))))
+                stake_distribution_not_available(slot1, target)
             });
         },
     );
@@ -1880,4 +1866,159 @@ fn test_redeferred_header_keeps_blocking_follow_ups() {
         ],
     );
     assert_trace_does_not_contain(&running, &[tm_send("tp-1", "peer_selection", PeerSelectionMsg::adversarial(peer))]);
+}
+
+/// A header that waits for a stake distribution asks the ledger to prepare that distribution.
+/// A recheck that leaves the header deferred does not ask again.
+#[test]
+fn test_a_header_that_waits_for_a_stake_distribution_requests_it_once() {
+    let prep = test_prep();
+    let peer = Peer::for_test(3001);
+    let parent = &prep.headers[0];
+    let h1 = make_block_header(2, NEXT_EPOCH_SLOT, Some(parent.hash()));
+    let msg1 = prep.roll_forward_from_upstream(&peer, &h1);
+
+    let mut state = prep.state.clone();
+    state.insert_peer(peer, prep.conn_id, parent.point(), h1.point());
+
+    // The stake distribution that h1 waits for is one epoch ahead of the published epoch.
+    let published_epoch = prep.start_times.epoch.checked_sub(Epoch::TWO).unwrap();
+    let missing_epoch = prep.start_times.epoch.checked_sub(Epoch::ONE).unwrap();
+
+    let slot1 = h1.slot();
+    let parent_point = parent.point();
+
+    let (running, _guards, _logs) = setup_base_through_one_timer(
+        &prep.rt_handle(),
+        state,
+        [msg1.clone()],
+        build_store(slice::from_ref(parent)),
+        |running| {
+            // The published epoch does not change: the recheck defers h1 again.
+            running.override_external_effect::<MaxStakeEpochEffect>(usize::MAX, move |_| {
+                OverrideResult::handled(published_epoch)
+            });
+            running.override_external_effect::<ValidateHeaderEffect>(usize::MAX, move |_| {
+                stake_distribution_not_available(slot1, missing_epoch)
+            });
+            running.override_external_effect::<VolatileTipEffect>(usize::MAX, move |_| {
+                OverrideResult::handled(parent_point)
+            });
+        },
+    );
+
+    assert_trace_contains(
+        &running,
+        &[
+            te_input("tp-1", &msg1).into(),
+            request_pool_summaries_for_slot(slot1),
+            tm_state::<TrackPeers>(
+                "tp-1",
+                |s| s.deferred.len() == 1 && s.recheck_timer.is_some(),
+                "h1 is deferred, and the recheck timer is armed",
+            ),
+            te_input("tp-1", &TrackPeersMsg::RecheckLedger).into(),
+            tm_state::<TrackPeers>("tp-1", |s| s.deferred.len() == 1, "h1 is deferred again"),
+        ],
+    );
+    assert_trace_does_not_contain(
+        &running,
+        &[te_input("tp-1", &TrackPeersMsg::RecheckLedger).into(), request_pool_summaries_for_slot(slot1)],
+    );
+}
+
+/// A fork header at the ledger height, in an epoch after the epoch of the ledger tip, asks the
+/// ledger to prepare the stake distribution that it waits for.
+///
+/// ```text
+///                        epoch 0           |  epoch 1
+///                                          |
+///   parent (height 1) ──┬── ledger tip     |               ledger chain
+///                       │   (height 2)     |
+///                       │                  |
+///                       └──────────────────┼── fork header  peer chain: waits for a stake
+///                                          |   (height 2)   distribution, which the ledger
+///                                          |                must prepare
+/// ```
+#[test]
+fn test_a_fork_header_in_the_next_epoch_requests_its_stake_distribution() {
+    let prep = test_prep();
+    let peer = Peer::for_test(3001);
+    let parent = &prep.headers[0];
+    let fork_header = make_block_header(2, NEXT_EPOCH_SLOT, Some(parent.hash()));
+    let msg = prep.roll_forward_from_upstream(&peer, &fork_header);
+
+    let mut state = prep.state.clone();
+    state.insert_peer(peer, prep.conn_id, parent.point(), fork_header.point());
+
+    // The ledger has applied another child of the parent, at the height of the fork header.
+    let ledger_tip = prep.headers[1].point();
+    assert_eq!(ledger_tip.block_height(), fork_header.block_height());
+
+    let published_epoch = prep.start_times.epoch.checked_sub(Epoch::TWO).unwrap();
+    let missing_epoch = prep.start_times.epoch.checked_sub(Epoch::ONE).unwrap();
+    let slot = fork_header.slot();
+
+    let (running, _guards, _logs) = setup_base_through_one_timer(
+        &prep.rt_handle(),
+        state,
+        [msg.clone()],
+        build_store(slice::from_ref(parent)),
+        |running| {
+            running.override_external_effect::<MaxStakeEpochEffect>(usize::MAX, move |_| {
+                OverrideResult::handled(published_epoch)
+            });
+            running.override_external_effect::<ValidateHeaderEffect>(usize::MAX, move |_| {
+                stake_distribution_not_available(slot, missing_epoch)
+            });
+            running.override_external_effect::<VolatileTipEffect>(usize::MAX, move |_| {
+                OverrideResult::handled(ledger_tip)
+            });
+        },
+    );
+
+    assert_trace_contains(
+        &running,
+        &[
+            te_input("tp-1", &msg).into(),
+            request_pool_summaries_for_slot(slot),
+            tm_state::<TrackPeers>(
+                "tp-1",
+                |s| s.deferred.len() == 1 && s.recheck_timer.is_some(),
+                "the fork header is deferred, and the recheck timer is armed",
+            ),
+        ],
+    );
+}
+
+// HELPERS
+
+/// Answer a header validation with a missing stake distribution: the one of `epoch`, for a header at `slot`.
+fn stake_distribution_not_available(slot: Slot, epoch: Epoch) -> OverrideResult<ValidateHeaderEffect> {
+    OverrideResult::handled(Err(ValidateHeaderError::Consensus(ConsensusError::GetPoolError(
+        GetPoolError::StakeDistributionNotAvailable(slot, Some(epoch)),
+    ))))
+}
+
+fn request_pool_summaries_for_slot(slot: Slot) -> TraceMatch<'static> {
+    tm_external_effect_match::<RequestPoolSummariesEffect>(
+        "tp-1",
+        move |effect| *effect == RequestPoolSummariesEffect::new(slot),
+        amaru_pure_stage::Detached::Either,
+    )
+}
+
+/// The first slot of epoch 1 in the default era history: a header at this slot is past the
+/// stability window of the epoch of the test headers.
+const NEXT_EPOCH_SLOT: u64 = 86_400;
+
+impl TestPrep {
+    fn roll_forward_from_upstream(&self, peer: &Peer, header: &Header) -> TrackPeersMsg {
+        TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg {
+            peer: *peer,
+            conn_id: self.conn_id,
+            handler: self.handler.clone(),
+            msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(header, EraName::Conway), header.point()),
+        })
+    }
 }

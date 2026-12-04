@@ -23,7 +23,7 @@ use amaru_kernel::{
     safe_ratio,
 };
 use amaru_observability::info;
-use amaru_ouroboros_traits::{PoolSummaries, PoolSummary};
+use amaru_ouroboros_traits::{PoolSummaries, PoolSummary, has_stake_distribution::LatestPoolSummaries};
 use serde::ser::SerializeStruct;
 
 use crate::{
@@ -82,16 +82,43 @@ pub struct StakeDistribution {
     pub cc_update: Option<ConstitutionalCommitteeUpdate>,
 }
 
-impl From<&StakeDistribution> for PoolSummaries {
-    fn from(distr: &StakeDistribution) -> Self {
-        let mut pools: BTreeMap<PoolId, PoolSummary> = BTreeMap::new();
-        for (pid, pst) in &distr.pools {
-            pools.insert(
+impl StakeDistribution {
+    pub fn get_pool_summaries(&self) -> (Epoch, BTreeMap<PoolId, PoolSummary>) {
+        let mut summaries = BTreeMap::new();
+        for (pid, pst) in &self.pools {
+            summaries.insert(
                 *pid,
-                PoolSummary { vrf: pst.parameters.vrf, stake: pst.stake, active_stake: distr.active_stake },
+                PoolSummary { vrf: pst.parameters.vrf, stake: pst.stake, active_stake: self.active_stake },
             );
         }
-        Self::new(distr.epoch, pools)
+        (self.epoch, summaries)
+    }
+}
+
+impl From<StakeDistribution> for LatestPoolSummaries {
+    fn from(stake_distribution: StakeDistribution) -> Self {
+        Self::from(&stake_distribution)
+    }
+}
+
+impl From<&StakeDistribution> for LatestPoolSummaries {
+    fn from(stake_distribution: &StakeDistribution) -> Self {
+        LatestPoolSummaries::new(stake_distribution.into())
+    }
+}
+
+impl From<StakeDistribution> for PoolSummaries {
+    fn from(stake_distribution: StakeDistribution) -> Self {
+        Self::from(&stake_distribution)
+    }
+}
+
+impl From<&StakeDistribution> for PoolSummaries {
+    fn from(stake_distribution: &StakeDistribution) -> Self {
+        let (stake_distribution_epoch, summaries) = stake_distribution.get_pool_summaries();
+        let mut pool_summaries = PoolSummaries::new(stake_distribution_epoch);
+        pool_summaries.set_pool_summaries(summaries);
+        pool_summaries
     }
 }
 

@@ -44,8 +44,8 @@ const JOIN_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Upper bound on requests waiting for the ledger thread. Sized by counting the request
 /// producers — block validation (serialized by `SelectChain`), fork switches, mempool
-/// transaction validation, the submission API, and occasional tip or relay lookups —
-/// and doubling the estimate. Exceeding it means a producer went out of bounds, which is
+/// transaction validation, the submission API, pool summaries requests (each one waits for
+/// its reply), and occasional tip or relay lookups — and doubling the estimate. Exceeding it means a producer went out of bounds, which is
 /// treated as a bug rather than a back-pressure condition.
 const REQUEST_QUEUE_BOUND: usize = 16;
 
@@ -68,6 +68,8 @@ enum LedgerRequest {
     ),
     RegisteredRelayCandidates(oneshot::Sender<Result<BTreeSet<PeerCandidate>, BlockValidationError>>),
     BlockBuilderConstraints(oneshot::Sender<BlockBuilderConstraintsResponse>),
+    Start,
+    RequestPoolSummaries(Slot, oneshot::Sender<()>),
 }
 
 /// Worker activity reported when ledger cleanup is still pending.
@@ -82,6 +84,8 @@ pub enum LedgerThreadPhase {
     ValidatingTransaction,
     ReadingRelayCandidates,
     ReadingBlockBuilderConstraints,
+    Starting,
+    RequestedPoolSummaries,
     JoiningRewards,
     ReleasingStores,
 }
@@ -141,6 +145,14 @@ impl LedgerThreadStop {
     }
 }
 
+/// Stop the ledger thread when the ledger cannot take a snapshot or start the stake distribution
+/// and rewards computation. The ledger cannot follow the chain after this failure, and
+/// [`LedgerThreadStop::join_timeout`] reports the message.
+#[expect(clippy::panic)]
+fn stop_ledger_thread(err: impl std::fmt::Display) -> ! {
+    panic!("the ledger could not start the stake distribution and rewards computation: {err}")
+}
+
 fn panic_message(payload: Box<dyn Any + Send>) -> String {
     match payload.downcast::<String>() {
         Ok(message) => *message,
@@ -189,7 +201,7 @@ impl BlockValidator {
                     *worker_phase.lock() = LedgerThreadPhase::WaitingForRequests;
                 }
                 *worker_phase.lock() = LedgerThreadPhase::JoiningRewards;
-                ledger.state.shutdown_rewards();
+                ledger.state.cancel_tasks();
                 *worker_phase.lock() = LedgerThreadPhase::ReleasingStores;
             });
         })?;
@@ -202,6 +214,11 @@ impl BlockValidator {
     /// Shared stop-and-join handle for the ledger worker.
     pub fn thread_stop(&self) -> LedgerThreadStop {
         self.stop.clone()
+    }
+
+    /// Start any rewards and stake-distribution work eligible at the current ledger tip.
+    pub fn start(&self) {
+        self.send(LedgerRequest::Start).unwrap_or(())
     }
 
     fn send(&self, request: LedgerRequest) -> Result<(), LedgerThreadTerminated> {
@@ -307,6 +324,13 @@ impl CanValidateBlocks for BlockValidator {
     async fn volatile_tip(&self) -> Option<Point> {
         self.request(LedgerRequest::VolatileTip).await.expect("the ledger thread has terminated")
     }
+
+    #[expect(clippy::expect_used)]
+    async fn request_pool_summaries(&self, slot: Slot) {
+        self.request(|reply| LedgerRequest::RequestPoolSummaries(slot, reply))
+            .await
+            .expect("the ledger thread has terminated")
+    }
 }
 
 #[async_trait::async_trait]
@@ -359,6 +383,15 @@ impl<S: Store + Send, HS: HistoricalStores + Send + Sync + 'static> LedgerThread
                     tip: self.state.tip().into_owned(),
                     constraints: BlockBuilderConstraints::from(self.state.protocol_parameters()),
                 });
+            }
+            LedgerRequest::Start => {
+                *phase.lock() = LedgerThreadPhase::Starting;
+                self.state.start_computations().unwrap_or_else(|err| stop_ledger_thread(err));
+            }
+            LedgerRequest::RequestPoolSummaries(slot, reply) => {
+                *phase.lock() = LedgerThreadPhase::RequestedPoolSummaries;
+                self.state.request_pool_summaries(slot).unwrap_or_else(|err| stop_ledger_thread(err));
+                let _ = reply.send(());
             }
         }
     }

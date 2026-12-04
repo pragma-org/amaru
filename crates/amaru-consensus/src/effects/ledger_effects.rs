@@ -14,20 +14,21 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use amaru_kernel::{ConsensusParameters, EraHistory, Header, PeerCandidate, Point, Slot, Transaction};
+use amaru_kernel::{ConsensusParameters, Epoch, EraHistory, Header, PeerCandidate, Point, Slot, Transaction};
 use amaru_ledger::state::volatile::VolatileFragment;
 use amaru_metrics::ledger::LedgerMetrics;
 use amaru_observability::{AttachedSpan, NoParent, TraceContext, amaru::consensus::block::VALIDATE};
 use amaru_ouroboros_traits::{
     BlockValidationError, CanReadBlockBuilderConstraints, CanValidateBlocks, CanValidateTxs, FindCommonAncestorResult,
     ForkSwitchOutcome, HasStakePools, Nonces, TransactionValidationError, ValidationMode,
+    has_stake_distribution::LatestPoolSummaries,
 };
 use amaru_protocols::store_effects::ResourceHeaderStore;
 use amaru_pure_stage::{BoxFuture, Effects, ExternalEffectAPI, Resources, SendData, Void};
 use anyhow::anyhow;
 use opentelemetry::trace::FutureExt;
 
-use crate::{effects::ResourcePoolSummaries, validate_header::ValidateHeaderError};
+use crate::validate_header::ValidateHeaderError;
 
 /// Ledger operations available to a stage.
 /// This trait can have mock implementations for unit testing a stage.
@@ -64,6 +65,9 @@ pub trait LedgerOps: Send + Sync {
     /// 2025), so it should be called with care. Please cache the result, it
     /// only changes meaningfully once per epoch.
     fn registered_relay_candidates(&self) -> BoxFuture<'_, Result<BTreeSet<PeerCandidate>, BlockValidationError>>;
+
+    /// Ask the ledger to compute the pool summaries required to validate a header at `slot`.
+    fn request_pool_summaries(&self, slot: Slot) -> BoxFuture<'static, ()>;
 }
 
 /// Implementation of LedgerOps using amaru_pure_stage::Effects.
@@ -140,6 +144,10 @@ impl<S: Send + Sync + 'static> LedgerOps for Ledger<S> {
     fn registered_relay_candidates(&self) -> BoxFuture<'_, Result<BTreeSet<PeerCandidate>, BlockValidationError>> {
         self.effects.external(RegisteredRelayCandidatesEffect)
     }
+
+    fn request_pool_summaries(&self, slot: Slot) -> BoxFuture<'static, ()> {
+        self.effects.external(RequestPoolSummariesEffect::new(slot))
+    }
 }
 
 // EXTERNAL EFFECTS DEFINITIONS
@@ -151,6 +159,7 @@ pub type ResourceTxValidation = Arc<dyn CanValidateTxs<VolatileFragment> + Send 
 pub type ResourceHasStakePools = Arc<dyn HasStakePools + Send + Sync>;
 pub type ResourceEraHistory = EraHistory;
 pub type ResourceConsensusParameters = Arc<ConsensusParameters>;
+pub type ResourcePoolSummaries = LatestPoolSummaries;
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ValidateTxEffect {
@@ -394,6 +403,52 @@ impl ExternalEffectAPI for VolatileTipEffect {
                 Some(tip) => tip,
                 None => ledger.tip().await,
             }
+        })
+    }
+}
+
+/// Latest epoch whose stake distribution has been published.
+///
+/// A read of [`ResourcePoolSummaries`]. It does not call the ledger thread: the ledger publishes
+/// the stake distributions from its own threads, and stages poll this effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MaxStakeEpochEffect;
+
+impl ExternalEffectAPI for MaxStakeEpochEffect {
+    type Response = Epoch;
+
+    #[expect(clippy::expect_used)]
+    fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
+        let epoch = resources
+            .get::<ResourcePoolSummaries>()
+            .expect("MaxStakeEpochEffect requires a ResourcePoolSummaries resource")
+            .max_epoch();
+        self.wrap_sync(epoch)
+    }
+}
+
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RequestPoolSummariesEffect {
+    slot: Slot,
+}
+
+impl RequestPoolSummariesEffect {
+    pub fn new(slot: Slot) -> Self {
+        Self { slot }
+    }
+}
+
+impl ExternalEffectAPI for RequestPoolSummariesEffect {
+    type Response = ();
+
+    #[expect(clippy::expect_used)]
+    fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
+        self.wrap(|effect| async move {
+            let ledger = resources
+                .get::<ResourceBlockValidation>()
+                .expect("RequestPoolSummariesEffect requires a ResourceBlockValidation resource")
+                .clone();
+            ledger.request_pool_summaries(effect.slot).await
         })
     }
 }

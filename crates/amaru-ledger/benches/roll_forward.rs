@@ -27,6 +27,7 @@ use amaru_kernel::{
     make_header, to_cbor,
 };
 use amaru_ledger::{
+    LedgerObservers, StakeDistribution,
     epoch_transition::GovernanceActivity,
     rules::block::BlockValidation,
     state::{State, volatile::VolatileFragment},
@@ -118,7 +119,8 @@ impl Bench {
             PROTOCOL_PARAMETERS.clone(),
             GovernanceActivity::default(),
             None,
-            |_stake_dist| {},
+            StakeDistribution::default(),
+            LedgerObservers::default(),
         );
 
         let current_height = Self::warm_volatile(&mut state);

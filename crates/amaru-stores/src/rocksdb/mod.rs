@@ -386,6 +386,8 @@ impl RocksDBHistoricalStores {
 }
 
 impl HistoricalStores for RocksDBHistoricalStores {
+    type Snapshot = RocksDBSnapshot;
+
     fn prune(&self, functional_minimum: Epoch) -> Result<(), StoreError> {
         let desired_minimum = functional_minimum.saturating_sub(self.max_extra_ledger_snapshots);
 
@@ -405,7 +407,7 @@ impl HistoricalStores for RocksDBHistoricalStores {
         RocksDB::snapshots(&self.config.dir)
     }
 
-    fn for_epoch(&self, epoch: Epoch) -> Result<impl Snapshot + Send, StoreError> {
+    fn for_epoch(&self, epoch: Epoch) -> Result<Self::Snapshot, StoreError> {
         RocksDBHistoricalStores::for_epoch_with(&self.config, epoch)
     }
 }
