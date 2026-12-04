@@ -19,24 +19,24 @@
         pkgs = import nixpkgs { inherit system; };
         release = {
           x86_64-linux = {
-            archive = "amaru-10.11.20261127-linux-x86_64.tar.gz";
-            hash = "sha256-L9jR0HEWxOuA65UKLzeq8hnBKOH6vN2l5ebGZop8d2w=";
+            archive = "amaru-10.11.20261204-linux-x86_64.tar.gz";
+            hash = "sha256-9eik/NdguGM9Zgcr82/fZglO6jW4ww81Cdod1A0TKEc=";
           };
           aarch64-linux = {
-            archive = "amaru-10.11.20261127-linux-aarch64.tar.gz";
-            hash = "sha256-FCGDYsWihwm3VQzllwPRZeYxcv8HuW62IBC9/gMYyAM=";
+            archive = "amaru-10.11.20261204-linux-aarch64.tar.gz";
+            hash = "sha256-ki2QqNIH7PAvIQIGMx9gRS2lcNZE4BuVjJPToyJP8Zk=";
           };
           aarch64-darwin = {
-            archive = "amaru-10.11.20261127-macos-aarch64.tar.gz";
-            hash = "sha256-wreoOQiF3wnj1PNwn+LikyoH3r2HURM39lfxgqsWGp8=";
+            archive = "amaru-10.11.20261204-macos-aarch64.tar.gz";
+            hash = "sha256-hWDChwpdQNCKpj+Y2kM2h/kA2gTaKEmIU1X4ExKSoXI=";
           };
         }.${system};
 
         amaru = pkgs.stdenvNoCC.mkDerivation {
           pname = "amaru";
-          version = "10.11.20261127";
+          version = "10.11.20261204";
           src = pkgs.fetchurl {
-            url = "https://github.com/pragma-org/amaru/releases/download/v10.11.20261127/${release.archive}";
+            url = "https://github.com/pragma-org/amaru/releases/download/v10.11.20261204/${release.archive}";
             hash = release.hash;
           };
 

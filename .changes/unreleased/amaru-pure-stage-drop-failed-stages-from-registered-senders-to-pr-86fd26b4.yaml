@@ -1,6 +1,0 @@
-kind: Fixed
-body: drop failed stages from registered senders to prevent memory-leak on many failed retry attempts.
-time: 2026-12-04T15:11:17.084453+01:00
-custom:
-    Area: amaru-pure-stage
-    Issues: "1753"

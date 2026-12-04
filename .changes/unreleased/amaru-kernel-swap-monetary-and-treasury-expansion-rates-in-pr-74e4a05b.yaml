@@ -1,5 +1,0 @@
-kind: Fixed
-body: swap monetary and treasury expansion rates in protocol parameter updates.
-time: 2026-12-04T18:44:06.0238+01:00
-custom:
-    Area: amaru-kernel

@@ -35,6 +35,34 @@ Other guiding principles:
   ```
 -->
 
+## [v10.11.20261204](https://github.com/pragma-org/amaru/releases/tag/v10.11.20261204)
+
+### Added
+
+- **amaru**: `amaru peer probe <TARGET>... [OPTIONS]` checks TCP connect, N2N handshake (default max version 15), tip, peer-share, and optional keep-alive ping RTT. Targets are repeated arguments: `IP:PORT`, `HOSTNAME:PORT` (A/AAAA), or a bare DNS name for CIP-0155 SRV (`_cardano._tcp.<name>`). An SRV name expands to every usable record (priority order) and each resolved peer is probed. `--timeout` (default `5s`) is a per-target wall clock from TCP connect; multi-sample `--ping` adds the inter-ping gaps to that budget. `--retry` also covers step timeouts (handshake/protocol) and wall-clock expiry; each attempt gets a fresh timeout budget. Put targets before options; optional-value flags use `=` (e.g. `--ping=5`). Use `--peer-check` to handshake each shared peer on its own session; optional extras are `ping`, `tip`, and `peer-share`.
+- **amaru**: `--peers-sharing` (`AMARU_PEERS_SHARING`, default `true`) offers peer sharing in the handshake and exchanges addresses with peers. `--peers-sharing false` turns it off, for example on a block producer that only connects to its own relays: the handshake then offers sharing as disabled, so the node neither asks peers for addresses nor answers their requests. ([#1632](https://github.com/pragma-org/amaru/issues/1632))
+
+### Changed
+
+- **amaru**: removes the systematic long-lived in-memory cache of two full stake distributions in favor of an ongoing background computation for rewards and new distribution and a stake distribution resource for the consensus accessed via a dedicated effect. ([#1444](https://github.com/pragma-org/amaru/issues/1444))
+- **amaru-protocols**: handshake decode accepts legacy peer-sharing wire value `2` (`PeerSharingPrivate` on NtN v11/v12) as enabled, matching newer Haskell interop so gOuroboros/Dingo `QueryReply` tables no longer fail to decode.
+- **amaru**: `node run` shows the dashboard with `--tui` (`AMARU_TUI`, default `true`). `--no-tui` and `--tui-off` are shorthands for `--tui false`. `AMARU_TUI_OFF=true` and `AMARU_NO_TUI=true` still disable the dashboard.
+- **amaru**: Migrated from `--software-tag-off` cmdline option to `--software-tag <BOOL>` defaulting to `true`.
+
+### Fixed
+
+- **amaru-ledger**: fix the setting of the fallback DRep when a pool is retiring or changes it rewards account. ([#1344](https://github.com/pragma-org/amaru/issues/1344))
+- **amaru-ledger**: no longer rejects a block containing a phase-2 invalid transaction whose reference scripts exceed the per-transaction size limit
+- **amaru**: `peer probe` Accept sessions offer full-duplex version data and pre-buffer both mux directions (same as an outbound node), so handshakes and follow-up tip/ping/peer-share against peers that return their local `VersionData` (for example gOuroboros/Dingo) no longer fail with `version data is not the agreed record` or an immediate mux exit.
+- **amaru-ledger**: A pool that re-registers and then schedules a retirement twice, with the first retirement due at the next epoch boundary, no longer loses its re-registration.
+- **amaru-consensus / amaru-ledger / amaru-protocols**: Peer sharing no longer sends loopback or private addresses (RFC 1918, `100.64.0.0/10`, link-local, IPv6 unique local) to peers reached over a public address, and no longer accepts or dials such addresses when a public peer shares them. A local upstream such as `127.0.0.1:3001` is therefore not advertised to remote peers. Nodes that share peers over loopback or a private network still exchange those addresses with each other. Pool relays registered at a `100.64.0.0/10` address are no longer used as peer candidates. ([#1635](https://github.com/pragma-org/amaru/issues/1635))
+- **amaru-ledger**: ensures that DRep expiry is tracked correctly in the volatile DB and persisted in the immutable. This was a genuine oversight from a previous refactor that was left unaddressed. ([#1729](https://github.com/pragma-org/amaru/issues/1729))
+- **amaru-kernel**: reject headers / header bodies with an indefinite-length CBOR array.
+- **amaru-pure-stage**: drop failed stages from registered senders to prevent memory-leak on many failed retry attempts. ([#1753](https://github.com/pragma-org/amaru/issues/1753))
+- **amaru-protocols**: reject connection prior to handshake when inbound cap is met; instead of registering protocol inbound buffers for any pending connection. ([#1755](https://github.com/pragma-org/amaru/issues/1755))
+- **amaru-kernel**: swap monetary and treasury expansion rates in protocol parameter updates.
+- **amaru-ledger**: allow ratification of new committee after a state of no-confidence.
+
 ## [v10.11.20261127](https://github.com/pragma-org/amaru/releases/tag/v10.11.20261127)
 
 ### Added
