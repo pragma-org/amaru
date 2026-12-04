@@ -10,7 +10,7 @@ This page covers installing the binary, running it as a systemd service under it
 ## 1. Installing Amaru as a systemd service
 
 :::info version reference
-Amaru releases follow a calendar-based scheme (e.g. `10.11.20261127`). Always check the [releases page](https://github.com/pragma-org/amaru/releases) for the latest version before installing. Amaru is still in an exploratory phase, so expect frequent releases and occasional breaking changes.
+Amaru releases follow a calendar-based scheme (e.g. `10.11.20261204`). Always check the [releases page](https://github.com/pragma-org/amaru/releases) for the latest version before installing. Amaru is still in an exploratory phase, so expect frequent releases and occasional breaking changes.
 :::
 
 For production use, run amaru under systemd so it restarts automatically on failure or reboot.
@@ -21,14 +21,14 @@ The **Debian / RPM package** is the recommended path as it installs a dedicated 
 
 **Debian/Ubuntu:**
 ```bash
-VERSION=10.11.20261127 ARCH=x86_64  # check releases page for latest; also available for aarch64
+VERSION=10.11.20261204 ARCH=x86_64  # check releases page for latest; also available for aarch64
 curl -fsSL -o amaru-$VERSION-linux-$ARCH.deb "https://github.com/pragma-org/amaru/releases/download/v$VERSION/amaru-$VERSION-linux-$ARCH.deb"
 sudo apt install ./amaru-$VERSION-linux-$ARCH.deb
 ```
 
 **Fedora/RHEL/CentOS:**
 ```bash
-VERSION=10.11.20261127 ARCH=x86_64  # check releases page for latest; also available for aarch64
+VERSION=10.11.20261204 ARCH=x86_64  # check releases page for latest; also available for aarch64
 curl -fsSL -o amaru-$VERSION-linux-$ARCH.rpm "https://github.com/pragma-org/amaru/releases/download/v$VERSION/amaru-$VERSION-linux-$ARCH.rpm"
 sudo dnf install ./amaru-$VERSION-linux-$ARCH.rpm
 ```
@@ -89,7 +89,7 @@ AMARU_LOG_JSON=true
 # <mainnet|preprod|preview|testnet_<U32>> Target Cardano network.
 AMARU_NETWORK="mainnet"
 
-# <FILEPATH> Operational certificate, as an unencrypted cardano-cli `node.cert` text envelope.
+# <FILEPATH> Operational certificate, as binary CBOR or a legacy cardano-cli `node.cert` text envelope.
 # AMARU_OPERATOR_CERT=
 
 # <FILEPATH> KES signing key, as raw bytes (legacy cardano-cli `kes.skey` text envelopes are also accepted).
@@ -452,3 +452,5 @@ Best practice is to back up `--db-chain`/`--db-ledger` before upgrading across a
 :::warning
 When using the CLI directly, `AMARU_DB_CHAIN_AUTOMATIC_MIGRATION` defaults to `false`, so if a db migration is needed, Amaru won't start and will ask to use `--db-chain-automatic-migration` in order to perform the upgrade.
 :::
+
+To forge blocks with this node, continue to [Block Producer](06-amaru-block-producer.md).
