@@ -100,6 +100,6 @@ protocol version (`11.4374593`), the minor alone (`4374593`), or the minor in he
   identifies both Amaru and its underlying release version.
 
 - An operator who does not want to disclose their software passes
-  `--software-tag-off` to `amaru node run`, or sets
-  `AMARU_SOFTWARE_TAG_OFF=true`. Amaru then writes the CIP-0203 opt-out value:
+  `--software-tag false` to `amaru node run`, or sets
+  `AMARU_SOFTWARE_TAG=false`. Amaru then writes the CIP-0203 opt-out value:
   a minor of `255`, with no payload.

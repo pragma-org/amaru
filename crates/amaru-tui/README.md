@@ -1,8 +1,8 @@
 # Amaru TUI
 
 `amaru-tui` is the terminal UI used by Amaru when running in an interactive
-terminal. It is launched automatically by `amaru node run` when `--tui-off` is
-not set.
+terminal. It is launched automatically by `amaru node run` unless `--tui=false` is
+set.
 
 The architectural rationale lives in
 [EDR 030](../../engineering-decision-records/030-embedded-terminal-observability-ui.md).

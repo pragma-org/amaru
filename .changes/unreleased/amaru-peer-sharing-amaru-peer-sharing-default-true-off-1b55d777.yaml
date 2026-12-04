@@ -1,0 +1,7 @@
+kind: Added
+body: >-
+  `--peers-sharing` (`AMARU_PEERS_SHARING`, default `true`) offers peer sharing in the handshake and exchanges addresses with peers. `--peers-sharing false` turns it off, for example on a block producer that only connects to its own relays: the handshake then offers sharing as disabled, so the node neither asks peers for addresses nor answers their requests.
+time: 2026-12-02T18:00:00Z
+custom:
+    Area: amaru
+    Issues: "1632"

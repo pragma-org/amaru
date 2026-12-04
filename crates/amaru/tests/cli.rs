@@ -219,6 +219,8 @@ fn node_run_help_uses_canonical_option_names() -> anyhow::Result<()> {
     assert!(node_run_help.contains("--peer"), "node run should accept --peer");
     assert!(node_run_help.contains("--peers-snapshot"), "node run should accept --peers-snapshot");
     assert!(node_run_help.contains("AMARU_PEERS_SNAPSHOT"), "node run should show AMARU_PEERS_SNAPSHOT");
+    assert!(node_run_help.contains("--software-tag"), "node run should accept --software-tag");
+    assert!(!node_run_help.contains("--software-tag-off"), "node run help should hide --software-tag-off");
     assert!(!node_run_help.contains("--listen-address"), "node run help should hide deprecated aliases");
     assert!(!node_run_help.contains("--peer-address"), "node run help should hide deprecated aliases");
     assert!(!node_run_help.contains("--peer-snapshot"), "node run help should hide deprecated aliases");

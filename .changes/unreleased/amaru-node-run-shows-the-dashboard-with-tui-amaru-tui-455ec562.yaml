@@ -1,0 +1,6 @@
+kind: Changed
+body: >-
+  `node run` shows the dashboard with `--tui` (`AMARU_TUI`, default `true`). `--no-tui` and `--tui-off` are shorthands for `--tui false`. `AMARU_TUI_OFF=true` and `AMARU_NO_TUI=true` still disable the dashboard.
+time: 2026-12-02T18:00:00Z
+custom:
+    Area: amaru
