@@ -23,12 +23,13 @@ pub trait BaseReadChainStore: Send + Sync {
     fn load_header(&self, hash: &HeaderHash) -> Option<Header>;
 
     /// Find an intersection in imported immutable history, without changing consensus membership.
-    fn find_historical_intersect(&self, _point: NetworkPoint) -> Option<Point> {
+    /// The input slot and hash identify the block. The returned height comes from its header.
+    fn find_historical_intersect(&self, _point: Point) -> Option<Point> {
         None
     }
 
     /// Serve the successor of an immutable-history pointer, or return `None` if it is not in history.
-    fn next_historical_header(&self, _pointer: NetworkPoint) -> Result<Option<(Point, HeaderContent)>, StoreError> {
+    fn next_historical_header(&self, _pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError> {
         Ok(None)
     }
 
@@ -102,11 +103,11 @@ impl BaseReadChainStore for Box<dyn BaseReadChainStore + '_> {
         self.as_ref().load_header(hash)
     }
 
-    fn find_historical_intersect(&self, point: NetworkPoint) -> Option<Point> {
+    fn find_historical_intersect(&self, point: Point) -> Option<Point> {
         self.as_ref().find_historical_intersect(point)
     }
 
-    fn next_historical_header(&self, pointer: NetworkPoint) -> Result<Option<(Point, HeaderContent)>, StoreError> {
+    fn next_historical_header(&self, pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError> {
         self.as_ref().next_historical_header(pointer)
     }
 
