@@ -33,8 +33,8 @@ use crate::{
     peer_sharing::{PeerSharingMessage, register_peer_sharing_initiator, register_peer_sharing_responder},
     peer_tracking_effects::PeerTrack,
     protocol::{
-        Erased, Inputs, PROTO_HANDSHAKE, PROTO_N2N_BLOCK_FETCH, PROTO_N2N_CHAIN_SYNC, PROTO_N2N_KEEP_ALIVE,
-        PROTO_N2N_PEER_SHARE, PROTO_N2N_TX_SUB, ProtocolId, Role, ingress_limit,
+        Inputs, PROTO_HANDSHAKE, PROTO_N2N_BLOCK_FETCH, PROTO_N2N_CHAIN_SYNC, PROTO_N2N_KEEP_ALIVE,
+        PROTO_N2N_PEER_SHARE, PROTO_N2N_TX_SUB, Role, early_mini_protocol_buffers, ingress_limit,
     },
     protocol_messages::{
         handshake::HandshakeResult, version_data::VersionData, version_number::VersionNumber,
@@ -340,26 +340,6 @@ async fn notify_chainsync_terminated<MempoolState>(params: &Params<MempoolState>
     .await;
 }
 
-/// Protocols whose bytes the mux holds until `Register` installs the handler.
-///
-/// A responder always serves. An initiator serves when it advertises full duplex, which is
-/// the case for every connection this node opens. Peer sharing is included when this side
-/// advertises it. Each direction asks [`ingress_limit`] for its own protocol id (the responder
-/// bit included). Any protocol id absent from this list still fails the connection.
-fn early_mini_protocol_buffers(advertisable: bool) -> Vec<(ProtocolId<Erased>, usize)> {
-    let mut both =
-        vec![PROTO_HANDSHAKE, PROTO_N2N_CHAIN_SYNC, PROTO_N2N_BLOCK_FETCH, PROTO_N2N_TX_SUB, PROTO_N2N_KEEP_ALIVE];
-    if advertisable {
-        both.push(PROTO_N2N_PEER_SHARE);
-    }
-    let mut buffers = Vec::with_capacity(both.len() * 2);
-    for id in both {
-        buffers.push((id.erase(), ingress_limit(id)));
-        buffers.push((id.responder().erase(), ingress_limit(id.responder())));
-    }
-    buffers
-}
-
 async fn do_initialize<MempoolState>(
     Params { conn_id, role, magic, peer, config, .. }: &Params<MempoolState>,
     eff: Effects<ConnectionMessage>,
@@ -369,7 +349,7 @@ where
 {
     let peer = *peer;
     // Same flags as the version table below. A responder always serves; an initiator serves
-    // when it advertises full duplex. Those are the protocols the mux may hold before `Register`.
+    // when it advertises full duplex. The mux holds opening requests until `Register`.
     let initiator_only = false;
     let advertisable = config.peer_sharing;
     let muxer = eff.stage_with_mailbox_size("mux", mux::stage, mux::MUX_MAILBOX_SIZE).await;
@@ -871,33 +851,6 @@ mod tests {
 
     use super::*;
     use crate::protocol_messages::version_data::PeerSharing;
-
-    /// Limits installed for each mini-protocol id, initiator and responder.
-    ///
-    /// These are the mux ingress sizes from ouroboros-network `maximumIngressQueue`
-    /// (network-spec table 3.15; handshake is the 4×1440 transmission unit). The
-    /// assertion goes through [`early_mini_protocol_buffers`], which is what the mux
-    /// is constructed with — not a second copy of that table.
-    #[test]
-    fn ingress_limit_for_each_protocol_and_role() {
-        let buffers = early_mini_protocol_buffers(true);
-        let installed = |id: ProtocolId<Erased>| -> usize {
-            buffers.iter().find(|(proto, _)| *proto == id).map(|(_, n)| *n).expect("protocol is buffered")
-        };
-        for (id, expected) in [
-            (PROTO_HANDSHAKE, 5_760usize),
-            (PROTO_N2N_CHAIN_SYNC, 462_000),
-            (PROTO_N2N_BLOCK_FETCH, 23_068_694),
-            (PROTO_N2N_TX_SUB, 721_424),
-            (PROTO_N2N_KEEP_ALIVE, 1_408),
-            (PROTO_N2N_PEER_SHARE, 5_760),
-        ] {
-            assert_eq!(ingress_limit(id), expected, "initiator {id}");
-            assert_eq!(ingress_limit(id.responder()), expected, "responder {}", id.responder());
-            assert_eq!(installed(id.erase()), ingress_limit(id), "early initiator {id}");
-            assert_eq!(installed(id.responder().erase()), ingress_limit(id.responder()), "early responder {id}");
-        }
-    }
 
     #[test]
     fn test_fetch_blocks_in_initial_state_reschedules() {
