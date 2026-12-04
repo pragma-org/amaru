@@ -20,8 +20,8 @@ use amaru_kernel::{
 use amaru_observability::TraceContext;
 use amaru_ouroboros::ConnectionId;
 use amaru_ouroboros_traits::{
-    BaseReadChainStore, MockBlockValidator, Nonces, WriteChainStore, has_stake_pools::MockHasStakePools,
-    in_memory_chain_store::InMemoryChainStore,
+    BaseReadChainStore, LatestPoolSummaries, MockBlockValidator, Nonces, WriteChainStore,
+    has_stake_pools::MockHasStakePools, in_memory_chain_store::InMemoryChainStore,
 };
 use amaru_protocols::{
     chainsync::{self, InitiatorMessage},
@@ -41,8 +41,8 @@ use tokio::runtime::{Handle, Runtime};
 use super::{NewTip, TrackPeers, TrackPeersMsg, stage};
 use crate::{
     effects::{
-        MaxStakeEpochEffect, ResourceBlockValidation, ResourceConsensusParameters, ResourceEraHistory,
-        ResourceHasStakePools, ResourcePoolSummaries, StakeDistributionSource, TipEffect, ValidateHeaderEffect,
+        MaxStakeEpochEffect, RequestPoolSummariesEffect, ResourceBlockValidation, ResourceConsensusParameters,
+        ResourceEraHistory, ResourceHasStakePools, ResourcePoolSummaries, TipEffect, ValidateHeaderEffect,
         VolatileTipEffect,
     },
     stages::{
@@ -270,6 +270,7 @@ fn register_guards() -> DeserializerGuards {
         amaru_pure_stage::register_effect_deserializer::<TipEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<VolatileTipEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<MaxStakeEpochEffect>().boxed(),
+        amaru_pure_stage::register_effect_deserializer::<RequestPoolSummariesEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<GetBestChainTipEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<crate::effects::QueryConsensusModeEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<crate::performance::SyncAdoptionPaceEffect>().boxed(),
@@ -414,7 +415,7 @@ fn setup_inner(
             let cp = Arc::new(ConsensusParameters::new(global, &era_history));
             resources.put::<ResourceConsensusParameters>(cp);
             resources.put::<ResourceEraHistory>(era_history);
-            resources.put::<ResourcePoolSummaries>(StakeDistributionSource::new().1);
+            resources.put::<ResourcePoolSummaries>(LatestPoolSummaries::default());
         },
         overrides,
         mode,

@@ -2278,7 +2278,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | `compute` | `span` |  | public | Compute stake distribution for epoch | epoch |  |
 | `initial_begin` | `event` | info | public | Start computing one of the initial stake distributions loaded on startup | epoch |  |
 | `initial_progress` | `event` | info | public | Report progress for one of the initial stake distributions loaded on startup | epoch, progress |  |
-| `initial_ready` | `event` | info | public | Finished computing all initial stake distributions loaded on startup | epochs |  |
+| `initial_ready` | `event` | info | public | Finished computing the initial stake distribution loaded on startup | epoch |  |
 | `rotate` | `event` | info | public | Rotate stake distributions after background calculation during the epoch. | new_stake_distribution |  |
 | `snapshot` | `event` | info | public | Snapshot of the stake distribution taken at an epoch boundary | accounts, dreps, pools, active_stake, pools_voting_stake, dreps_voting_stake | cc_update |
 
@@ -2311,7 +2311,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 | field | type | required |
 | --- | --- | --- |
-| `epochs` | `string` | ✓ |
+| `epoch` | `integer` | ✓ |
 
 </details>
 

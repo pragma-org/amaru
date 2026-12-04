@@ -25,7 +25,7 @@ use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 use crate::{
     Epoch, EraBound, EraName, EraSummary, MAINNET_GLOBAL_PARAMETERS, PREPROD_GLOBAL_PARAMETERS,
-    PREVIEW_GLOBAL_PARAMETERS, Slot,
+    PREVIEW_GLOBAL_PARAMETERS, Point, Slot,
     cardano::{era_params::EraParams, slot::SlotArithmeticError},
     cbor,
 };
@@ -571,6 +571,23 @@ impl EraHistory {
         Err(EraHistoryError::InvalidEraHistory)
     }
 
+    // NOTE: calculating current epoch from slot on block application.
+    //
+    // This is only safe provided the next_tip is within the foreseeable window. If this isn't
+    // the case, it's a clear signal of something going very wrong in the consensus/networking
+    // pipeline feeding blocks to the ledger since they'd be attempting to feed a block that is
+    // many day after the last applied block!
+    pub fn unsafe_slot_to_epoch(&self, slot: Slot) -> Epoch {
+        self.slot_to_epoch_unchecked_horizon(slot)
+            .unwrap_or_else(|e| unreachable!("impossible; failed to compute epoch from tip ({slot:?}): {e:?}"))
+    }
+
+    /// Return the Epoch for a given point.
+    /// (see the NOTE above).
+    pub fn unsafe_point_to_epoch(&self, point: Point) -> Epoch {
+        self.unsafe_slot_to_epoch(point.slot_or_default())
+    }
+
     pub fn next_epoch_first_slot(&self, epoch: Epoch, tip: &Slot) -> Result<Slot, EraHistoryError> {
         for era in &self.eras {
             if era.start.epoch > epoch {
@@ -633,6 +650,14 @@ impl EraHistory {
         let bounds = self.epoch_bounds(epoch)?;
         let elapsed = slot.elapsed_from(bounds.start)?;
         Ok(Slot::new(elapsed))
+    }
+
+    /// Return true if the slot is at least a stability window (3·k/f slots) into its epoch.
+    ///
+    /// Return false if the era history does not cover the slot.
+    pub fn is_stable(&self, slot: Slot) -> bool {
+        let Ok(relative_slot) = self.slot_in_epoch(slot, slot) else { return false };
+        relative_slot >= self.stability_window
     }
 
     /// Returns the era index (0-based) for the given slot.
@@ -1063,6 +1088,21 @@ mod tests {
     )]
     fn next_epoch_first_slot(epoch: u64, tip: u64) -> Result<u64, EraHistoryError> {
         two_eras().next_epoch_first_slot(Epoch::new(epoch), &Slot::new(tip)).map(|slot| slot.into())
+    }
+
+    #[test_case(25919 => false; "before the stability window")]
+    #[test_case(25920 => true; "at the start of the stability window")]
+    #[test_case(86399 => true; "last slot of the epoch")]
+    #[test_case(86400 => false; "first slot of the next epoch")]
+    fn is_stable(slot: u64) -> bool {
+        two_eras().is_stable(Slot::new(slot))
+    }
+
+    #[test]
+    fn a_slot_outside_the_era_history_is_not_stable() {
+        let mut first_era_only = two_eras();
+        first_era_only.eras.truncate(1);
+        assert!(!first_era_only.is_stable(Slot::new(86401 + 25920)));
     }
 
     #[test]

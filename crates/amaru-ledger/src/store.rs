@@ -499,6 +499,8 @@ pub trait ReadStore {
 // ----------------------------------------------------------------------------
 
 pub trait HistoricalStores {
+    type Snapshot: Snapshot + Send + 'static;
+
     /// Get a list of all snapshots available. The list is ordered from the oldest to the newest.
     fn snapshots(&self) -> Result<Vec<Epoch>>;
 
@@ -531,7 +533,7 @@ pub trait HistoricalStores {
     /// Access a `Snapshot` for a specific `Epoch`. The snapshot is a handle
     /// that can move
     /// to another thread (e.g. the rewards background computation).
-    fn for_epoch(&self, epoch: Epoch) -> Result<impl Snapshot + Send>;
+    fn for_epoch(&self, epoch: Epoch) -> Result<Self::Snapshot>;
 }
 
 // TransactionalContext
