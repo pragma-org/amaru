@@ -13,9 +13,11 @@
 // limitations under the License.
 
 mod bootstrap_dormant_epochs;
+mod helpers;
 mod rollback;
+mod stake_distribution;
 mod stake_summary;
+mod startup;
 mod switch_to_fork;
 
-mod helpers;
 pub use helpers::*;

@@ -382,6 +382,7 @@ dependencies = [
  "hex",
  "itertools 0.15.0",
  "num",
+ "parking_lot 0.13.0",
  "proptest",
  "rand 0.9.5",
  "rayon",
@@ -597,6 +598,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "serde",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

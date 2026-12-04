@@ -16,8 +16,11 @@ use std::{
     borrow::BorrowMut,
     collections::{BTreeMap, BTreeSet},
     fmt::{Debug, Display},
+    fs,
+    path::PathBuf,
     str::FromStr,
     sync::{Arc, Mutex},
+    thread,
 };
 
 use amaru_kernel::{
@@ -27,10 +30,12 @@ use amaru_kernel::{
     ProtocolParameters, Slot, cardano::network_block::make_block, cbor, make_header, to_cbor,
 };
 use amaru_ledger::{
+    StakeDistribution,
     epoch_transition::GovernanceActivity,
     rules::block::BlockValidation,
     state::{
         State,
+        tasks::compute_stake_distribution::load_initial_stake_distribution,
         volatile::{GovernanceActivityReset, VolatileFragment},
     },
     store::{
@@ -38,7 +43,7 @@ use amaru_ledger::{
         columns::{accounts, cc_members, dreps, pools, pots, proposals, recently_unregistered_accounts, utxo, votes},
     },
 };
-use amaru_ouroboros_traits::ForkSwitchOutcome;
+use amaru_ouroboros_traits::{ForkSwitchOutcome, has_stake_distribution::LatestPoolSummaries};
 use amaru_stores::rocksdb::{RocksDB, RocksDBHistoricalStores, RocksDbConfig};
 use amaru_uplc::arena_pool::ArenaPool;
 use anyhow::anyhow;
@@ -101,12 +106,12 @@ pub fn assert_invalid_switch_to_fork_from<I, S, HS, E>(
 
 /// Create an initial ledger state
 pub fn make_state() -> State<MockStore, RocksDBHistoricalStores> {
-    make_state_in_epoch(Epoch::default() + 2).0
+    make_state_in_epoch(Epoch::default() + 3).0
 }
 
 /// Create an initial ledger state anchored to a given epoch
 pub fn make_state_in_epoch(epoch: Epoch) -> (State<MockStore, RocksDBHistoricalStores>, Arc<Mutex<Vec<Point>>>) {
-    make_state_in_epoch_with_snapshots(epoch, &[epoch - 2, epoch - 1])
+    make_state_in_epoch_with_store(epoch, MockStore::new())
 }
 
 /// Create an initial ledger state anchored to a given epoch + snapshots for the given epochs.
@@ -125,7 +130,6 @@ pub fn make_state_in_epoch_with_store(
     make_state_in_epoch_with_snapshots_and_store(epoch, &[epoch - 3, epoch - 2, epoch - 1], mock_store)
 }
 
-#[expect(clippy::expect_used)]
 pub fn make_state_in_epoch_with_snapshots_and_store(
     epoch: Epoch,
     snapshot_epochs: &[Epoch],
@@ -137,6 +141,58 @@ pub fn make_state_in_epoch_with_snapshots_and_store(
     let protocol_parameters: ProtocolParameters = PREPROD_DEFAULT_PROTOCOL_PARAMETERS.clone();
     let stable = mock_store.stable.clone();
 
+    let snapshots = seed_store_and_snapshots(&mock_store, snapshot_epochs);
+    // Like the stake distribution loaded at startup, an empty one for the epoch before the most recent snapshot.
+    let stake_distribution =
+        StakeDistribution { epoch: snapshots.most_recent_snapshot().saturating_sub(1), ..Default::default() };
+
+    let state = State::new_with(
+        mock_store,
+        snapshots,
+        epoch,
+        network,
+        era_history,
+        global_parameters,
+        protocol_parameters,
+        GovernanceActivity::default(),
+        None,
+        LatestPoolSummaries::from(stake_distribution),
+    );
+    (state, stable)
+}
+
+/// Create a ledger state with the stake distributions that the node reads from the snapshots
+/// when it starts.
+#[expect(clippy::expect_used)]
+pub fn make_state_on_start(
+    epoch: Epoch,
+    snapshot_epochs: &[Epoch],
+    mock_store: MockStore,
+) -> (State<MockStore, RocksDBHistoricalStores>, Arc<Mutex<Vec<Point>>>) {
+    let stable = mock_store.stable.clone();
+    let snapshots = seed_store_and_snapshots(&mock_store, snapshot_epochs);
+    let stake_distribution =
+        load_initial_stake_distribution(NetworkName::Preprod, &snapshots, &PREPROD_ERA_HISTORY, false)
+            .expect("the stake distributions of the snapshots are computed");
+    let state = State::new_with(
+        mock_store,
+        snapshots,
+        epoch,
+        NetworkName::Preprod,
+        PREPROD_ERA_HISTORY.clone(),
+        PREPROD_GLOBAL_PARAMETERS.clone(),
+        PREPROD_DEFAULT_PROTOCOL_PARAMETERS.clone(),
+        GovernanceActivity::default(),
+        None,
+        LatestPoolSummaries::from(stake_distribution),
+    );
+    (state, stable)
+}
+
+/// Seed the store with the rows that the snapshot readers need, then take the snapshots of
+/// `snapshot_epochs`.
+#[expect(clippy::expect_used)]
+fn seed_store_and_snapshots(mock_store: &MockStore, snapshot_epochs: &[Epoch]) -> RocksDBHistoricalStores {
     // Seed the rows that snapshot readers bail on when absent: the stake summary reads the
     // protocol parameters and the ratification context reads the constitutional committee.
     mock_store
@@ -154,25 +210,7 @@ pub fn make_state_in_epoch_with_snapshots_and_store(
     for snapshot_epoch in snapshot_epochs {
         mock_store.db.next_snapshot(*snapshot_epoch).expect("snapshot creation succeeds");
     }
-    let snapshots = RocksDBHistoricalStores::new(&mock_store.cfg, 0);
-    assert_eq!(
-        snapshots.snapshots().expect("listing snapshots succeeds"),
-        snapshot_epochs.to_vec(),
-        "the seeded snapshots must be visible to the historical store"
-    );
-
-    let state = State::new_with(
-        mock_store,
-        snapshots,
-        epoch,
-        network,
-        era_history,
-        global_parameters,
-        protocol_parameters,
-        GovernanceActivity::default(),
-        None,
-    );
-    (state, stable)
+    RocksDBHistoricalStores::new(&mock_store.cfg, 0)
 }
 
 /// Create a ledger state whose tip has just crossed an epoch boundary
@@ -287,6 +325,24 @@ pub struct MockStore {
     progress: Arc<Mutex<Option<EpochTransitionProgress>>>,
 
     fail_transition_progress: bool,
+
+    /// Declared last, so that the database is closed before its directory goes. The ledger state
+    /// joins its background tasks before it drops its store, so no task uses the directory either.
+    _directory: RemovedOnDrop,
+}
+
+/// A directory that is removed when this value is dropped.
+struct RemovedOnDrop(PathBuf);
+
+impl Drop for RemovedOnDrop {
+    #[expect(clippy::panic)]
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0)
+            && !thread::panicking()
+        {
+            panic!("removing {:?}: {error}", self.0);
+        }
+    }
 }
 
 impl Default for MockStore {
@@ -299,16 +355,30 @@ impl MockStore {
     #[expect(clippy::expect_used)]
     pub fn new() -> Self {
         let ledger_dir = tempfile::tempdir().expect("tempdir creation succeeds").keep();
+        let directory = RemovedOnDrop(ledger_dir.clone());
         let cfg = RocksDbConfig::new(ledger_dir);
         let db = RocksDB::empty(&cfg).expect("RocksDB::empty succeeds");
         let stable = Arc::new(Mutex::new(Vec::new()));
-        Self { cfg, db, stable, progress: Arc::new(Mutex::new(None)), fail_transition_progress: false }
+        Self {
+            cfg,
+            db,
+            stable,
+            progress: Arc::new(Mutex::new(None)),
+            fail_transition_progress: false,
+            _directory: directory,
+        }
     }
 
     pub fn failing_transition_progress() -> Self {
         let mut mock_store = MockStore::new();
         mock_store.fail_transition_progress = true;
         mock_store
+    }
+
+    /// A store whose epoch transition stopped at `progress`, as after a restart in the middle of
+    /// that transition.
+    pub fn with_transition_progress(progress: EpochTransitionProgress) -> Self {
+        MockStore { progress: Arc::new(Mutex::new(Some(progress))), ..MockStore::new() }
     }
 }
 

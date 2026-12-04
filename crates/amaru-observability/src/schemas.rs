@@ -941,10 +941,10 @@ define_schemas! {
                     required epoch: amaru_kernel::Epoch
                     required progress: f64
                 }
-                /// Finished computing all initial stake distributions loaded on startup
+                /// Finished computing the initial stake distribution loaded on startup
                 public event INITIAL_READY {
                     levels: info
-                    required epochs: String
+                    required epoch: amaru_kernel::Epoch
                 }
                 /// Compute stake distribution for epoch
                 public span COMPUTE {

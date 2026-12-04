@@ -6916,19 +6916,22 @@
     "amaru::ledger::stake_distribution::INITIAL_READY": {
       "type": "object",
       "properties": {
-        "epochs": {
-          "type": "string"
+        "epoch": {
+          "title": "uint64",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
         }
       },
       "required": [
-        "epochs"
+        "epoch"
       ],
       "optional": [],
       "additionalProperties": false,
       "name": "initial_ready",
       "kind": "event",
       "target": "amaru::ledger::stake_distribution",
-      "description": "Finished computing all initial stake distributions loaded on startup",
+      "description": "Finished computing the initial stake distribution loaded on startup",
       "public": true,
       "levels": [
         "info"

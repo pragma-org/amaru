@@ -53,7 +53,7 @@ impl ValidateHeaderError {
 ///
 /// Nothing is written to the store here. The returned nonces are meant to be stored atomically
 /// with the header itself, so that stored nonces always denote a fully validated header.
-#[allow(clippy::result_large_err)]
+#[expect(clippy::result_large_err)]
 pub fn validate_header(
     header: &Header,
     consensus_parameters: Arc<ConsensusParameters>,
@@ -73,7 +73,7 @@ pub fn validate_header(
             store.get_latest_opcert_sequence_number(&pool_id, header).map_err(ConsensusError::StoreError)?;
 
         let pool_summary = pool_summaries
-            .get_pool(header.slot(), &pool_id, era_history.as_ref())
+            .get_pool_summary_for_header_verification(header.slot(), &pool_id, era_history.as_ref())
             .map_err(ConsensusError::GetPoolError)?
             .ok_or(ConsensusError::UnknownPool { pool_id })?;
 
@@ -81,7 +81,7 @@ pub fn validate_header(
             consensus_parameters,
             header,
             last_opcert_sequence_number,
-            &pool_summary,
+            pool_summary,
             &nonces.active,
         )
         .and_then(|assertions| {

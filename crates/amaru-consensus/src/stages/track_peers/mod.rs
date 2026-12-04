@@ -107,7 +107,11 @@ pub const MAX_HEADER_CLOCK_SKEW: Duration = Duration::from_secs(2);
 ///   `RecheckLedgerHeight` timer (poll interval [`HEIGHT_RECHECK_INTERVAL`]).
 /// - **StakeDistribution** — pool stake for the header's epoch is not yet known (at most one
 ///   epoch ahead of `max_epoch`). `RequestNext` may already have been pipelined before validation
-///   failed. Woken by [`TrackPeersMsg::StakeDistUpdated`] (no self-timer).
+///   failed.  Woken by [`TrackPeersMsg::StakeDistUpdated`]. When the header slot is past the
+///   stability window of the epoch of the ledger tip, the ledger is asked (once per epoch) to
+///   prepare that stake distribution: the ledger does the same check before it starts the
+///   computation. Until then, the header arms the recheck timer, so that the recheck sees the
+///   ledger tip move.
 /// - **ClockSkew** — header slot onset is at most [`MAX_HEADER_CLOCK_SKEW`] in the future.
 ///   Contributes the header onset as the next recheck deadline; `RequestNext` may already have been sent.
 /// - **FollowUp** — further headers arrived while the peer was already deferred. Held until
@@ -121,7 +125,8 @@ pub const MAX_HEADER_CLOCK_SKEW: Duration = Duration::from_secs(2);
 ///
 /// # Recheck
 ///
-/// Time-based deferred work (ledger height + clock skew) shares **one** outstanding
+/// Time-based deferred work (ledger height, clock skew, and stake distributions not yet prepared)
+/// shares **one** outstanding
 /// `RecheckLedgerHeight` schedule (`recheck_timer`). The earliest deadline among deferred items
 /// wins; a later arm does not replace an earlier timer; an earlier arm cancels and replaces a
 /// later one. After each recheck, the timer is re-armed only if height/clock work remains.
@@ -151,9 +156,12 @@ pub struct TrackPeers {
     peer_selection: StageRef<PeerSelectionMsg>,
     downstream: StageRef<NewTip>,
     max_peer_lead: u64,
-    ledger_applied_block_height: BlockHeight,
+    /// The tip of the applied ledger, as last read.
+    ledger_tip: Point,
     ledger_last_checked_at: Instant,
     max_epoch: Epoch,
+    /// The epoch of the stake distribution that the ledger was last asked to prepare.
+    stake_distribution_requested: Option<Epoch>,
     deferred: Vec<DeferredHeader>,
     /// Single outstanding self-schedule for height/clock deferred rechecks.
     recheck_timer: Option<ScheduleId>,
@@ -374,9 +382,10 @@ impl TrackPeers {
             downstream,
             max_peer_lead,
             deferred: Vec::new(),
-            ledger_applied_block_height: BlockHeight::from(0),
+            ledger_tip: Point::Origin,
             ledger_last_checked_at: Instant::at_offset(Duration::ZERO, Duration::ZERO),
             max_epoch,
+            stake_distribution_requested: None,
             recheck_timer: None,
             chain_lag: ChainLagMonitor::default(),
         }
@@ -669,17 +678,54 @@ impl TrackPeers {
             .filter_map(|d| match &d.reason {
                 DeferReason::LedgerHeight { .. } => Some(now + HEIGHT_RECHECK_INTERVAL),
                 DeferReason::ClockSkew { min_time, .. } => Some(*min_time),
+                DeferReason::StakeDistribution { epoch, .. } if !self.stake_distribution_requested_for(*epoch) => {
+                    Some(now + HEIGHT_RECHECK_INTERVAL)
+                }
                 DeferReason::StakeDistribution { .. } | DeferReason::FollowUp { .. } => None,
             })
             .min()
     }
 
+    /// Whether the ledger was asked to prepare the stake distribution of `epoch`.
+    fn stake_distribution_requested_for(&self, epoch: Epoch) -> bool {
+        self.stake_distribution_requested == Some(epoch)
+    }
+
+    /// Return true if the ledger can start computing the stake distribution that the header
+    /// will be using for its validation.
+    fn can_prepare_stake_distribution(&self, header: &Header) -> bool {
+        let ledger_epoch = self.era_history.unsafe_point_to_epoch(self.ledger_tip);
+        self.era_history.is_slot_stable_for(header.slot(), &ledger_epoch)
+    }
+
+    /// Ask the ledger to prepare the stake distribution that a deferred header waits for, when the
+    /// ledger can prepare it from its current tip.
+    async fn request_stake_distribution(&mut self, eff: &Effects<TrackPeersMsg>) {
+        let Some((epoch, slot)) = self.deferred.iter().find_map(|d| match &d.reason {
+            DeferReason::StakeDistribution { epoch, header, .. }
+                if !self.stake_distribution_requested_for(*epoch) && self.can_prepare_stake_distribution(header) =>
+            {
+                Some((*epoch, header.slot()))
+            }
+            DeferReason::StakeDistribution { .. }
+            | DeferReason::LedgerHeight { .. }
+            | DeferReason::ClockSkew { .. }
+            | DeferReason::FollowUp { .. } => None,
+        }) else {
+            return;
+        };
+        self.stake_distribution_requested = Some(epoch);
+        // This only fails when the ledger thread has terminated, and then the node stops.
+        let _ = Ledger::new(eff.clone()).request_stake_distribution(slot).await;
+    }
+
     /// Ensure at most one outstanding `RecheckLedgerHeight` for time-based deferred work.
     async fn ensure_recheck_armed(&mut self, eff: &Effects<TrackPeersMsg>) {
-        let needs_timer = self
-            .deferred
-            .iter()
-            .any(|d| matches!(d.reason, DeferReason::LedgerHeight { .. } | DeferReason::ClockSkew { .. }));
+        let needs_timer = self.deferred.iter().any(|d| match &d.reason {
+            DeferReason::LedgerHeight { .. } | DeferReason::ClockSkew { .. } => true,
+            DeferReason::StakeDistribution { epoch, .. } => !self.stake_distribution_requested_for(*epoch),
+            DeferReason::FollowUp { .. } => false,
+        });
         if !needs_timer {
             if let Some(id) = self.recheck_timer.take() {
                 eff.cancel_schedule(id).await;
@@ -719,7 +765,7 @@ impl TrackPeers {
                     reason = deferred.reason.as_str(),
                     header_hash = header.hash(),
                     header_height = header.block_height().as_u64(),
-                    ledger_height = self.ledger_applied_block_height.as_u64(),
+                    ledger_height = self.ledger_tip.block_height().as_u64(),
                     limit = min_height.as_u64()
                 );
             }
@@ -979,15 +1025,15 @@ impl TrackPeers {
                     let header_height = header.block_height();
                     let limit = header_height - self.max_peer_lead;
                     // maybe update ledger applied block height (rate-limited to 500ms or initial)
-                    if limit > self.ledger_applied_block_height
+                    if limit > self.ledger_tip.block_height()
                         && (now.saturating_since(self.ledger_last_checked_at) > Duration::from_millis(500)
-                            || self.ledger_applied_block_height == BlockHeight::from(0))
+                            || self.ledger_tip.block_height() == BlockHeight::from(0))
                     {
                         self.ledger_last_checked_at = now;
-                        self.ledger_applied_block_height = eff.external(VolatileTipEffect).await.block_height();
+                        self.ledger_tip = eff.external(VolatileTipEffect).await;
                     }
 
-                    let ledger_height = self.ledger_applied_block_height;
+                    let ledger_height = self.ledger_tip.block_height();
                     if ledger_height < limit {
                         self.defer(DeferredHeader {
                             peer,
@@ -1019,7 +1065,13 @@ impl TrackPeers {
                         received_at: now,
                     };
                     if let Err(dh) = self.try_roll_forward(args, &eff, now).await {
+                        // The request depends on the epoch of the ledger tip: read a fresh tip.
+                        if matches!(dh.reason, DeferReason::StakeDistribution { .. }) {
+                            self.ledger_last_checked_at = now;
+                            self.ledger_tip = eff.external(VolatileTipEffect).await;
+                        }
                         self.defer(dh);
+                        self.request_stake_distribution(&eff).await;
                         self.ensure_recheck_armed(&eff).await;
                     }
                 }
@@ -1077,8 +1129,8 @@ impl TrackPeers {
     }
 
     async fn recheck_deferred(&mut self, eff: &Effects<TrackPeersMsg>) {
-        let curr_height = eff.external(VolatileTipEffect).await.block_height();
-        self.ledger_applied_block_height = curr_height;
+        self.ledger_tip = eff.external(VolatileTipEffect).await;
+        let curr_height = self.ledger_tip.block_height();
 
         let current_time = eff.clock().await;
 
@@ -1111,6 +1163,7 @@ impl TrackPeers {
                 self.defer(dh);
             }
         }
+        self.request_stake_distribution(eff).await;
         self.ensure_recheck_armed(eff).await;
     }
 }
