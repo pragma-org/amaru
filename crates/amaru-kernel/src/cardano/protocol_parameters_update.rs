@@ -21,8 +21,8 @@ use proptest::{
 };
 
 use crate::{
-    CostModels, DRepVotingThresholds, ExUnitPrices, ExUnits, Lovelace, PoolVotingThresholds, RationalNumber,
-    UnitRationalNumber, cbor,
+    CostModels, DRepVotingThresholds, ExUnitPrices, ExUnits, Lovelace, MonetaryExpansionRate, PoolVotingThresholds,
+    RationalNumber, TreasuryExpansionRate, cbor,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, cbor::Encode)]
@@ -50,9 +50,9 @@ pub struct ProtocolParamUpdate {
     #[n(9)]
     pub pool_pledge_influence: Option<RationalNumber>,
     #[n(10)]
-    pub monetary_expansion_rate: Option<UnitRationalNumber>,
+    pub monetary_expansion_rate: Option<MonetaryExpansionRate>,
     #[n(11)]
-    pub treasury_expansion_rate: Option<UnitRationalNumber>,
+    pub treasury_expansion_rate: Option<TreasuryExpansionRate>,
     #[n(16)]
     pub min_pool_cost: Option<Lovelace>,
     #[n(17)]
@@ -326,8 +326,8 @@ impl Arbitrary for ProtocolParamUpdate {
             option::of(any::<u64>()),
             option::of(any::<Lovelace>()),
             option::of(any::<Lovelace>()),
-            option::of(any::<UnitRationalNumber>()),
-            option::of(any::<UnitRationalNumber>()),
+            option::of(any::<MonetaryExpansionRate>()),
+            option::of(any::<TreasuryExpansionRate>()),
             option::of(any::<Lovelace>()),
             option::of(any::<Lovelace>()),
             option::of(any::<ExUnitPrices>()),

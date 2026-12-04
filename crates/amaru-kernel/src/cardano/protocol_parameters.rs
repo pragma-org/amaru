@@ -16,8 +16,8 @@
 use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any};
 
 use crate::{
-    CostModels, DRepVotingThresholds, ExUnitPrices, ExUnits, Lovelace, PoolVotingThresholds, ProtocolParamUpdate,
-    ProtocolVersion, RationalNumber, UnitRationalNumber, cbor,
+    CostModels, DRepVotingThresholds, ExUnitPrices, ExUnits, Lovelace, MonetaryExpansionRate, PoolVotingThresholds,
+    ProtocolParamUpdate, ProtocolVersion, RationalNumber, TreasuryExpansionRate, cbor,
 };
 
 mod default;
@@ -45,8 +45,8 @@ pub struct ProtocolParameters {
     pub min_fee_b: u64,
     pub stake_credential_deposit: Lovelace,
     pub stake_pool_deposit: Lovelace,
-    pub monetary_expansion_rate: UnitRationalNumber,
-    pub treasury_expansion_rate: UnitRationalNumber,
+    pub monetary_expansion_rate: MonetaryExpansionRate,
+    pub treasury_expansion_rate: TreasuryExpansionRate,
     pub min_pool_cost: u64,
     pub lovelace_per_utxo_byte: Lovelace,
     pub prices: ExUnitPrices,
@@ -124,10 +124,9 @@ mod fixture {
     use serde::de::{Error, IgnoredAny, MapAccess, Visitor};
 
     use super::{
-        CostModels, DRepVotingThresholds, ExUnitPrices, ExUnits, Lovelace, PoolVotingThresholds, ProtocolParameters,
-        ProtocolVersion, RationalNumber,
+        CostModels, DRepVotingThresholds, ExUnitPrices, ExUnits, Lovelace, MonetaryExpansionRate, PoolVotingThresholds,
+        ProtocolParameters, ProtocolVersion, RationalNumber, TreasuryExpansionRate,
     };
-    use crate::UnitRationalNumber;
 
     // NOTE: Hand-written deserializer for the protocol parameters fixture
     //
@@ -171,8 +170,8 @@ mod fixture {
                     let mut pledge_influence: Option<RationalNumber> = None;
                     let mut min_pool_cost: Option<u64> = None;
                     let mut optimal_stake_pools_count: Option<u16> = None;
-                    let mut monetary_expansion_rate: Option<UnitRationalNumber> = None;
-                    let mut treasury_expansion_rate: Option<UnitRationalNumber> = None;
+                    let mut monetary_expansion_rate: Option<MonetaryExpansionRate> = None;
+                    let mut treasury_expansion_rate: Option<TreasuryExpansionRate> = None;
                     let mut collateral_percentage: Option<u16> = None;
                     let mut max_collateral_inputs: Option<u16> = None;
                     let mut cost_models: Option<CostModels> = None;
@@ -472,8 +471,8 @@ impl Arbitrary for ProtocolParameters {
             any::<Lovelace>(),
             any::<Lovelace>(),
             any::<Lovelace>(),
-            any::<UnitRationalNumber>(),
-            any::<UnitRationalNumber>(),
+            any::<MonetaryExpansionRate>(),
+            any::<TreasuryExpansionRate>(),
             any::<Lovelace>(),
             any::<Lovelace>(),
             any::<ExUnitPrices>(),

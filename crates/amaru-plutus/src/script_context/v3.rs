@@ -306,11 +306,11 @@ impl ToPlutusData<3> for ProtocolParamUpdate {
         }
 
         if let Some(p) = self.monetary_expansion_rate {
-            push(10, protocol_parameter_ratio(&p.into()))?;
+            push(10, protocol_parameter_ratio(p.as_ratio()))?;
         }
 
         if let Some(p) = self.treasury_expansion_rate {
-            push(11, protocol_parameter_ratio(&p.into()))?;
+            push(11, protocol_parameter_ratio(p.as_ratio()))?;
         }
 
         if let Some(p) = self.min_pool_cost {
