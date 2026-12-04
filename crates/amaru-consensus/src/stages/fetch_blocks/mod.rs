@@ -20,7 +20,11 @@ use amaru_observability::{
     debug_span, error, info, warn,
 };
 use amaru_ouroboros_traits::{MissingBlocks, MissingBlocksResult};
-use amaru_protocols::{blockfetch::Blocks, manager::ManagerMessage, store_effects::Store};
+use amaru_protocols::{
+    blockfetch::{Blocks, MAX_MISSING_BLOCKS_PER_BATCH},
+    manager::ManagerMessage,
+    store_effects::Store,
+};
 use amaru_pure_stage::{Effects, OrTerminateWith, ScheduleId, StageRef, TryInStage};
 
 use crate::{
@@ -28,8 +32,7 @@ use crate::{
     stages::{block_source::BlockSourceMsg, peer_selection::PeerSelectionMsg, select_chain::SelectChainMsg},
 };
 
-// TODO make configurable
-const MAX_MISSING_BLOCKS_PER_BATCH: usize = 25;
+// TODO: make configurable
 const MAX_FETCH_PEERS: usize = 5;
 
 /// Delays after the initial request at which to ask peers that announced in the meantime.

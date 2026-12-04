@@ -44,10 +44,12 @@ pub const BLOCKFETCH_PIPELINE_N: NonZeroU8 = match NonZeroU8::new(2) {
     None => unreachable!(),
 };
 
+// TODO: make configurable
 pub const BLOCKFETCH_MAX_BLOCK_WIRE_BYTES: usize = 96 * 1024;
+pub const MAX_MISSING_BLOCKS_PER_BATCH: usize = 25;
 
 pub fn blockfetch_pipeline_max_buffer(n: NonZeroU8) -> usize {
-    usize::from(n.get()).saturating_mul(MAX_FETCHED_BLOCKS).saturating_mul(BLOCKFETCH_MAX_BLOCK_WIRE_BYTES)
+    usize::from(n.get()).saturating_mul(MAX_MISSING_BLOCKS_PER_BATCH).saturating_mul(BLOCKFETCH_MAX_BLOCK_WIRE_BYTES)
 }
 
 /// Bulk mailbox of the block-fetch handler for pipeline depth `n`.
