@@ -473,8 +473,6 @@ where
         eff.terminate().await;
     }
 
-    eff.send(&muxer, mux::MuxMessage::SetSduTimeout(mux::SDU_TIMEOUT_ESTABLISHED)).await;
-
     let local_use = local_use_for_role(role);
     let run_initiators = role == Role::Initiator || full_duplex;
     let run_responders = role == Role::Responder || full_duplex;

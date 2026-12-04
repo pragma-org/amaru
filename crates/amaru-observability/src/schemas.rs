@@ -3085,7 +3085,7 @@ define_schemas! {
                     }
                 }
                 /// The muxer failed while moving data between a protocol and the network.
-                /// Operation ∈ {send, recv_header, decode_header, recv_data, muxing, after_done}.
+                /// Operation ∈ {send, recv_header_leading_edge, recv_header_rest, decode_header, recv_data, muxing, after_done, first_segment, reset}.
                 public event FAILED {
                     levels: warn, error
                     required role: String
