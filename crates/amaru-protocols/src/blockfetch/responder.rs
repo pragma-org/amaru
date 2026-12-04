@@ -44,7 +44,7 @@ use crate::{
 ///
 /// It bounds the memory used to serve a range, not the length of the range: a longer range is served
 /// page after page.
-const BLOCK_POINTS_PAGE_SIZE: usize = 1000;
+const BLOCK_POINTS_PAGE_SIZE: usize = 10;
 
 make_states!(pub Proto { Idle; Done });
 
@@ -132,13 +132,11 @@ async fn instance(inst: Instance, mail: Mail, eff: Effects<Mail>) -> Instance {
                     store.get_block_points_range(from, through, RangeRequest::First(BLOCK_POINTS_PAGE_SIZE)).await
                 };
                 if page.points.is_empty() {
-                    let note = eff.clone();
                     let (_, session) = idle.receive(&range, eff).call(&mux, NoBlocks).await;
                     session.send(&mux, WantNext).await.finish().into()
                 } else {
-                    let metrics_eff = eff.clone();
-                    let for_err = eff.clone();
-                    let metrics = Metrics::new(&metrics_eff);
+                    let untracked_eff = eff.clone();
+                    let metrics = Metrics::new(&eff);
                     let (_, mut session) = idle.receive(&range, eff).call(&mux, StartBatch).await;
                     loop {
                         for point in &page.points {
@@ -146,9 +144,9 @@ async fn instance(inst: Instance, mail: Mail, eff: Effects<Mail>) -> Instance {
                                 Ok(Some(block)) => block,
                                 Ok(None) => {
                                     let err = anyhow::anyhow!("block {} was pruned", point.hash());
-                                    return invalid(peer, "Streaming", err, for_err).await;
+                                    return invalid(peer, "Streaming", err, untracked_eff).await;
                                 }
-                                Err(err) => return invalid(peer, "Streaming", err, for_err).await,
+                                Err(err) => return invalid(peer, "Streaming", err, untracked_eff).await,
                             };
                             metrics.record(ServedBlockCountMetrics { count: 1 }.into()).await;
                             (_, session) = session.call(&mux, Block { body: block.to_vec() }).await;
@@ -158,7 +156,7 @@ async fn instance(inst: Instance, mail: Mail, eff: Effects<Mail>) -> Instance {
                         page = store.get_block_points_range(NetworkPoint::from(next), through, request).await;
                         if page.points.is_empty() {
                             let err = anyhow::anyhow!("the range ended before {next}");
-                            return invalid(peer, "Streaming", err, for_err).await;
+                            return invalid(peer, "Streaming", err, untracked_eff).await;
                         }
                     }
                     let (_, session) = session.discard_repeat().call(&mux, BatchDone).await;

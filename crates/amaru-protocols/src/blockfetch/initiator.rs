@@ -23,10 +23,10 @@ use std::{
     time::Duration,
 };
 
-use amaru_kernel::{cardano::network_block::NetworkBlock, utils::debug_bytes, NetworkPoint, Peer, Point, RawBlock};
+use amaru_kernel::{NetworkPoint, Peer, Point, RawBlock, cardano::network_block::NetworkBlock, utils::debug_bytes};
 use amaru_observability::{error, warn};
 use amaru_pure_stage::{
-    define_role, define_role_tag, make_states, on_receive, typestate::prelude::*, DeserializerGuards, Effects, StageRef,
+    DeserializerGuards, Effects, StageRef, define_role, define_role_tag, make_states, on_receive, typestate::prelude::*,
 };
 
 use super::{BatchDone, Block, ClientDone, Message, NoBlocks, RequestRange, StartBatch};
@@ -34,8 +34,8 @@ use crate::{
     blockfetch::BLOCKFETCH_AGENCY_TIMEOUT,
     mux::{Frame, HandlerMessage, MuxMessage, Sent},
     protocol::{
-        drive, from_wire, ingress_limit, pipelined, Inputs, Internal, MuxClient, Pipelined, Pull, ToMux, WantNext,
-        NETWORK_SEND_TIMEOUT, PROTO_N2N_BLOCK_FETCH,
+        Inputs, Internal, MuxClient, NETWORK_SEND_TIMEOUT, PROTO_N2N_BLOCK_FETCH, Pipelined, Pull, ToMux, WantNext,
+        drive, from_wire, ingress_limit, pipelined,
     },
 };
 
@@ -487,10 +487,10 @@ pub async fn register_blockfetch_initiator<M: amaru_pure_stage::SendData>(
 mod tests {
     use std::sync::OnceLock;
 
-    use amaru_kernel::{cbor, NonEmptyBytes, Point};
+    use amaru_kernel::{NonEmptyBytes, Point, cbor};
     use amaru_pure_stage::{
-        simulation::{Run, SimulationBuilder},
         Effect, StageGraph,
+        simulation::{Run, SimulationBuilder},
     };
     use tokio::runtime::{Builder, Runtime};
 
