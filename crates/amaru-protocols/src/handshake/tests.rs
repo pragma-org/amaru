@@ -12,15 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, net::SocketAddr, sync::Arc, time::Duration};
 
-use amaru_kernel::{NetworkMagic, Peer, cbor};
+use amaru_kernel::{NetworkMagic, NonEmptyBytes, Peer, cbor};
 use amaru_network::connection::TokioConnections;
 use amaru_ouroboros::ConnectionsResource;
 use amaru_ouroboros_traits::ConnectionProvider;
 use amaru_pure_stage::{
-    Effect, StageGraph,
-    simulation::{Run, SimulationBuilder},
+    Effect, Effects, StageGraph,
+    simulation::{Blocked, Run, SimulationBuilder},
     tokio::TokioBuilder,
     trace_buffer::TraceBuffer,
 };
@@ -34,10 +34,10 @@ use tokio::{
 use tracing_subscriber::EnvFilter;
 
 use crate::{
-    handshake::{self, Message},
-    mux::{self, MuxMessage},
+    handshake::{self, Accept, HandshakeInitiator, HandshakeResponder, Mail, Message, Timeout},
+    mux::{self, HandlerMessage, MuxMessage, Sent},
     network_effects::create_connection,
-    protocol::{Inputs, PROTO_HANDSHAKE, Role, ingress_limit},
+    protocol::{PROTO_HANDSHAKE, Role, ingress_limit},
     protocol_messages::{
         version_data::{PeerSharing, VersionData},
         version_number::VersionNumber,
@@ -72,17 +72,18 @@ fn test_against_node() {
 
     let (output, mut rx) = network.output::<handshake::HandshakeResult>("handshake_result", 10);
 
-    let handshake = network.stage("handshake", handshake::initiator());
+    let handshake = network.stage("handshake", handshake::initiator);
     let handshake = network.wire_up(
         handshake,
         handshake::HandshakeInitiator::new(
             mux.clone().without_state(),
             output.clone(),
             VersionTable::v11_and_above(network_magic, true, false),
+            Peer::for_test(3008),
         ),
     );
 
-    let handshake_bytes = handshake.contramap(Inputs::Network);
+    let handshake_bytes = handshake.contramap(handshake::ingest);
 
     network
         .preload(
@@ -144,17 +145,18 @@ fn test_against_node_with_tokio() {
 
     let (output, mut rx) = network.output::<handshake::HandshakeResult>("handshake_result", 10);
 
-    let handshake = network.stage("handshake", handshake::initiator());
+    let handshake = network.stage("handshake", handshake::initiator);
     let handshake = network.wire_up(
         handshake,
         handshake::HandshakeInitiator::new(
             mux.clone().without_state(),
             output.clone(),
             VersionTable::v11_and_above(network_magic, true, false),
+            Peer::for_test(3008),
         ),
     );
 
-    let handshake_bytes = handshake.contramap(Inputs::Network);
+    let handshake_bytes = handshake.contramap(handshake::ingest);
 
     network
         .preload(
@@ -225,13 +227,14 @@ async fn haskell_ping_handshake_negotiates_over_tcp() {
     );
 
     let (output, mut rx) = graph.output::<handshake::HandshakeResult>("handshake_result", 10);
-    let handshake = graph.stage("handshake", handshake::responder());
+    let handshake = graph.stage("handshake", handshake::responder);
     let handshake = graph.wire_up(
         handshake,
         handshake::HandshakeResponder::new(
             mux.clone().without_state(),
             output,
             VersionTable::v11_and_above(magic, false, true),
+            peer,
         ),
     );
     graph
@@ -240,7 +243,7 @@ async fn haskell_ping_handshake_negotiates_over_tcp() {
             [MuxMessage::Register {
                 protocol: PROTO_HANDSHAKE.responder().erase(),
                 frame: mux::Frame::OneCborItem,
-                handler: handshake.contramap(Inputs::Network),
+                handler: handshake.contramap(handshake::ingest),
                 max_buffer: ingress_limit(PROTO_HANDSHAKE),
             }],
         )
@@ -270,6 +273,91 @@ async fn haskell_ping_handshake_negotiates_over_tcp() {
     let agreed = VersionData::new(magic, true, PeerSharing::Disabled, false);
     assert_eq!(stage_result, Some(handshake::HandshakeResult::Accepted(VersionNumber::V15, agreed.clone())));
 
-    let message: Message<VersionData> = cbor::from_cbor_no_leftovers(&payload).expect("accept message");
-    assert_eq!(message, Message::Accept(VersionNumber::V15, agreed));
+    let message: Message = cbor::from_cbor_no_leftovers(&payload).expect("accept message");
+    assert_eq!(message, Message::Accept(Accept(VersionNumber::V15, agreed)));
+}
+
+async fn mux_ack(state: (), msg: MuxMessage, eff: Effects<MuxMessage>) {
+    if let MuxMessage::Send(_, _, cr) = msg {
+        eff.send(&cr, Sent).await;
+    }
+    state
+}
+
+fn one_version(magic: NetworkMagic) -> (VersionTable<VersionData>, VersionData) {
+    let data = VersionData::new(magic, false, PeerSharing::Disabled, false);
+    let table = VersionTable { values: BTreeMap::from([(VersionNumber::V14, data.clone())]), unknown: BTreeMap::new() };
+    (table, data)
+}
+
+fn install_sim() -> (Runtime, SimulationBuilder) {
+    let _guards = (
+        crate::network_effects::register_deserializers(),
+        crate::mux::register_deserializers(),
+        crate::handshake::register_deserializers(),
+    );
+    std::mem::forget(_guards);
+    (Runtime::new().unwrap(), SimulationBuilder::default())
+}
+
+#[test]
+fn initiator_times_out_without_a_reply() {
+    let (rt, mut network) = install_sim();
+    let (table, _data) = one_version(NetworkMagic::PREPROD);
+    let mux = network.stage("mux", mux_ack);
+    let mux_ref = mux.sender();
+    let _mux = network.wire_up(mux, ());
+    let out = network.stage("out", async |inbox: Vec<handshake::HandshakeResult>, _msg, _eff| inbox);
+    let out = network.wire_up(out, Vec::new());
+    let hs = network.stage("handshake", handshake::initiator);
+    let hs = network.wire_up(hs, HandshakeInitiator::new(mux_ref, (*out).clone(), table, Peer::for_test(3001)));
+    network.preload(&hs, [handshake::ingest(HandlerMessage::Registered(PROTO_HANDSHAKE.erase()))]).unwrap();
+    let mut running = network.run(rt.handle());
+    running.run(Run::default()).assert_sleeping();
+    let blocked = running.run(Run::skip_wakeups());
+    assert!(matches!(blocked, Blocked::Terminated(_)), "{blocked:?}");
+}
+
+#[test]
+fn responder_times_out_without_a_proposal() {
+    let (rt, mut network) = install_sim();
+    let (table, _data) = one_version(NetworkMagic::PREPROD);
+    let mux = network.stage("mux", mux_ack);
+    let mux_ref = mux.sender();
+    let _mux = network.wire_up(mux, ());
+    let out = network.stage("out", async |inbox: Vec<handshake::HandshakeResult>, _msg, _eff| inbox);
+    let out = network.wire_up(out, Vec::new());
+    let hs = network.stage("handshake", handshake::responder);
+    let hs = network.wire_up(hs, HandshakeResponder::new(mux_ref, (*out).clone(), table, Peer::for_test(3001)));
+    network.preload(&hs, [handshake::ingest(HandlerMessage::Registered(PROTO_HANDSHAKE.responder().erase()))]).unwrap();
+    let mut running = network.run(rt.handle());
+    running.run(Run::default()).assert_sleeping();
+    let blocked = running.run(Run::skip_wakeups());
+    assert!(matches!(blocked, Blocked::Terminated(_)), "{blocked:?}");
+}
+
+#[test]
+fn initiator_reply_cancels_the_timeout() {
+    let (rt, mut network) = install_sim();
+    let (table, data) = one_version(NetworkMagic::PREPROD);
+    let mux = network.stage("mux", mux_ack);
+    let mux_ref = mux.sender();
+    let _mux = network.wire_up(mux, ());
+    let out = network.stage("out", async |mut inbox: Vec<handshake::HandshakeResult>, msg, _eff| {
+        inbox.push(msg);
+        inbox
+    });
+    let out = network.wire_up(out, Vec::new());
+    let hs = network.stage("handshake", handshake::initiator);
+    let hs = network.wire_up(hs, HandshakeInitiator::new(mux_ref, (*out).clone(), table, Peer::for_test(3001)));
+    network.preload(&hs, [handshake::ingest(HandlerMessage::Registered(PROTO_HANDSHAKE.erase()))]).unwrap();
+    let mut running = network.run(rt.handle());
+    running.run(Run::default()).assert_sleeping();
+    let message = Message::Accept(Accept(VersionNumber::V14, data.clone()));
+    running.enqueue_msg(&hs, [handshake::ingest(HandlerMessage::FromNetwork(NonEmptyBytes::encode(&message)))]);
+    running.run(Run::skip_wakeups()).assert_idle();
+    let got = running.get_state(&out).expect("collector");
+    assert_eq!(got, &vec![handshake::HandshakeResult::Accepted(VersionNumber::V14, data)]);
+    running.enqueue_msg(&hs, [Mail::Timeout(Timeout)]);
+    running.run(Run::skip_wakeups()).assert_idle();
 }

@@ -33,8 +33,8 @@ use crate::{
     peer_sharing::{PeerSharingMessage, register_peer_sharing_initiator, register_peer_sharing_responder},
     peer_tracking_effects::PeerTrack,
     protocol::{
-        Inputs, PROTO_HANDSHAKE, PROTO_N2N_BLOCK_FETCH, PROTO_N2N_CHAIN_SYNC, PROTO_N2N_KEEP_ALIVE,
-        PROTO_N2N_PEER_SHARE, PROTO_N2N_TX_SUB, Role, early_mini_protocol_buffers, ingress_limit,
+        PROTO_HANDSHAKE, PROTO_N2N_BLOCK_FETCH, PROTO_N2N_CHAIN_SYNC, PROTO_N2N_KEEP_ALIVE, PROTO_N2N_PEER_SHARE,
+        PROTO_N2N_TX_SUB, Role, early_mini_protocol_buffers, ingress_limit,
     },
     protocol_messages::{
         handshake::HandshakeResult, version_data::VersionData, version_number::VersionNumber,
@@ -116,7 +116,7 @@ fn local_use_for_role(role: Role) -> MiniProtocolUse {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 enum State<MempoolState = ()> {
     Initial,
-    Handshake { muxer: StageRef<MuxMessage>, handshake: StageRef<Inputs<Void>> },
+    Handshake { muxer: StageRef<MuxMessage>, handshake: StageRef<handshake::Mail> },
     Established(Established<MempoolState>),
 }
 
@@ -128,7 +128,7 @@ struct Established<MempoolState = ()> {
     version_number: VersionNumber,
     version_data: VersionData,
     muxer: StageRef<MuxMessage>,
-    handshake: StageRef<Inputs<Void>>,
+    handshake: StageRef<handshake::Mail>,
     keepalive_initiator: Option<StageRef<keepalive::InitiatorMessage>>,
     tx_submission_initiator: Option<StageRef<tx_submission::InitiatorLocalIn>>,
     chainsync_initiator: Option<StageRef<chainsync::InitiatorMessage>>,
@@ -361,7 +361,7 @@ where
 
     let handshake = match role {
         Role::Initiator => {
-            let hs = eff.stage("handshake", handshake::initiator()).await;
+            let hs = eff.stage("handshake", handshake::initiator).await;
             let hs = eff.supervise(hs, ConnectionMessage::ChildDied(ChildId::Handshake));
             eff.wire_up(
                 hs,
@@ -369,12 +369,13 @@ where
                     muxer.clone(),
                     handshake_result,
                     VersionTable::v11_through(config.max_n2n_version, *magic, initiator_only, advertisable),
+                    peer,
                 ),
             )
             .await
         }
         Role::Responder => {
-            let hs = eff.stage("handshake", handshake::responder()).await;
+            let hs = eff.stage("handshake", handshake::responder).await;
             let hs = eff.supervise(hs, ConnectionMessage::ChildDied(ChildId::Handshake));
             eff.wire_up(
                 hs,
@@ -382,13 +383,14 @@ where
                     muxer.clone(),
                     handshake_result,
                     VersionTable::v11_through(config.max_n2n_version, *magic, initiator_only, advertisable),
+                    peer,
                 ),
             )
             .await
         }
     };
 
-    let handler = handshake.contramap(Inputs::Network);
+    let handler = handshake.contramap(handshake::ingest);
 
     let protocol = match role {
         Role::Initiator => PROTO_HANDSHAKE.erase(),
@@ -406,7 +408,7 @@ where
 async fn do_handshake<MempoolState>(
     params: &Params<MempoolState>,
     muxer: StageRef<MuxMessage>,
-    handshake: StageRef<Inputs<Void>>,
+    handshake: StageRef<handshake::Mail>,
     handshake_result: HandshakeResult,
     eff: Effects<ConnectionMessage>,
 ) -> State<MempoolState>

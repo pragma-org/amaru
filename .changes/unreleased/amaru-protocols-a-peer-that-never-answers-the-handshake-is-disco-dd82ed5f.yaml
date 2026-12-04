@@ -1,0 +1,5 @@
+kind: Changed
+body: A peer that never answers the handshake is disconnected after 10 seconds.
+time: 2026-12-04T20:37:10.652769+01:00
+custom:
+    Area: amaru-protocols
