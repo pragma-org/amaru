@@ -25,6 +25,7 @@ use crate::{
     BlockHeight, Hasher, HeaderBody, HeaderHash, IsHeader, PoolId, Slot,
     cardano::fixed_bytes::FixedBytes,
     cbor, ed25519,
+    protocol_version::PROTOCOL_VERSION_12,
     size::{HEADER, POOL_COLD_KEY},
 };
 
@@ -199,18 +200,28 @@ impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for Header {
 impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for Header {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let ((body, signature), header_bytes) = cbor::tee(d, |d| {
-            cbor::heterogeneous_array(d, |d, assert_len| {
-                assert_len(2)?;
-                let body = d.decode_with(ctx)?;
-                let signature = d.decode_with(ctx)?;
-                Ok((body, signature))
-            })
+            if ctx.protocol_version() < PROTOCOL_VERSION_12 {
+                cbor::heterogeneous_array_definite(d, 2, |d| decode_header_body_and_signature(d, ctx))
+            } else {
+                cbor::heterogeneous_array(d, |d, assert_len| {
+                    assert_len(2)?;
+                    decode_header_body_and_signature(d, ctx)
+                })
+            }
         })?;
 
         let hash = Hasher::<{ HEADER * 8 }>::hash(header_bytes);
-
         Ok(Self { body, signature, hash })
     }
+}
+
+fn decode_header_body_and_signature<'b, C: cbor::HasProtocolVersion>(
+    d: &mut cbor::Decoder<'b>,
+    ctx: &mut C,
+) -> Result<(HeaderBody, KesSignature), cbor::decode::Error> {
+    let body = d.decode_with(ctx)?;
+    let signature = d.decode_with(ctx)?;
+    Ok((body, signature))
 }
 
 #[cfg(any(test, feature = "test-utils"))]

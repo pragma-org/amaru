@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Hash, OperationalCert, ProtocolVersion, VerificationKey, VrfCert, cbor, vrf};
+use crate::{
+    Hash, OperationalCert, ProtocolVersion, VerificationKey, VrfCert, cbor, protocol_version::PROTOCOL_VERSION_12, vrf,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, cbor::Encode)]
 #[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
@@ -50,20 +52,31 @@ pub struct HeaderBody {
 
 impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for HeaderBody {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        cbor::heterogeneous_array(d, |d, assert_len| {
-            assert_len(10)?;
-            Ok(Self {
-                block_number: d.decode_with(ctx)?,
-                slot: d.decode_with(ctx)?,
-                prev_hash: d.decode_with(ctx)?,
-                issuer_verification_key: d.decode_with(ctx)?,
-                vrf_verification_key: d.decode_with(ctx)?,
-                vrf_result: d.decode_with(ctx)?,
-                block_body_size: d.decode_with(ctx)?,
-                block_body_hash: d.decode_with(ctx)?,
-                operational_cert: d.decode_with(ctx)?,
-                protocol_version: d.decode_with(ctx)?,
+        if ctx.protocol_version() < PROTOCOL_VERSION_12 {
+            cbor::heterogeneous_array_definite(d, 10, |d| decode_body(d, ctx))
+        } else {
+            cbor::heterogeneous_array(d, |d, assert_len| {
+                assert_len(10)?;
+                decode_body(d, ctx)
             })
-        })
+        }
     }
+}
+
+fn decode_body<'b, C: cbor::HasProtocolVersion>(
+    d: &mut cbor::Decoder<'b>,
+    ctx: &mut C,
+) -> Result<HeaderBody, cbor::decode::Error> {
+    Ok(HeaderBody {
+        block_number: d.decode_with(ctx)?,
+        slot: d.decode_with(ctx)?,
+        prev_hash: d.decode_with(ctx)?,
+        issuer_verification_key: d.decode_with(ctx)?,
+        vrf_verification_key: d.decode_with(ctx)?,
+        vrf_result: d.decode_with(ctx)?,
+        block_body_size: d.decode_with(ctx)?,
+        block_body_hash: d.decode_with(ctx)?,
+        operational_cert: d.decode_with(ctx)?,
+        protocol_version: d.decode_with(ctx)?,
+    })
 }
