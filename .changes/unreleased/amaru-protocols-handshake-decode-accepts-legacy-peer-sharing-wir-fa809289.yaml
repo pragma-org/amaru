@@ -1,6 +1,0 @@
-kind: Changed
-body: >-
-  handshake decode accepts legacy peer-sharing wire value `2` (`PeerSharingPrivate` on NtN v11/v12) as enabled, matching newer Haskell interop so gOuroboros/Dingo `QueryReply` tables no longer fail to decode.
-time: 2026-12-02T12:00:00Z
-custom:
-    Area: amaru-protocols

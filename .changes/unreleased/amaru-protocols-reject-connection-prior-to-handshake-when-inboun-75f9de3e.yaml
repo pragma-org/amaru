@@ -1,6 +1,0 @@
-kind: Fixed
-body: reject connection prior to handshake when inbound cap is met; instead of registering protocol inbound buffers for any pending connection.
-time: 2026-12-04T15:52:17.219535+01:00
-custom:
-    Area: amaru-protocols
-    Issues: "1755"

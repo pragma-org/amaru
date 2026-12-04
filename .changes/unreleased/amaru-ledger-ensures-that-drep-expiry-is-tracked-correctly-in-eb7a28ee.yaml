@@ -1,6 +1,0 @@
-kind: Fixed
-body: ensures that DRep expiry is tracked correctly in the volatile DB and persisted in the immutable. This was a genuine oversight from a previous refactor that was left unaddressed.
-time: 2026-12-03T16:11:31.22664+01:00
-custom:
-    Area: amaru-ledger
-    Issues: "1729"
