@@ -17,6 +17,7 @@
 //! hostname+port (A/AAAA), or a DNS name for SRV lookup.
 
 use std::{
+    cmp::Ordering,
     fmt,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
     num::NonZeroU16,
@@ -120,6 +121,91 @@ impl Peer {
             Self::Ipv6 { address, .. } => IpAddr::V6(address),
         }
     }
+
+    pub fn is_reachable_from(self, other: Peer) -> bool {
+        match (AddressScope::of(self.ip()), AddressScope::of(other.ip())) {
+            (Some(this), Some(that)) => this >= that,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum AddressScope {
+    /// The host itself: loopback (`127.0.0.0/8`, `::1`).
+    Host,
+    /// The local link: link-local (`169.254.0.0/16`, `fe80::/10`).
+    Link,
+    /// A private network: RFC 1918, shared address space (`100.64.0.0/10`), IPv6 unique local.
+    Site,
+    /// Anything else that can be dialed.
+    Global,
+}
+
+impl Ord for AddressScope {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.width().cmp(&other.width())
+    }
+}
+
+impl PartialOrd for AddressScope {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl AddressScope {
+    fn width(self) -> u8 {
+        match self {
+            Self::Host => 0,
+            Self::Link => 1,
+            Self::Site => 2,
+            Self::Global => 3,
+        }
+    }
+
+    pub fn of(ip: IpAddr) -> Option<Self> {
+        match ip {
+            IpAddr::V4(v4) => {
+                if v4.is_unspecified() || v4.is_broadcast() || v4.is_multicast() || v4.is_documentation() {
+                    None
+                } else if v4.is_loopback() {
+                    Some(Self::Host)
+                } else if v4.is_link_local() {
+                    Some(Self::Link)
+                } else if v4.is_private() || is_shared_ipv4(v4) {
+                    Some(Self::Site)
+                } else {
+                    Some(Self::Global)
+                }
+            }
+            IpAddr::V6(v6) => {
+                if v6.is_unspecified() || v6.is_multicast() || is_documentation_ipv6(v6) {
+                    None
+                } else if v6.is_loopback() {
+                    Some(Self::Host)
+                } else if v6.is_unicast_link_local() {
+                    Some(Self::Link)
+                } else if v6.is_unique_local() {
+                    Some(Self::Site)
+                } else {
+                    Some(Self::Global)
+                }
+            }
+        }
+    }
+}
+
+/// `100.64.0.0/10` (RFC 6598), used for carrier-grade NAT.
+fn is_shared_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 100 && (b & 0xc0) == 0x40
+}
+
+/// `2001:db8::/32` (RFC 3849) and `3fff::/20` (RFC 9637).
+fn is_documentation_ipv6(ip: Ipv6Addr) -> bool {
+    let [a, b, ..] = ip.segments();
+    (a == 0x2001 && b == 0x0db8) || (a == 0x3fff && b < 0x1000)
 }
 
 impl fmt::Display for Peer {
@@ -507,6 +593,56 @@ mod tests {
     fn candidate_rejects_mapped_v4() {
         let err = PeerCandidate::from_str("[::ffff:127.0.0.1]:3001").unwrap_err();
         assert!(matches!(err, PeerCandidateParseError::Peer(PeerError::MappedIpv4(_))));
+    }
+
+    #[test]
+    fn address_scope_classifies_ipv4() {
+        let scope = |ip: &str| AddressScope::of(ip.parse().unwrap());
+        assert_eq!(scope("127.0.0.1"), Some(AddressScope::Host));
+        assert_eq!(scope("127.1.2.3"), Some(AddressScope::Host));
+        assert_eq!(scope("169.254.1.1"), Some(AddressScope::Link));
+        for site in ["10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.1", "100.64.0.1", "100.127.255.255"] {
+            assert_eq!(scope(site), Some(AddressScope::Site), "{site}");
+        }
+        for global in ["100.63.255.255", "100.128.0.0", "172.32.0.1", "8.8.8.8"] {
+            assert_eq!(scope(global), Some(AddressScope::Global), "{global}");
+        }
+        for unusable in ["0.0.0.0", "255.255.255.255", "224.0.0.1", "192.0.2.1", "198.51.100.1", "203.0.113.1"] {
+            assert_eq!(scope(unusable), None, "{unusable}");
+        }
+    }
+
+    #[test]
+    fn address_scope_classifies_ipv6() {
+        let scope = |ip: &str| AddressScope::of(ip.parse().unwrap());
+        assert_eq!(scope("::1"), Some(AddressScope::Host));
+        assert_eq!(scope("fe80::1"), Some(AddressScope::Link));
+        assert_eq!(scope("fd00::1"), Some(AddressScope::Site));
+        assert_eq!(scope("fc00::1"), Some(AddressScope::Site));
+        assert_eq!(scope("2606:4700::1111"), Some(AddressScope::Global));
+        assert_eq!(scope("3fff:1000::1"), Some(AddressScope::Global));
+        for unusable in ["::", "ff02::1", "2001:db8::1", "3fff::1", "3fff:fff:ffff::1"] {
+            assert_eq!(scope(unusable), None, "{unusable}");
+        }
+    }
+
+    #[test]
+    fn reachability_follows_the_narrower_scope() {
+        let peer = |s: &str| s.parse::<Peer>().unwrap();
+        let host = peer("127.0.0.1:3001");
+        let link = peer("169.254.1.10:3001");
+        let site = peer("192.168.1.10:3001");
+        let global = peer("8.8.8.8:3001");
+        let unusable = peer("0.0.0.0:3001");
+        let scopes = [host, link, site, global];
+
+        for (i, address) in scopes.iter().enumerate() {
+            for (j, other) in scopes.iter().enumerate() {
+                assert_eq!(address.is_reachable_from(*other), i >= j, "{address} from {other}");
+            }
+            assert!(!unusable.is_reachable_from(*address));
+            assert!(!address.is_reachable_from(unusable));
+        }
     }
 
     #[test]

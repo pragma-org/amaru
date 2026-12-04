@@ -1,0 +1,6 @@
+kind: Fixed
+body: Peer sharing no longer sends loopback or private addresses (RFC 1918, `100.64.0.0/10`, link-local, IPv6 unique local) to peers reached over a public address, and no longer accepts or dials such addresses when a public peer shares them. A local upstream such as `127.0.0.1:3001` is therefore not advertised to remote peers. Nodes that share peers over loopback or a private network still exchange those addresses with each other. Pool relays registered at a `100.64.0.0/10` address are no longer used as peer candidates.
+time: 2026-12-03T12:36:02.366115987+01:00
+custom:
+    Area: amaru-consensus, amaru-ledger, amaru-protocols
+    Issues: "1635"

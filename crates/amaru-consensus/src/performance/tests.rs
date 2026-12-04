@@ -1295,6 +1295,31 @@ fn keepalive_rtt_summary_keeps_latest_and_smoothed() {
 }
 
 #[test]
+fn shared_peers_narrower_than_the_donor_are_not_ingested() {
+    let host = peer("127.0.0.1:7002");
+    let site_a = peer("192.168.90.173:9045");
+    let site_b = peer("100.100.100.100:100");
+    let site_c = peer("[fd00::1]:3001");
+    let global = peer("8.8.8.8:3001");
+    let received = [host, site_a, site_b, site_c, global].map(SocketAddr::from);
+    let shared = |peers: &PeerPerformance| {
+        [host, site_a, site_b, site_c, global].into_iter().filter(|p| peers.shared_contains(p)).collect::<Vec<_>>()
+    };
+
+    let mut peers = PeerPerformance::new();
+    assert_eq!(shared(&peers), vec![]);
+
+    peers.ingest_shared_peers(&peer("1.1.1.1:3001"), &received, t(1));
+    assert_eq!(shared(&peers), vec![global]);
+
+    peers.ingest_shared_peers(&peer("192.168.1.20:3001"), &received, t(2));
+    assert_eq!(shared(&peers), vec![site_a, site_b, site_c, global]);
+
+    peers.ingest_shared_peers(&peer("127.0.0.1:3010"), &received, t(3));
+    assert_eq!(shared(&peers), vec![host, site_a, site_b, site_c, global]);
+}
+
+#[test]
 fn shared_peers_and_share_requests_are_recorded() {
     let mut peers = PeerPerformance::new();
     let donor = Peer::for_test(4001);

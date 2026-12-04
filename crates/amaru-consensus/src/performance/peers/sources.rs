@@ -46,10 +46,8 @@ impl PeerPerformance {
         self.bump_generation();
     }
 
-    /// Insert peers learned from a share reply (skips other origins and the donor).
-    ///
-    /// Once [`super::SHARED_PEERS_CAP`] is reached, further newcomers are counted in `dropped`
-    /// and the addresses already learned stay. A repeat does not refresh the learned instant.
+    /// Insert the new peers from a share reply that the donor can reach, other than the donor itself.
+    /// Past [`super::SHARED_PEERS_CAP`], new peers are only counted in `dropped`.
     pub fn ingest_shared_peers(&mut self, from: &Peer, addrs: &[SocketAddr], at: Instant) -> SharedIngestResult {
         let mut added = 0usize;
         let mut dropped = 0usize;
@@ -67,6 +65,7 @@ impl PeerPerformance {
             };
             let candidate = PeerCandidate::from(peer);
             if &peer == from
+                || !peer.is_reachable_from(*from)
                 || self.static_peers.contains(&candidate)
                 || self.snapshot_candidates.contains(&candidate)
                 || self.ledger_candidates.contains(&candidate)

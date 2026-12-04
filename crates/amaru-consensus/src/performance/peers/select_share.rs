@@ -51,14 +51,19 @@ pub fn share_reply_seed(requester: &Peer) -> u64 {
 /// Draw a share reply from a candidate snapshot.
 ///
 /// Eligible rows are sorted by peer, shuffled with `seed`, then truncated to `amount`
-/// (at most [`SHARE_POLICY_MAX`]). The requester is left out.
+/// (at most [`SHARE_POLICY_MAX`]). The requester and addresses it cannot reach are left out.
 pub fn sample_share_peers(requester: &Peer, amount: u8, candidates: &[ShareCandidate], seed: u64) -> Vec<SocketAddr> {
     let n = (amount.min(SHARE_POLICY_MAX)) as usize;
     if n == 0 {
         return Vec::new();
     }
-    let mut eligible: Vec<ShareCandidate> =
-        candidates.iter().copied().filter(|candidate| candidate.shareable && &candidate.peer != requester).collect();
+    let mut eligible: Vec<ShareCandidate> = candidates
+        .iter()
+        .copied()
+        .filter(|candidate| {
+            candidate.shareable && &candidate.peer != requester && candidate.peer.is_reachable_from(*requester)
+        })
+        .collect();
     eligible.sort_by_key(|candidate| candidate.peer);
     let mut rng = StdRng::seed_from_u64(seed);
     eligible.shuffle(&mut rng);
@@ -118,5 +123,26 @@ mod tests {
         );
         assert!(selected.iter().all(|addr| *addr != SocketAddr::from(requester)));
         assert!(!selected.contains(&SocketAddr::from(Peer::for_test(5003))));
+    }
+
+    #[test]
+    fn sample_share_peers_leaves_out_addresses_narrower_than_the_requester() {
+        let row = |addr: &str| {
+            let peer: Peer = addr.parse().unwrap();
+            ShareCandidate { peer, address: SocketAddr::from(peer), shareable: true }
+        };
+        let loopback = row("127.0.0.1:3010");
+        let private = row("192.168.1.10:3001");
+        let public = row("8.8.8.8:3001");
+        let candidates = vec![loopback, private, public];
+        let sample = |requester: &str| {
+            let mut sample = sample_share_peers(&requester.parse().unwrap(), 10, &candidates, 0x51e0);
+            sample.sort();
+            sample
+        };
+
+        assert_eq!(sample("1.1.1.1:3001"), vec![public.address]);
+        assert_eq!(sample("192.168.1.20:3001"), vec![public.address, private.address]);
+        assert_eq!(sample("127.0.0.1:3001"), vec![public.address, loopback.address, private.address]);
     }
 }
