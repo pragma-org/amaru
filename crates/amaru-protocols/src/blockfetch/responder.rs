@@ -44,7 +44,7 @@ use crate::{
 ///
 /// It bounds the memory used to serve a range, not the length of the range: a longer range is served
 /// page after page.
-const BLOCK_POINTS_PAGE_SIZE: usize = 1000;
+const BLOCK_POINTS_PAGE_SIZE: usize = 10;
 
 make_states!(pub Proto { Idle; Done });
 
