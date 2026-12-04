@@ -204,11 +204,12 @@ struct Instance {
     mux: MuxClient,
     peer: Peer,
     conn_id: ConnectionId,
+    notify: Option<StageRef<crate::connection::ConnectionMessage>>,
 }
 
 impl Instance {
     fn new(mux: MuxClient, peer: Peer, conn_id: ConnectionId) -> Self {
-        Self { proto: initial_state::<Idle>().into(), mux, peer, conn_id }
+        Self { proto: initial_state::<Idle>().into(), mux, peer, conn_id, notify: None }
     }
 }
 
@@ -217,22 +218,24 @@ async fn instance(inst: Instance, mail: Mail, eff: Effects<Mail>) -> Instance {
         Inputs::Network(HandlerMessage::Registered(_)) => Inputs::Internal(Internal::Pull),
         mail @ (Inputs::Local(_) | Inputs::Network(HandlerMessage::FromNetwork(_)) | Inputs::Internal(_)) => mail,
     };
-    let Instance { proto, mux, peer, conn_id } = inst;
+    let Instance { proto, mux, peer, conn_id, notify } = inst;
     let proto = match proto {
         Proto::Idle(idle) => match idle.convert_input(mail) {
             Ok(ServerIdleIn::Pull(pull)) => idle.receive(&pull, eff).send(&mux, WantNext).await.finish().into(),
             Ok(ServerIdleIn::RequestRange(range)) => {
                 let store = Store::new(eff.clone());
+                let remote_use =
+                    PeerTrack::new(&eff).note_remote_protocol(peer, conn_id, RemoteProtocol::BlockFetch, true).await;
+                crate::connection::notify_remote_use(&eff, &notify, remote_use).await;
                 match PointsRange::request_range(&store, range.from, range.through).await {
                     Ok(Some(mut points)) => {
-                        let metrics_eff = eff.clone();
-                        let for_err = eff.clone();
-                        let metrics = Metrics::new(&metrics_eff);
+                        let untracked_eff = eff.clone();
+                        let metrics = Metrics::new(&untracked_eff);
                         let (_, mut session) = idle.receive(&range, eff).call(&mux, StartBatch).await;
                         loop {
                             let (block, rest) = match points.next_block(&store).await {
                                 Ok(pair) => pair,
-                                Err(err) => return invalid(peer, "Streaming", err, for_err).await,
+                                Err(err) => return invalid(peer, "Streaming", err, untracked_eff).await,
                             };
                             metrics.record(ServedBlockCountMetrics { count: 1 }.into()).await;
                             (_, session) = session.call(&mux, Block { body: block.to_vec() }).await;
@@ -242,17 +245,10 @@ async fn instance(inst: Instance, mail: Mail, eff: Effects<Mail>) -> Instance {
                             }
                         }
                         let (_, session) = session.discard_repeat().call(&mux, BatchDone).await;
-                        PeerTrack::new(&metrics_eff)
-                            .note_remote_protocol(peer, conn_id, RemoteProtocol::BlockFetch, true)
-                            .await;
                         session.send(&mux, WantNext).await.finish().into()
                     }
                     Ok(None) => {
-                        let note = eff.clone();
                         let (_, session) = idle.receive(&range, eff).call(&mux, NoBlocks).await;
-                        PeerTrack::new(&note)
-                            .note_remote_protocol(peer, conn_id, RemoteProtocol::BlockFetch, true)
-                            .await;
                         session.send(&mux, WantNext).await.finish().into()
                     }
                     Err(err) => return invalid(peer, idle.name(), err, eff).await,
@@ -262,7 +258,9 @@ async fn instance(inst: Instance, mail: Mail, eff: Effects<Mail>) -> Instance {
                 // Remainder dest is spec Done; live token restarts Idle on this mux registration.
                 let note = eff.clone();
                 let _: Done = idle.receive(&done, eff).send(&mux, WantNext).await.finish();
-                PeerTrack::new(&note).note_remote_protocol(peer, conn_id, RemoteProtocol::BlockFetch, false).await;
+                let remote_use =
+                    PeerTrack::new(&note).note_remote_protocol(peer, conn_id, RemoteProtocol::BlockFetch, false).await;
+                crate::connection::notify_remote_use(&note, &notify, remote_use).await;
                 initial_state::<Idle>().into()
             }
             Err(Inputs::Internal(Internal::Timeout)) => idle.into(),
@@ -275,7 +273,7 @@ async fn instance(inst: Instance, mail: Mail, eff: Effects<Mail>) -> Instance {
             }
         },
     };
-    Instance { proto, mux, peer, conn_id }
+    Instance { proto, mux, peer, conn_id, notify }
 }
 
 async fn invalid(peer: Peer, state: &str, input: impl std::fmt::Debug, eff: Effects<Mail>) -> Instance {
@@ -295,11 +293,14 @@ pub async fn register_blockfetch_responder<M: amaru_pure_stage::SendData>(
     conn_id: ConnectionId,
     eff: &Effects<M>,
     tombstone: M,
+    notify: StageRef<crate::connection::ConnectionMessage>,
 ) -> StageRef<Void> {
     let mux = MuxClient::new(muxer.clone(), PROTO_N2N_BLOCK_FETCH.responder().erase());
     let blockfetch = eff.stage("blockfetch-responder", instance).await;
     let blockfetch = eff.supervise(blockfetch, tombstone);
-    let blockfetch = eff.wire_up(blockfetch, Instance::new(mux, peer, conn_id)).await;
+    let mut instance = Instance::new(mux, peer, conn_id);
+    instance.notify = Some(notify);
+    let blockfetch = eff.wire_up(blockfetch, instance).await;
     let protocol = PROTO_N2N_BLOCK_FETCH.responder().erase();
     eff.send(
         muxer,

@@ -63,11 +63,13 @@
 //! | `record_local_use_applied` | connection | peer selection, fetch | C8 | recorded immediately; bumps generation |
 //! | `may_initiate` | manager fetch | fetch | C8 | on demand; bearers whose local use is diffusion |
 //! | `record_remote_use` | keep-alive, peer-sharing, chain-sync, block-fetch, and tx-submission responders | trace, peer view | C8 | awaited; generation and the span move only when the derived temperature changes |
+//! | `remote_use` | connection | inbound idle timer | C8 | on demand; derived temperature, `None` when the bearer is unknown |
 //! | `record_advertisability` | manager (inside established) and peer selection | sharing filters | C8 | recorded immediately |
 //! | `record_connection_failure` | manager (inside connect-failed) | malus, sharing filters, peer selection | C8 | recorded immediately; bumps generation |
 //! | `clear_peer_availability` | peer selection, track_peers | fetch selection | C8 | recorded immediately |
 //! | `query_peer_view` | peer selection | peer selection | C8 | on demand; `None` when the generation is unchanged; marks are those newer than `since` |
 //! | `record_uninteresting` | track_peers | peer selection | C8 | recorded immediately; bumps generation |
+//! | `record_idle_close` | connection | peer selection | C8 | recorded immediately; bumps generation; kept after the bearer is gone |
 //! | `select_outbound` | peer selection | peer selection | C8 | worker copies inputs; caller samples |
 //! | `rank_peers_for_churn` | peer selection | peer selection | C8 | worker copies scores; caller ranks |
 //! | `set_ledger_candidates` | peer selection | outbound pools | C8 | recorded immediately |

@@ -40,7 +40,14 @@ fn peer_view(
     connections: Vec<ViewConnection>,
     connect_failures: BTreeMap<Peer, ObservedAt>,
 ) -> PeerView {
-    PeerView { generation, connections, connect_failures, closes: BTreeMap::new(), uninteresting: Vec::new() }
+    PeerView {
+        generation,
+        connections,
+        connect_failures,
+        closes: BTreeMap::new(),
+        uninteresting: Vec::new(),
+        idle_closes: Vec::new(),
+    }
 }
 
 struct ViewConn(ViewConnection);
@@ -564,6 +571,24 @@ fn an_uninteresting_mark_after_rollback_demotes_for_180s() {
 }
 
 #[test]
+fn an_idle_close_holds_the_peer_off_the_next_dial() {
+    let peer = TestPrep::peer("9.9.9.9:9");
+    let mut prep = test_prep(&["9.9.9.9:9"]);
+    prep.state.target_upstream_peers = 1;
+    far_deadlines(&mut prep.state);
+    let mut view = peer_view(1, Vec::new(), BTreeMap::new());
+    view.idle_closes = vec![peer];
+    prep.scripted_view = Some(view);
+
+    let (running, _guards, _logs) = setup(&prep, PeerSelectionMsg::Tick);
+    let state = ps_state(&running);
+    assert_eq!(state.dial_holdoff.get(&PeerCandidate::from(peer)).copied(), Some(sim_t0() + UNINTERESTING_RETRY));
+    assert!(
+        !manager_sends(&running).iter().any(|msg| matches!(msg, ManagerMessage::AddPeer(dialed) if *dialed == peer))
+    );
+}
+
+#[test]
 fn an_uninteresting_mark_for_a_gone_peer_does_nothing() {
     let peer = TestPrep::peer("5.5.5.5:5");
     let mut prep = test_prep(&[]);
@@ -615,6 +640,7 @@ fn a_repeated_close_leaves_the_refill_dial_in_flight() {
         connect_failures: BTreeMap::new(),
         closes,
         uninteresting: Vec::new(),
+        idle_closes: Vec::new(),
     };
 
     let mut prep = test_prep(&["1.1.1.1:1"]);

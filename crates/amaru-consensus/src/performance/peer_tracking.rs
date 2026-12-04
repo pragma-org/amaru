@@ -70,6 +70,16 @@ impl PeerTracking for Performance {
         self.submit(PerformanceOp::Peer(PeerOp::RecordLocalUseApplied { peer, conn_id, local_use, at }));
     }
 
+    fn remote_use(&self, conn_id: ConnectionId) -> PeerTrackingFuture<MiniProtocolUse> {
+        let this = self.clone();
+        Box::pin(async move {
+            let (reply, rx) = oneshot::channel();
+            this.submit(PerformanceOp::Peer(PeerOp::QueryRemoteUse { conn_id, reply }));
+            #[expect(clippy::expect_used)]
+            rx.await.expect("performance worker dropped remote-use query")
+        })
+    }
+
     fn may_initiate(&self) -> PeerTrackingFuture<BTreeSet<ConnectionId>> {
         let this = self.clone();
         Box::pin(async move {
@@ -123,6 +133,10 @@ impl PeerTracking for Performance {
 
     fn record_uninteresting(&self, peer: Peer, conn_id: ConnectionId, after_rollback: bool, at: ObservedAt) {
         self.submit(PerformanceOp::Peer(PeerOp::RecordUninteresting { peer, conn_id, after_rollback, at }));
+    }
+
+    fn record_idle_close(&self, peer: Peer, at: ObservedAt) {
+        self.submit(PerformanceOp::Peer(PeerOp::RecordIdleClose { peer, at }));
     }
 
     fn query_share_peers(&self, requester: Peer, amount: u8, now: ObservedAt) -> PeerTrackingFuture<Vec<SocketAddr>> {

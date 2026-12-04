@@ -8604,6 +8604,35 @@
         "error"
       ]
     },
+    "amaru::protocols::connection::INBOUND_IDLE": {
+      "type": "object",
+      "properties": {
+        "peer": {
+          "type": "string"
+        },
+        "conn_id": {
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "peer",
+        "conn_id",
+        "reason"
+      ],
+      "optional": [],
+      "additionalProperties": false,
+      "name": "inbound_idle",
+      "kind": "event",
+      "target": "amaru::protocols::connection",
+      "description": "An inbound bearer had no running responder protocol for 5s and was closed. Reason ∈ {no_remote_protocol}.",
+      "public": true,
+      "levels": [
+        "warn"
+      ]
+    },
     "amaru::protocols::keepalive::peer::ROUND_TRIP": {
       "type": "object",
       "properties": {

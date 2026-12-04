@@ -318,6 +318,7 @@ impl PeerPerformance {
         self.last_connect_failure.remove(&peer);
         self.last_shared_at.remove(&peer);
         self.uninteresting.remove(&peer);
+        self.idle_closes.remove(&peer);
         self.peer_origin.remove(&peer);
         if let Some(candidates) = self.last_peer_by_peer.remove(&peer) {
             for candidate in candidates {

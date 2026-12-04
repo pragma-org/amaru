@@ -46,11 +46,12 @@ pub struct KeepAliveResponder {
     muxer: StageRef<MuxMessage>,
     peer: Peer,
     conn_id: ConnectionId,
+    pub(crate) notify: Option<StageRef<crate::connection::ConnectionMessage>>,
 }
 
 impl KeepAliveResponder {
     pub fn new(muxer: StageRef<MuxMessage>, peer: Peer, conn_id: ConnectionId) -> (State, Self) {
-        (State::Idle, Self { muxer, peer, conn_id })
+        (State::Idle, Self { muxer, peer, conn_id, notify: None })
     }
 }
 
@@ -78,16 +79,19 @@ impl StageState<State, Responder> for KeepAliveResponder {
                 let peer = self.peer;
                 let conn_id = self.conn_id;
                 async move {
-                    PeerTrack::new(eff).note_remote_protocol(peer, conn_id, RemoteProtocol::KeepAlive, true).await;
+                    let remote_use =
+                        PeerTrack::new(eff).note_remote_protocol(peer, conn_id, RemoteProtocol::KeepAlive, true).await;
+                    crate::connection::notify_remote_use(eff, &self.notify, remote_use).await;
                     Ok((Some(ResponderAction::SendResponse(cookie)), self))
                 }
                 .instrument(debug_span!(protocols::keepalive::responder::KEEPALIVE_RESPONDER_STAGE, cookie = n).into())
                 .await
             }
             ResponderResult::Done => {
-                PeerTrack::new(eff)
+                let remote_use = PeerTrack::new(eff)
                     .note_remote_protocol(self.peer, self.conn_id, RemoteProtocol::KeepAlive, false)
                     .await;
+                crate::connection::notify_remote_use(eff, &self.notify, remote_use).await;
                 Ok((None, self))
             }
         }

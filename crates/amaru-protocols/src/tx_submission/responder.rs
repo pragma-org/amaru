@@ -154,9 +154,10 @@ where
             let action = match input {
                 ResponderResult::Init => {
                     trace!(protocols::tx_submission::INITIALIZED);
-                    PeerTrack::new(eff)
+                    let remote_use = PeerTrack::new(eff)
                         .note_remote_protocol(self.peer, self.conn_id, RemoteProtocol::TxSubmission, true)
                         .await;
+                    crate::connection::notify_remote_use(eff, &self.notify, remote_use).await;
                     let action = self.initialize_state(&mempool).await;
                     if let Some(action) = &action {
                         self.schedule_inflight_timeout(action, eff).await;
@@ -185,9 +186,10 @@ where
                     action
                 }
                 ResponderResult::Done => {
-                    PeerTrack::new(eff)
+                    let remote_use = PeerTrack::new(eff)
                         .note_remote_protocol(self.peer, self.conn_id, RemoteProtocol::TxSubmission, false)
                         .await;
+                    crate::connection::notify_remote_use(eff, &self.notify, remote_use).await;
                     None
                 }
             };
@@ -352,6 +354,7 @@ pub struct TxSubmissionResponder<MempoolState = ()> {
     /// Era history used to derive the current era tag for outgoing wire messages.
     era_history: Arc<EraHistory>,
     mempool_state: PhantomData<fn() -> MempoolState>,
+    pub(crate) notify: Option<StageRef<crate::connection::ConnectionMessage>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -392,6 +395,7 @@ where
                 mempool_stage,
                 era_history,
                 mempool_state: PhantomData,
+                notify: None,
             },
         )
     }
