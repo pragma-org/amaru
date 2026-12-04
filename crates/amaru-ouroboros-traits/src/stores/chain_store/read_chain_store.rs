@@ -35,9 +35,8 @@ pub trait ReadChainStore: BaseReadChainStore {
     /// Return the next header in the imported history or best chain using a single snapshot.
     fn next_best_chain_header(&self, pointer: &Point) -> Result<NextBestChainHeader, StoreError> {
         let snapshot = self.snapshot();
-        let network_point = pointer.to_network_point();
-        if network_point == NetworkPoint::Origin || !snapshot.is_on_best_chain(network_point) {
-            if let Some((point, header)) = snapshot.next_historical_header(network_point)? {
+        if *pointer == Point::Origin || !snapshot.is_on_best_chain(pointer.to_network_point()) {
+            if let Some((point, header)) = snapshot.next_historical_header(*pointer)? {
                 return Ok(NextBestChainHeader::RollForward { point, header });
             }
             if *pointer != Point::Origin {
@@ -259,7 +258,7 @@ pub trait ReadChainStore: BaseReadChainStore {
         points.into_iter().find_map(|point| match point {
             NetworkPoint::Origin => Some(Point::Origin),
             NetworkPoint::Specific(_, hash) if snapshot.is_on_best_chain(point) => snapshot.load_point(&hash),
-            NetworkPoint::Specific(..) => snapshot.find_historical_intersect(point),
+            NetworkPoint::Specific(..) => snapshot.find_historical_intersect(point.with_height(BlockHeight::from(0))),
         })
     }
 
@@ -539,11 +538,11 @@ impl<T: BaseReadChainStore + ?Sized> BaseReadChainStore for Arc<T> {
         self.as_ref().load_header(hash)
     }
 
-    fn find_historical_intersect(&self, point: NetworkPoint) -> Option<Point> {
+    fn find_historical_intersect(&self, point: Point) -> Option<Point> {
         self.as_ref().find_historical_intersect(point)
     }
 
-    fn next_historical_header(&self, pointer: NetworkPoint) -> Result<Option<(Point, HeaderContent)>, StoreError> {
+    fn next_historical_header(&self, pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError> {
         self.as_ref().next_historical_header(pointer)
     }
 

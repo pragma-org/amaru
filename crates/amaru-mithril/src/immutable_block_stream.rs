@@ -16,7 +16,7 @@
 
 use std::{collections::BTreeMap, io::Read, thread};
 
-use amaru_kernel::{Hash, NetworkName, NetworkPoint, Slot};
+use amaru_kernel::{Hash, NetworkName, NetworkPoint, Point};
 use anyhow::{Context, Result, ensure};
 use mithril_cardano_node_internal_database::immutable_trio_names;
 use mithril_client::{
@@ -40,16 +40,16 @@ const MAX_TAR_OVERHEAD: u64 = 64 * 1024;
 /// A certified Mithril snapshot for importing block history without writing an immutable store.
 pub struct HistoricalSnapshot {
     chunk_size: ImmutableChunkSize,
-    through_chunk: u64,
+    through: Point,
     locations: Vec<MultiFilesUri>,
     digests: BTreeMap<String, String>,
 }
 
 impl HistoricalSnapshot {
     /// Fetch and authenticate the digest manifest once for the block import.
-    pub async fn fetch(network: NetworkName, through_slot: Slot) -> Result<Self> {
+    pub async fn fetch(network: NetworkName, through: Point) -> Result<Self> {
         let chunk_size = ImmutableChunkSize::for_network(network)?;
-        let through_chunk = chunk_size.chunk_for_slot(through_slot);
+        let through_chunk = chunk_size.chunk_for_slot(through.slot_or_default());
         let client = build_client(network, None).await?;
         let database_client = client.cardano_database_v2();
         let (_, snapshot) = latest_snapshot(&database_client, 0).await?;
@@ -81,18 +81,28 @@ impl HistoricalSnapshot {
             .collect::<Vec<_>>();
         ensure!(!locations.is_empty(), "Mithril snapshot has no Zstandard immutable download locations");
         locations.sort();
-        Ok(Self { chunk_size, through_chunk, locations, digests })
+        Ok(Self { chunk_size, through, locations, digests })
     }
 
-    /// Download and verify each immutable chunk before yielding its full blocks in chain order.
+    /// Verify that the snapshot contains the bootstrap point, then stream verified blocks in chain order.
     /// Create and consume the iterator on a blocking thread. Only the current chunk is held in memory.
     pub fn into_blocks(self) -> Result<impl Iterator<Item = Result<(NetworkPoint, Vec<u8>)>>> {
         let http = Client::builder().build()?;
         let chunk_size = self.chunk_size;
-        let chunks = iter_indexed_chunks(0..=self.through_chunk, move |chunk| {
+        let through = self.through;
+        let through_chunk = chunk_size.chunk_for_slot(through.slot_or_default());
+        let read_chunk = move |chunk| {
             let (blocks, secondary) = self.download_chunk(&http, chunk)?;
             read_buffered_chunk(chunk, blocks, &secondary)
-        });
+        };
+        let target = verify_indexed_blocks(read_chunk(through_chunk)?, chunk_size)
+            .find(|block| match block {
+                Ok((point, _)) => through.matches_network_point(*point),
+                Err(_) => true,
+            })
+            .transpose()?;
+        ensure!(target.is_some(), "bootstrap point {through} was not found in the Mithril snapshot");
+        let chunks = iter_indexed_chunks(0..=through_chunk, read_chunk);
         Ok(verify_indexed_blocks(chunks, chunk_size))
     }
 

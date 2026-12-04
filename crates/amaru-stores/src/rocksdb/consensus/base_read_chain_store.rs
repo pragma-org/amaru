@@ -124,21 +124,22 @@ where
         }
     }
 
-    fn find_historical_intersect(&self, point: NetworkPoint) -> Option<Point> {
-        let key = historical_block_key(point.slot_or_default());
+    fn find_historical_intersect(&self, point: Point) -> Option<Point> {
+        let key = historical_block_key(point.slot());
         let bytes = self.db.get_pinned(&key, ReadOptions::default()).ok()??;
-        self.historical_slot(&key, &bytes)
+        let (stored, _) = self
+            .historical_slot(&key, &bytes)
             .ok()?
-            .iter()
-            .any(|(stored, _)| *stored == point)
-            .then(|| self.read_historical_header(point).ok().map(|(point, _)| point))?
+            .into_iter()
+            .find(|(stored, _)| point.matches_network_point(*stored))?;
+        self.read_historical_header(stored).ok().map(|(point, _)| point)
     }
 
-    fn next_historical_header(&self, pointer: NetworkPoint) -> Result<Option<(Point, HeaderContent)>, StoreError> {
+    fn next_historical_header(&self, pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError> {
         let mut opts = ReadOptions::default();
         opts.set_iterate_range(PrefixRange(HISTORICAL_BLOCK_PREFIX));
         let start = historical_block_key(pointer.slot_or_default());
-        let from_origin = pointer == NetworkPoint::Origin;
+        let from_origin = pointer == Point::Origin;
         let mut slots = self
             .db
             .iterator_opt(IteratorMode::From(&start, Direction::Forward), opts)
@@ -150,7 +151,7 @@ where
             return Ok(None);
         }
         let first_slot = self.historical_slot(&key, &value)?;
-        if !from_origin && !first_slot.iter().any(|(point, _)| *point == pointer) {
+        if !from_origin && !first_slot.iter().any(|(point, _)| point.hash() == pointer.hash()) {
             return Ok(None);
         }
 

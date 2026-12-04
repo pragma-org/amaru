@@ -650,7 +650,7 @@ pub async fn bootstrap_with_observer(
 pub fn import_historical_blocks(
     store: &RocksDBStore,
     blocks: impl IntoIterator<Item = anyhow::Result<(NetworkPoint, Vec<u8>)>>,
-    through: NetworkPoint,
+    through: Point,
     observer: &dyn BootstrapObserver,
 ) -> anyhow::Result<()> {
     historical_block_batches(blocks, through).try_for_each(|batch| {
@@ -665,7 +665,7 @@ pub fn import_historical_blocks(
 
 fn historical_block_batches(
     blocks: impl IntoIterator<Item = anyhow::Result<(NetworkPoint, Vec<u8>)>>,
-    through: NetworkPoint,
+    through: Point,
 ) -> impl Iterator<Item = anyhow::Result<Vec<(NetworkPoint, Option<HeaderHash>, RawBlock)>>> {
     const BATCH_BYTES: usize = 8 * 1024 * 1024;
 
@@ -683,7 +683,7 @@ fn historical_block_batches(
                 let (point, bytes) = block?;
                 batch_bytes += bytes.len();
                 batch.push((point, parent.replace(point.hash()), RawBlock::from(bytes.into_boxed_slice())));
-                finished = point == through;
+                finished = through.matches_network_point(point);
                 if batch_bytes >= BATCH_BYTES || finished {
                     return Ok(batch);
                 }

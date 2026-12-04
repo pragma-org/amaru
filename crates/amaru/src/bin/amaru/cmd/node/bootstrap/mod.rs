@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[cfg(feature = "mithril")]
+mod historical;
+
 use std::{fs, io, path::Path};
 
 use amaru::{
@@ -49,6 +52,7 @@ pub struct Args {
     /// Download and import all historical blocks through the bootstrap point from Mithril.
     ///
     /// Includes Byron blocks. Requires additional download time and chain database space.
+    /// Before starting the node, rerun to retry the import through the stored bootstrap point.
     #[cfg(feature = "mithril")]
     #[arg(long, env = "AMARU_HISTORICAL_BLOCKS", default_value_t = false)]
     historical_blocks: bool,
@@ -91,6 +95,11 @@ async fn run(args: Args) -> anyhow::Result<()> {
     let ledger_db_populated = is_populated(&db_ledger)?;
     let chain_db_populated = is_populated(&db_chain)?;
 
+    #[cfg(feature = "mithril")]
+    if args.historical_blocks && ledger_db_populated && chain_db_populated {
+        return historical::bootstrap(network, db_chain, db_ledger).await;
+    }
+
     if ledger_db_populated || chain_db_populated {
         let mut messages = Vec::new();
 
@@ -111,10 +120,10 @@ async fn run(args: Args) -> anyhow::Result<()> {
         anyhow::bail!("{}", messages.join("; "));
     }
 
-    let report = bootstrap(
+    bootstrap(
         network,
         &global_parameters,
-        db_ledger,
+        db_ledger.clone(),
         db_chain.clone(),
         default_snapshots_dir(network).into(),
         args.epoch,
@@ -130,60 +139,10 @@ async fn run(args: Args) -> anyhow::Result<()> {
 
     #[cfg(feature = "mithril")]
     if args.historical_blocks {
-        historical::bootstrap(network, db_chain, report.point).await?;
+        historical::bootstrap(network, db_chain, db_ledger).await?;
     }
-    #[cfg(not(feature = "mithril"))]
-    let _ = report;
 
     Ok(())
-}
-
-#[cfg(feature = "mithril")]
-mod historical {
-    use std::path::PathBuf;
-
-    use amaru_bootstrap::{BootstrapObserver, BootstrapProgress};
-    use amaru_kernel::{HeaderHash, NetworkName, NetworkPoint, RawBlock};
-    use amaru_mithril::HistoricalSnapshot;
-    use amaru_progress_bar::{ProgressBar, TerminalProgressBar};
-    use amaru_stores::rocksdb::{RocksDbConfig, consensus::RocksDBStore};
-
-    struct Progress {
-        bar: TerminalProgressBar,
-    }
-
-    impl Drop for Progress {
-        fn drop(&mut self) {
-            self.bar.clear_shared();
-        }
-    }
-
-    impl BootstrapObserver for Progress {
-        fn on_progress(&self, _: BootstrapProgress) {}
-
-        fn on_historical_block(&self, _: HeaderHash, _: &RawBlock) {
-            self.bar.increment();
-        }
-    }
-
-    pub(super) async fn bootstrap(
-        network: NetworkName,
-        chain_dir: PathBuf,
-        through: NetworkPoint,
-    ) -> anyhow::Result<()> {
-        let observer = Progress {
-            bar: TerminalProgressBar::new(
-                0_u64,
-                "{spinner:.green} Downloading and importing historical blocks {human_pos} ({per_sec})",
-            ),
-        };
-        let snapshot = HistoricalSnapshot::fetch(network, through.slot_or_default()).await?;
-        tokio::task::spawn_blocking(move || {
-            let store = RocksDBStore::open(&RocksDbConfig::new(chain_dir))?;
-            amaru_bootstrap::bootstrap::import_historical_blocks(&store, snapshot.into_blocks()?, through, &observer)
-        })
-        .await?
-    }
 }
 
 /// Whether `dir` holds anything. An empty directory is no more a database than a missing one, and
