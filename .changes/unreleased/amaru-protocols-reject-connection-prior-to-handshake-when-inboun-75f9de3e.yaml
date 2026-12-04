@@ -3,4 +3,4 @@ body: reject connection prior to handshake when inbound cap is met; instead of r
 time: 2026-12-04T15:52:17.219535+01:00
 custom:
     Area: amaru-protocols
-    Issues: ""
+    Issues: "1755"
