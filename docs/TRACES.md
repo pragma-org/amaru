@@ -3267,7 +3267,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | name | kind | levels | public | description | required fields | optional fields |
 | --- | --- | --- | --- | --- | --- | --- |
 | `empty_segment` | `event` | info | public | A segment header announcing an empty payload was received | role, peer |  |
-| `failed` | `event` | warn, error | public | The muxer failed while moving data between a protocol and the network. Operation ∈ {send, recv_header, decode_header, recv_data, muxing, after_done}. | role, peer, operation, error |  |
+| `failed` | `event` | warn, error | public | The muxer failed while moving data between a protocol and the network. Operation ∈ {send, recv_header, decode_header, recv_data, muxing, after_done, first_segment, reset}. | role, peer, operation, error |  |
 
 <details><summary>event: `empty_segment`</summary>
 

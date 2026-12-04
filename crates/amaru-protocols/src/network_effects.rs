@@ -35,6 +35,7 @@ pub fn register_deserializers() -> amaru_pure_stage::DeserializerGuards {
         amaru_pure_stage::register_data_deserializer::<SendEffect>().boxed(),
         amaru_pure_stage::register_data_deserializer::<RecvEffect>().boxed(),
         amaru_pure_stage::register_data_deserializer::<CloseEffect>().boxed(),
+        amaru_pure_stage::register_data_deserializer::<ResetEffect>().boxed(),
         amaru_pure_stage::register_data_deserializer::<LocalAddrEffect>().boxed(),
     ]
 }
@@ -61,6 +62,8 @@ pub trait NetworkOps {
     ) -> BoxFuture<'static, Result<NonEmptyBytes, ReceiveError>>;
 
     fn close(&self, conn: ConnectionId) -> BoxFuture<'static, Result<(), CloseError>>;
+
+    fn reset(&self, conn: ConnectionId) -> BoxFuture<'static, Result<(), CloseError>>;
 
     fn local_addr(&self, conn: ConnectionId) -> BoxFuture<'static, Result<SocketAddr, LocalAddrError>>;
 }
@@ -106,6 +109,10 @@ impl<T> NetworkOps for Network<'_, T> {
 
     fn close(&self, conn: ConnectionId) -> BoxFuture<'static, Result<(), CloseError>> {
         self.0.external(CloseEffect { conn })
+    }
+
+    fn reset(&self, conn: ConnectionId) -> BoxFuture<'static, Result<(), CloseError>> {
+        self.0.external(ResetEffect { conn })
     }
 
     fn local_addr(&self, conn: ConnectionId) -> BoxFuture<'static, Result<SocketAddr, LocalAddrError>> {
@@ -289,6 +296,10 @@ impl RecvEffect {
         Self { conn, bytes: NonZeroUsize::MIN, timeout: None }
     }
 
+    pub(crate) fn leading_edge_within(conn: ConnectionId, timeout: Duration) -> Self {
+        Self { conn, bytes: NonZeroUsize::MIN, timeout: Some(timeout) }
+    }
+
     pub(crate) fn assembly(conn: ConnectionId, bytes: NonZeroUsize, timeout: Duration) -> Self {
         Self { conn, bytes, timeout: Some(timeout) }
     }
@@ -335,6 +346,24 @@ impl Display for ReceiveError {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let ReceiveError { conn, error } = self;
         write!(f, "ReceiveError on {conn:?}: {error}")
+    }
+}
+
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ResetEffect {
+    pub conn: ConnectionId,
+}
+
+impl ExternalEffectAPI for ResetEffect {
+    type Response = Result<(), CloseError>;
+
+    fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
+        self.wrap(|this| async move {
+            #[expect(clippy::expect_used)]
+            let resource =
+                resources.get::<ConnectionsResource>().expect("ResetEffect requires a ConnectionsResource").clone();
+            resource.reset(this.conn).await.map_err(|e| CloseError { conn: this.conn, error: format!("{e}") })
+        })
     }
 }
 
