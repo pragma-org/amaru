@@ -16,33 +16,24 @@ mod initiator;
 mod messages;
 mod responder;
 #[cfg(test)]
+mod spec;
+#[cfg(test)]
 mod tests;
+mod wire;
 
-use amaru_kernel::NetworkMagic;
-pub use messages::Message;
+pub use messages::{Accept, Message, Propose, QueryReply, Refuse};
+pub use wire::{HANDSHAKE_RECV_TIMEOUT, Mail, Start, Timeout, ingest};
 
 pub use crate::protocol_messages::handshake::{HandshakeResult, RefuseReason};
-use crate::{
-    protocol::{ProtoSpec, ProtocolState, RoleT},
-    protocol_messages::{
-        version_data::{PeerSharing, VersionData},
-        version_number::VersionNumber,
-        version_table::VersionTable,
-    },
-};
+use crate::protocol_messages::{version_data::VersionData, version_number::VersionNumber, version_table::VersionTable};
 
 pub fn register_deserializers() -> amaru_pure_stage::DeserializerGuards {
-    vec![initiator::register_deserializers(), responder::register_deserializers()].into_iter().flatten().collect()
+    let mut guards = vec![amaru_pure_stage::register_data_deserializer::<Mail>().boxed()];
+    guards.extend(initiator::register_deserializers());
+    guards.extend(responder::register_deserializers());
+    guards
 }
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-pub enum State {
-    Propose,
-    Confirm,
-    Done,
-}
-
-// Re-export types
 pub use initiator::{HandshakeInitiator, initiator};
 pub use responder::{HandshakeResponder, responder};
 
@@ -87,32 +78,6 @@ pub(crate) fn verify_accept(
         )),
         Ok(agreed) => HandshakeResult::Accepted(version, agreed),
     }
-}
-
-pub fn spec<R: RoleT>() -> ProtoSpec<State, Message<VersionData>, R>
-where
-    State: ProtocolState<R, WireMsg = Message<VersionData>>,
-{
-    use State::*;
-
-    let mut spec = ProtoSpec::default();
-
-    let propose = || Message::Propose(VersionTable::empty());
-    let accept = || {
-        Message::Accept(
-            VersionNumber::V14,
-            VersionData::new(NetworkMagic::MAINNET, false, PeerSharing::Disabled, false),
-        )
-    };
-    let refuse = || Message::Refuse(RefuseReason::VersionMismatch(vec![VersionNumber::V14]));
-    let query_reply = || Message::QueryReply(VersionTable::empty());
-
-    spec.init(Propose, propose(), Confirm);
-    spec.sim_open(Confirm, propose(), Done);
-    spec.resp(Confirm, accept(), Done);
-    spec.resp(Confirm, refuse(), Done);
-    spec.resp(Confirm, query_reply(), Done);
-    spec
 }
 
 #[cfg(test)]
@@ -265,8 +230,8 @@ mod negotiation_tests {
         // test to be removed once we implement v16
         let magic = NetworkMagic::MAINNET;
         let bytes = haskell_ping_propose(magic.as_u64());
-        let decoded: Message<VersionData> = cbor::decode(&bytes).unwrap_or_else(|error| panic!("{error}"));
-        let Message::Propose(theirs) = decoded else { panic!("expected propose") };
+        let decoded: Message = cbor::decode(&bytes).unwrap_or_else(|error| panic!("{error}"));
+        let Message::Propose(Propose(theirs)) = decoded else { panic!("expected propose") };
         let v16 = VersionNumber::new(16);
         assert_eq!(theirs.unknown.get(&v16), Some(&n2n_version_data_cbor(16, magic.as_u64())));
         assert!(!theirs.values.contains_key(&v16));
@@ -284,9 +249,9 @@ mod negotiation_tests {
         assert!(!v15.query());
         assert!(theirs.values.contains_key(&VersionNumber::V14));
 
-        let encoded = cbor::to_cbor(&Message::Propose(theirs.clone()));
-        let decoded: Message<VersionData> = cbor::decode(&encoded).unwrap_or_else(|error| panic!("{error}"));
-        let Message::Propose(again) = decoded else { panic!("expected propose") };
+        let encoded = cbor::to_cbor(&Message::Propose(Propose(theirs.clone())));
+        let decoded: Message = cbor::decode(&encoded).unwrap_or_else(|error| panic!("{error}"));
+        let Message::Propose(Propose(again)) = decoded else { panic!("expected propose") };
         assert_eq!(again.unknown.get(&v16), theirs.unknown.get(&v16));
 
         let ours = VersionTable::v11_and_above(magic, false, true);
@@ -296,7 +261,7 @@ mod negotiation_tests {
         );
     }
 
-    fn decode_hex(hex: &str) -> Message<VersionData> {
+    fn decode_hex(hex: &str) -> Message {
         let bytes = hex::decode(hex).expect(hex);
         cbor::decode(&bytes).unwrap_or_else(|e| panic!("{hex}: {e}"))
     }
@@ -304,13 +269,13 @@ mod negotiation_tests {
     /// Blueprint `handshake/test-data` vectors (hex of one CBOR message).
     #[test]
     fn blueprint_handshake_vectors_decode() {
-        assert!(matches!(decode_hex("8200a0"), Message::Propose(t) if t.values.is_empty()));
+        assert!(matches!(decode_hex("8200a0"), Message::Propose(Propose(t)) if t.values.is_empty()));
         assert_eq!(
             decode_hex("820283020d617b"),
-            Message::Refuse(RefuseReason::Refused(VersionNumber::new(13), "{".to_string()))
+            Message::Refuse(Refuse(RefuseReason::Refused(VersionNumber::new(13), "{".to_string())))
         );
         match decode_hex("8200a10e8400f401f4") {
-            Message::Propose(t) => {
+            Message::Propose(Propose(t)) => {
                 let d = t.values.get(&VersionNumber::V14).expect("v14");
                 assert_eq!(d.network_magic(), NetworkMagic::new(0));
                 assert!(!d.initiator_only_diffusion_mode());
@@ -320,7 +285,7 @@ mod negotiation_tests {
             other => panic!("{other:?}"),
         }
         match decode_hex("8200a20d8401f501f40e8402f501f4") {
-            Message::Propose(t) => {
+            Message::Propose(Propose(t)) => {
                 assert_eq!(t.values.len(), 2);
                 assert_eq!(t.values[&VersionNumber::new(13)].network_magic(), NetworkMagic::new(1));
                 assert_eq!(t.values[&VersionNumber::V14].network_magic(), NetworkMagic::new(2));
@@ -328,7 +293,7 @@ mod negotiation_tests {
             other => panic!("{other:?}"),
         }
         match decode_hex("83010e8401f401f4") {
-            Message::Accept(VersionNumber::V14, d) => {
+            Message::Accept(Accept(VersionNumber::V14, d)) => {
                 assert_eq!(d.network_magic(), NetworkMagic::new(1));
                 assert!(!d.initiator_only_diffusion_mode());
                 assert!(d.is_advertisable());

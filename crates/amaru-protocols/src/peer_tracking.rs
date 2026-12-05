@@ -48,6 +48,7 @@ struct Log {
     shared: Vec<(Peer, Vec<SocketAddr>, ObservedAt)>,
     share_requests: Vec<(Peer, u8, ObservedAt)>,
     uninteresting: Vec<(Peer, ConnectionId, bool, ObservedAt)>,
+    idle_closes: Vec<(Peer, ObservedAt)>,
     queries: Vec<(Peer, u8, ObservedAt)>,
     share_reply: Vec<SocketAddr>,
     remote: BTreeMap<ConnectionId, (Peer, RemoteInitiators)>,
@@ -100,6 +101,10 @@ impl InMemoryPeerTracking {
         self.lock().uninteresting.clone()
     }
 
+    pub fn idle_closes(&self) -> Vec<(Peer, ObservedAt)> {
+        self.lock().idle_closes.clone()
+    }
+
     pub fn share_queries(&self) -> Vec<(Peer, u8, ObservedAt)> {
         self.lock().queries.clone()
     }
@@ -132,6 +137,12 @@ impl PeerTracking for InMemoryPeerTracking {
 
     fn record_local_use_applied(&self, peer: Peer, conn_id: ConnectionId, local_use: MiniProtocolUse, at: ObservedAt) {
         self.lock().local_uses.push((peer, conn_id, local_use, at));
+    }
+
+    fn remote_use(&self, conn_id: ConnectionId) -> PeerTrackingFuture<MiniProtocolUse> {
+        let temperature =
+            self.lock().remote.get(&conn_id).map(|(_, bits)| bits.derived()).unwrap_or(MiniProtocolUse::None);
+        Box::pin(async move { temperature })
     }
 
     fn may_initiate(&self) -> PeerTrackingFuture<BTreeSet<ConnectionId>> {
@@ -175,6 +186,10 @@ impl PeerTracking for InMemoryPeerTracking {
 
     fn record_uninteresting(&self, peer: Peer, conn_id: ConnectionId, after_rollback: bool, at: ObservedAt) {
         self.lock().uninteresting.push((peer, conn_id, after_rollback, at));
+    }
+
+    fn record_idle_close(&self, peer: Peer, at: ObservedAt) {
+        self.lock().idle_closes.push((peer, at));
     }
 
     fn record_remote_use(

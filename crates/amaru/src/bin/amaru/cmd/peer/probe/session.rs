@@ -30,14 +30,11 @@ use amaru_protocols::{
     mux::{self, MuxMessage},
     peer_sharing::{ShareResult, register_peer_sharing_initiator_oneshot},
     peer_tracking::InMemoryPeerTracking,
-    protocol::{
-        Inputs, PROTO_HANDSHAKE, PROTO_N2N_BLOCK_FETCH, PROTO_N2N_CHAIN_SYNC, PROTO_N2N_KEEP_ALIVE,
-        PROTO_N2N_PEER_SHARE, PROTO_N2N_TX_SUB, Role, ingress_limit,
-    },
+    protocol::{PROTO_HANDSHAKE, Role, early_mini_protocol_buffers, ingress_limit},
     protocol_messages::{version_data::PeerSharing, version_number::VersionNumber, version_table::VersionTable},
     store_effects::ResourceHeaderStore,
 };
-use amaru_pure_stage::{Effects, StageGraph, StageRef, Void, tokio::TokioBuilder};
+use amaru_pure_stage::{Effects, StageGraph, StageRef, tokio::TokioBuilder};
 use anyhow::{Context, bail};
 use futures_util::StreamExt;
 use serde::Serialize;
@@ -693,23 +690,9 @@ async fn driver_stage(mut state: Driver, msg: DriverMsg, eff: Effects<DriverMsg>
             mark(&mut state, "handshake_start");
             let muxer = eff.stage("mux", mux::stage).await;
             let muxer = eff.supervise(muxer, DriverMsg::MuxDied);
-            // Hold inbound SDUs until Register. Include both directions for the same set the
-            // outbound node pre-buffers: a full-duplex Accept lets the peer open initiator
-            // protocols toward us, and unknown protocol ids abort the mux.
-            let early_ids = [
-                PROTO_HANDSHAKE,
-                PROTO_N2N_CHAIN_SYNC,
-                PROTO_N2N_BLOCK_FETCH,
-                PROTO_N2N_TX_SUB,
-                PROTO_N2N_KEEP_ALIVE,
-                PROTO_N2N_PEER_SHARE,
-            ];
-            let early: Vec<_> = early_ids
-                .into_iter()
-                .flat_map(|id| {
-                    [(id.erase(), ingress_limit(id)), (id.responder().erase(), ingress_limit(id.responder()))]
-                })
-                .collect();
+            // Hold opening requests until Register. Same list as a node that offers peer sharing.
+            // A segment for any other protocol id fails the mux.
+            let early = early_mini_protocol_buffers(true);
             let muxer = eff.wire_up(muxer, mux::State::new(state.conn_id, &early, Role::Initiator, state.peer)).await;
 
             // Accept offers match outbound node connections (`connection.rs`): full-duplex
@@ -723,16 +706,18 @@ async fn driver_stage(mut state: Driver, msg: DriverMsg, eff: Effects<DriverMsg>
             };
 
             let hs_reply = eff.me_ref().contramap(DriverMsg::Handshake);
-            let hs = eff.stage("handshake", handshake::initiator()).await;
+            let hs = eff.stage("handshake", handshake::initiator).await;
             let hs = eff.supervise(hs, DriverMsg::ChildDied);
-            let hs = eff.wire_up(hs, handshake::HandshakeInitiator::new(muxer.clone(), hs_reply, versions)).await;
+            let hs = eff
+                .wire_up(hs, handshake::HandshakeInitiator::new(muxer.clone(), hs_reply, versions, state.peer))
+                .await;
 
             eff.send(
                 &muxer,
                 MuxMessage::Register {
                     protocol: PROTO_HANDSHAKE.erase(),
                     frame: mux::Frame::OneCborItem,
-                    handler: hs.contramap(Inputs::<Void>::Network),
+                    handler: hs.contramap(handshake::ingest),
                     max_buffer: ingress_limit(PROTO_HANDSHAKE),
                 },
             )

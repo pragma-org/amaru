@@ -393,8 +393,7 @@ pub mod tests {
             | MuxMessage::Buffer(..)
             | MuxMessage::FromNetwork(..)
             | MuxMessage::Written
-            | MuxMessage::Terminate
-            | MuxMessage::SetSduTimeout(_) => {}
+            | MuxMessage::Terminate => {}
         }
         log
     }

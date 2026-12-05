@@ -794,6 +794,7 @@ impl PeerSelection {
             self.consider_remote_cold(conn.peer, conn.conn_id, now, eff, budget).await;
         }
         self.apply_uninteresting(&view.uninteresting, now);
+        self.apply_idle_closes(&view.idle_closes, now);
         self.sync_local_use(now, eff, budget).await;
         deferred
     }
@@ -816,6 +817,18 @@ impl PeerSelection {
             self.demoted_until.insert(peer, now + delay);
             let reason = "uninteresting";
             info!(protocols::peer_selection::peer::DEMOTED, peer, conn_id = conn_id.as_u64(), reason);
+        }
+    }
+
+    /// Keep an idle-closed peer out of the next outbound picks.
+    ///
+    /// An uninteresting mark demotes a live Using bearer for [`UNINTERESTING_RETRY`]. An idle
+    /// close has already dropped the bearer, so the same interval is a dial hold-off: that is
+    /// the set [`Self::regulate_peers`] excludes.
+    fn apply_idle_closes(&mut self, peers: &[Peer], now: Instant) {
+        let until = now + UNINTERESTING_RETRY;
+        for peer in peers {
+            self.push_dial_holdoff(PeerCandidate::from(*peer), until);
         }
     }
 

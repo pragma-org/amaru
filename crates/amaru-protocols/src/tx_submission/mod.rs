@@ -113,7 +113,7 @@ where
             Some(tx_submission.contramap(Inputs::<initiator::InitiatorLocalIn>::Local)),
         )
     } else {
-        let (state, stage) = responder::TxSubmissionResponder::<MempoolState>::new(
+        let (state, mut stage) = responder::TxSubmissionResponder::<MempoolState>::new(
             peer,
             conn_id,
             muxer.clone(),
@@ -122,6 +122,7 @@ where
             mempool_stage,
             era_history,
         );
+        stage.notify = Some(eff.me());
         let tx_submission = eff.stage("tx_submission-responder", responder::responder::<MempoolState>()).await;
         let tx_submission = eff.supervise(tx_submission, tombstone);
         let tx_submission = eff.wire_up(tx_submission, (state, stage)).await;

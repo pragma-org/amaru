@@ -30,7 +30,7 @@ use bytes::{Buf, BufMut, Bytes, BytesMut, TryGetError};
 
 use crate::{
     network_effects::{Network, NetworkOps},
-    protocol::{Erased, ProtocolId, Role, RoleT},
+    protocol::{Erased, KnownProtocol, ProtocolId, Role, RoleT},
 };
 
 pub fn register_deserializers() -> amaru_pure_stage::DeserializerGuards {
@@ -41,6 +41,7 @@ pub fn register_deserializers() -> amaru_pure_stage::DeserializerGuards {
         amaru_pure_stage::register_data_deserializer::<HandlerMessage>().boxed(),
         amaru_pure_stage::register_data_deserializer::<Sent>().boxed(),
         amaru_pure_stage::register_data_deserializer::<Read>().boxed(),
+        amaru_pure_stage::register_data_deserializer::<ReaderState>().boxed(),
         amaru_pure_stage::register_data_deserializer::<OutgoingSdu>().boxed(),
         amaru_pure_stage::register_data_deserializer::<Peer>().boxed(),
         amaru_pure_stage::register_data_deserializer::<(ConnectionId, StageRef<MuxMessage>, Role, Peer)>().boxed(),
@@ -49,16 +50,18 @@ pub fn register_deserializers() -> amaru_pure_stage::DeserializerGuards {
 
 const MAX_SEGMENT_SIZE: usize = 65535;
 
-/// Mux SDU assembly/send timer during the first Handshake on a bearer.
+/// Assembly and send budget for the first non-empty SDU on a bearer (the handshake segment).
 pub const SDU_TIMEOUT_HANDSHAKE: Duration = Duration::from_secs(10);
-/// Mux SDU assembly/send timer after that Handshake has finished.
+/// Assembly and send budget for every SDU after that first one.
 pub const SDU_TIMEOUT_ESTABLISHED: Duration = Duration::from_secs(30);
+/// Inbound wait for the first byte of the first SDU. Later gaps between segments are unbounded.
+pub const INBOUND_FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Bulk mailbox of the mux stage.
 ///
 /// A hot duplex connection runs up to ten handlers. One `Send` and one `WantNext`
 /// from each, plus `FromNetwork` and `Written`, is 22; 24 leaves room for a
-/// `Register` or `SetSduTimeout` in the same burst.
+/// `Register` in the same burst.
 pub const MUX_MAILBOX_SIZE: usize = 24;
 
 const HEADER_LEADING_EDGE: NonZeroUsize = NonZeroUsize::MIN;
@@ -287,9 +290,18 @@ pub async fn install_done_trap<M: SendData>(
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Sent;
 
+/// Ask the reader for the next segment. The assembly budget lives in [`ReaderState`].
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Read {
-    pub sdu_timeout: Duration,
+pub struct Read;
+
+/// Reader stage state. `first_sdu` stays set until a non-empty handshake segment has been assembled.
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct ReaderState {
+    conn: ConnectionId,
+    muxer: StageRef<MuxMessage>,
+    role: Role,
+    peer: Peer,
+    first_sdu: bool,
 }
 
 /// One mux SDU to write, with the assembly/send timer that applies to that write.
@@ -322,8 +334,6 @@ pub enum MuxMessage {
     WantNext(ProtocolId<Erased>),
     /// Reading or writing error occurred
     Terminate,
-    /// Switch the SDU assembly/send timer (10s during first Handshake, 30s afterwards).
-    SetSduTimeout(Duration),
 }
 
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -388,8 +398,9 @@ impl State {
                 let writer = eff.wire_up(writer, (*conn, eff.me(), self.muxer.role(), self.peer)).await;
                 let reader = eff.stage(format!("reader-{}", conn), read_segment).await;
                 let reader = eff.supervise(reader, MuxMessage::Terminate);
-                let reader = eff.wire_up(reader, (*conn, eff.me(), self.muxer.role(), self.peer)).await;
-                eff.send(&reader, Read { sdu_timeout: self.muxer.sdu_timeout }).await;
+                let reader =
+                    eff.wire_up(reader, ReaderState::first(*conn, eff.me(), self.muxer.role(), self.peer)).await;
+                eff.send(&reader, Read).await;
                 self.conn = Connection::Init(writer, reader);
             }
             Connection::Init(..) => {}
@@ -446,7 +457,8 @@ async fn handle_msg(
             if !*sending && let Some((proto_id, bytes)) = muxer.next_segment(eff).await {
                 *sending = true;
                 let header = muxer.encode_header(eff, proto_id, &bytes).await;
-                eff.send(writer, OutgoingSdu { data: header, timeout: muxer.sdu_timeout }).await;
+                let timeout = muxer.take_send_budget();
+                eff.send(writer, OutgoingSdu { data: header, timeout }).await;
             }
             Ok(())
         }
@@ -460,7 +472,7 @@ async fn handle_msg(
                 .received(timestamp, proto_id.opposite(), bytes.into(), eff)
                 .await
                 .with_context(|| format!("reading network message for protocol {}", proto_id))?;
-            eff.send(reader, Read { sdu_timeout: muxer.sdu_timeout }).await;
+            eff.send(reader, Read).await;
             Ok(())
         }
         MuxMessage::WantNext(proto_id) => {
@@ -471,7 +483,8 @@ async fn handle_msg(
             if let Some((proto_id, bytes)) = muxer.next_segment(eff).await {
                 *sending = true;
                 let header = muxer.encode_header(eff, proto_id, &bytes).await;
-                eff.send(writer, OutgoingSdu { data: header, timeout: muxer.sdu_timeout }).await;
+                let timeout = muxer.take_send_budget();
+                eff.send(writer, OutgoingSdu { data: header, timeout }).await;
             }
             Ok(())
         }
@@ -479,21 +492,27 @@ async fn handle_msg(
             debug!(protocols::mux::TERMINATING, role = muxer.role().to_string().to_string().to_string().to_string());
             eff.terminate().await;
         }
-        MuxMessage::SetSduTimeout(timeout) => {
-            muxer.sdu_timeout = timeout;
-            Ok(())
-        }
     }
 }
 
-async fn read_segment(
-    (conn, muxer, role, peer): (ConnectionId, StageRef<MuxMessage>, Role, Peer),
-    Read { sdu_timeout }: Read,
-    eff: Effects<Read>,
-) -> (ConnectionId, StageRef<MuxMessage>, Role, Peer) {
+impl ReaderState {
+    fn first(conn: ConnectionId, muxer: StageRef<MuxMessage>, role: Role, peer: Peer) -> Self {
+        Self { conn, muxer, role, peer, first_sdu: true }
+    }
+}
+
+async fn read_segment(mut state: ReaderState, Read: Read, eff: Effects<Read>) -> ReaderState {
+    let assembly = if state.first_sdu { SDU_TIMEOUT_HANDSHAKE } else { SDU_TIMEOUT_ESTABLISHED };
+    // Inbound silence before the handshake segment is 5s. That wait shares `first_sdu` with the
+    // 10s assembly budget. The segment itself must be a non-empty handshake.
+    let leading_timeout = (state.role == Role::Responder && state.first_sdu).then_some(INBOUND_FIRST_BYTE_TIMEOUT);
+    let conn = state.conn;
+    let role = state.role;
+    let peer = state.peer;
+
     let header = loop {
         let first = Network::new(&eff)
-            .recv(conn, HEADER_LEADING_EDGE, None)
+            .recv(conn, HEADER_LEADING_EDGE, leading_timeout)
             .or_terminate_with(&eff, async |err| {
                 warn!(
                     protocols::mux::FAILED,
@@ -507,7 +526,7 @@ async fn read_segment(
 
         let started = eff.clock().await;
         let rest = Network::new(&eff)
-            .recv(conn, HEADER_REST, Some(sdu_timeout))
+            .recv(conn, HEADER_REST, Some(assembly))
             .or_terminate_with(&eff, async |err| {
                 error!(
                     protocols::mux::FAILED,
@@ -536,12 +555,19 @@ async fn read_segment(
             })
             .await
         else {
+            if state.first_sdu {
+                reject_first_segment(&state, &eff, "first segment is empty").await;
+            }
             info!(protocols::mux::EMPTY_SEGMENT, peer, role = role.to_string());
             continue;
         };
 
+        if state.first_sdu && !is_handshake(header.proto_id) {
+            reject_first_segment(&state, &eff, "first segment is not the handshake").await;
+        }
+
         let now = eff.clock().await;
-        let remaining = sdu_timeout.saturating_sub(now.saturating_since(started));
+        let remaining = assembly.saturating_sub(now.saturating_since(started));
         if remaining.is_zero() {
             error!(
                 protocols::mux::FAILED,
@@ -566,18 +592,35 @@ async fn read_segment(
             })
             .await;
 
+        state.first_sdu = false;
         break (header, data);
     };
 
     let (header, data) = header;
-    eff.send(&muxer, MuxMessage::FromNetwork(header.timestamp, header.proto_id, data)).await;
-    (conn, muxer, role, peer)
+    eff.send(&state.muxer, MuxMessage::FromNetwork(header.timestamp, header.proto_id, data)).await;
+    state
+}
+
+/// Mini-protocol 0 in either direction: a handshake request or a handshake response.
+fn is_handshake(proto_id: ProtocolId<Erased>) -> bool {
+    matches!(KnownProtocol::try_from(proto_id), Ok(KnownProtocol::Handshake))
+}
+
+/// The first segment was empty or was not mini-protocol 0. Reset the bearer.
+async fn reject_first_segment(state: &ReaderState, eff: &Effects<Read>, error: &str) -> ! {
+    let peer = state.peer;
+    let role = state.role.to_string();
+    error!(protocols::mux::FAILED, peer, role = role.clone(), operation = "first_segment", error = error.to_string());
+    if let Err(err) = Network::new(eff).reset(state.conn).await {
+        error!(protocols::mux::FAILED, peer, role = role, operation = "reset", error = err.to_string());
+    }
+    eff.terminate().await
 }
 
 /// A header for a segment of data.
 ///
-/// While the network spec doesn't explicitly forbid sending frames without payload data,
-/// we never do that and our code will just ignore such frames.
+/// The first segment on a bearer has to be a non-empty handshake. Later empty segments are
+/// ignored: the network spec does not forbid them, and this node never sends them.
 struct Header {
     timestamp: Timestamp,
     proto_id: ProtocolId<Erased>,
@@ -619,17 +662,22 @@ pub struct Muxer {
     outgoing: Vec<ProtocolId<Erased>>,
     next_out: usize,
     role: Role,
-    sdu_timeout: Duration,
+    /// The next outbound segment is the first one on this bearer.
+    first_send: bool,
 }
 
 impl Muxer {
     pub fn new(role: Role) -> Self {
-        Self {
-            protocols: Protocols::new(),
-            outgoing: Vec::new(),
-            next_out: 0,
-            role,
-            sdu_timeout: SDU_TIMEOUT_HANDSHAKE,
+        Self { protocols: Protocols::new(), outgoing: Vec::new(), next_out: 0, role, first_send: true }
+    }
+
+    /// 10s for the first outbound segment, 30s after that. Consumed when the segment is handed to the writer.
+    fn take_send_budget(&mut self) -> Duration {
+        if self.first_send {
+            self.first_send = false;
+            SDU_TIMEOUT_HANDSHAKE
+        } else {
+            SDU_TIMEOUT_ESTABLISHED
         }
     }
 
@@ -911,7 +959,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        network_effects::{ReceiveError, RecvEffect, SendEffect, SendError},
+        network_effects::{CloseError, ReceiveError, RecvEffect, ResetEffect, SendEffect, SendError},
         protocol::{Initiator, PROTO_HANDSHAKE, PROTO_N2N_BLOCK_FETCH, PROTO_TEST, Responder},
     };
 
@@ -935,20 +983,17 @@ mod tests {
         }
     }
 
-    fn wire_child_name(
-        running: &SimulationRunning,
-        parent: &Name,
-        initial: (ConnectionId, StageRef<MuxMessage>, Role, Peer),
-    ) -> Name {
+    fn wire_child_name<T>(running: &SimulationRunning, parent: &Name, initial: &T) -> Name
+    where
+        T: PartialEq + std::fmt::Debug + amaru_pure_stage::SendData,
+    {
         let hit = running.breakpoint_effect();
         #[expect(clippy::wildcard_enum_match_arm)]
         match hit.effect() {
             Effect::WireStage { at_stage, name, initial_state, .. } => {
                 assert_eq!(at_stage, parent);
-                let got = initial_state
-                    .cast_ref::<(ConnectionId, StageRef<MuxMessage>, Role, Peer)>()
-                    .expect("wire-up initial state");
-                assert_eq!(got, &initial);
+                let got = initial_state.cast_ref::<T>().expect("wire-up initial state");
+                assert_eq!(got, initial);
                 name.clone()
             }
             other => panic!("expected WireStage, got {other:?}"),
@@ -987,7 +1032,10 @@ mod tests {
         let mut graph = SimulationBuilder::default().with_trace_buffer(trace_buffer);
 
         let mux = graph.stage("mux", super::stage);
-        let mux = graph.wire_up(mux, State::new(conn_id, &[(PROTO_TEST.erase(), 0)], Role::Initiator, test_peer()));
+        let mux = graph.wire_up(
+            mux,
+            State::new(conn_id, &[(PROTO_HANDSHAKE.erase(), 0), (PROTO_TEST.erase(), 0)], Role::Initiator, test_peer()),
+        );
 
         let (output, mut rx) = graph.output::<HandlerMessage>("output", 10);
         let (sent, mut sent_rx) = graph.output::<Sent>("sent", 10);
@@ -1037,6 +1085,10 @@ mod tests {
 
         input.send(MuxMessage::WantNext(PROTO_TEST.erase())).await.unwrap();
 
+        // The first segment has to be a handshake. Limit 0 drops it.
+        let handshake = Header::encode(PROTO_HANDSHAKE.responder(), [1u8], Timestamp(1));
+        t(tcp.write_all(handshake.as_ref())).await.unwrap();
+
         // need to flip role bit before sending as responses
         buf[4] |= 0x80;
 
@@ -1070,6 +1122,7 @@ mod tests {
         let _guard = amaru_pure_stage::register_data_deserializer::<State>();
         let _guard = amaru_pure_stage::register_data_deserializer::<Peer>();
         let _guard = amaru_pure_stage::register_data_deserializer::<(ConnectionId, StageRef<MuxMessage>, Role, Peer)>();
+        let _guard = amaru_pure_stage::register_data_deserializer::<ReaderState>();
 
         let trace_buffer = TraceBuffer::new_shared(100, 1_000_000);
         let drop_guard = TraceBuffer::drop_guard(&trace_buffer);
@@ -1108,9 +1161,13 @@ mod tests {
             }],
         );
         running.run(Run::skip_wakeups()).assert_breakpoint("spawn");
-        let writer = wire_child_name(running, mux.name(), (conn_id, (*mux).clone(), Role::Initiator, test_peer()));
+        let writer = wire_child_name(running, mux.name(), &(conn_id, (*mux).clone(), Role::Initiator, test_peer()));
         running.run(Run::skip_wakeups()).assert_breakpoint("spawn");
-        let reader = wire_child_name(running, mux.name(), (conn_id, (*mux).clone(), Role::Initiator, test_peer()));
+        let reader = wire_child_name(
+            running,
+            mux.name(),
+            &ReaderState::first(conn_id, (*mux).clone(), Role::Initiator, test_peer()),
+        );
 
         {
             let mux_name = mux.name().clone();
@@ -1216,9 +1273,12 @@ mod tests {
         assert_and_resume_send(running, &[(465, 4)], PROTO_HANDSHAKE);
 
         let recv_header = RecvEffect::leading_edge(conn_id);
-        let recv_header_rest = RecvEffect::assembly(conn_id, HEADER_REST, SDU_TIMEOUT_HANDSHAKE);
-        let recv_msg =
+        let mut segments = 0u32;
+        let mut recv_msg =
             |running: &mut SimulationRunning, proto_id: ProtocolId<Responder>, bytes: &[u8], recv: &[&[u8]]| {
+                let budget = if segments == 0 { SDU_TIMEOUT_HANDSHAKE } else { SDU_TIMEOUT_ESTABLISHED };
+                segments += 1;
+                let recv_header_rest = RecvEffect::assembly(conn_id, HEADER_REST, budget);
                 let mut msg = Header::encode(proto_id, bytes, Timestamp::now()).into_inner();
                 running.discard_breakpoint();
                 running.complete_external(
@@ -1239,10 +1299,7 @@ mod tests {
                 running.run(Run::skip_wakeups()).assert_breakpoint("recv");
                 {
                     let hit = running.breakpoint_effect();
-                    assert_eq!(
-                        external::<RecvEffect>(hit.effect()),
-                        &RecvEffect::assembly(conn_id, msg.len(), SDU_TIMEOUT_HANDSHAKE)
-                    );
+                    assert_eq!(external::<RecvEffect>(hit.effect()), &RecvEffect::assembly(conn_id, msg.len(), budget));
                 }
                 running.discard_breakpoint();
                 running.complete_external(&reader, Ok::<NonEmptyBytes, ReceiveError>(msg));
@@ -1272,6 +1329,9 @@ mod tests {
                 }
             };
 
+        // The first segment has to be mini-protocol 0. One byte fits the handshake buffer.
+        recv_msg(running, PROTO_HANDSHAKE.responder(), &[1], &[&[]]);
+
         // send CBOR 1 followed by incomplete CBOR; "recv" effect always happens second
         recv_msg(running, PROTO_TEST.responder(), &[1, 24], &[&[1], &[]]);
         // send CBOR 25 continuation followed by CBOR 3
@@ -1293,6 +1353,7 @@ mod tests {
         let _peer = amaru_pure_stage::register_data_deserializer::<Peer>();
         let _reader_state =
             amaru_pure_stage::register_data_deserializer::<(ConnectionId, StageRef<MuxMessage>, Role, Peer)>();
+        let _reader = amaru_pure_stage::register_data_deserializer::<ReaderState>();
 
         let mut network = SimulationBuilder::default();
         let mux = network.stage("mux", super::stage);
@@ -1373,6 +1434,7 @@ mod tests {
         let _guard = amaru_pure_stage::register_data_deserializer::<State>();
         let _guard = amaru_pure_stage::register_data_deserializer::<Peer>();
         let _guard = amaru_pure_stage::register_data_deserializer::<(ConnectionId, StageRef<MuxMessage>, Role, Peer)>();
+        let _guard = amaru_pure_stage::register_data_deserializer::<ReaderState>();
 
         let trace_buffer = TraceBuffer::new_shared(100, 1_000_000);
         let drop_guard = TraceBuffer::drop_guard(&trace_buffer);
@@ -1397,9 +1459,13 @@ mod tests {
             }],
         );
         running.run(Run::skip_wakeups()).assert_breakpoint("spawn");
-        let _writer = wire_child_name(&running, mux.name(), (conn_id, (*mux).clone(), Role::Initiator, test_peer()));
+        let _writer = wire_child_name(&running, mux.name(), &(conn_id, (*mux).clone(), Role::Initiator, test_peer()));
         running.run(Run::skip_wakeups()).assert_breakpoint("spawn");
-        let reader = wire_child_name(&running, mux.name(), (conn_id, (*mux).clone(), Role::Initiator, test_peer()));
+        let reader = wire_child_name(
+            &running,
+            mux.name(),
+            &ReaderState::first(conn_id, (*mux).clone(), Role::Initiator, test_peer()),
+        );
 
         running.run(Run::skip_wakeups()).assert_breakpoint("recv");
         assert_eq!(external::<RecvEffect>(running.breakpoint_effect().effect()), &RecvEffect::leading_edge(conn_id));
@@ -1421,6 +1487,173 @@ mod tests {
         );
         running.run(Run::skip_wakeups()).assert_terminated(mux.name());
         drop_guard.defuse();
+    }
+
+    /// Drive a mux until its reader is waiting on the first `recv`.
+    fn with_reader(role: Role, test: impl FnOnce(&mut SimulationRunning, Name, ConnectionId)) {
+        let _guard = amaru_pure_stage::register_data_deserializer::<MuxMessage>();
+        let _guard = amaru_pure_stage::register_effect_deserializer::<RecvEffect>();
+        let _guard = amaru_pure_stage::register_data_deserializer::<State>();
+        let _guard = amaru_pure_stage::register_data_deserializer::<Peer>();
+        let _guard = amaru_pure_stage::register_data_deserializer::<(ConnectionId, StageRef<MuxMessage>, Role, Peer)>();
+        let _guard = amaru_pure_stage::register_data_deserializer::<ReaderState>();
+
+        let mut network = SimulationBuilder::default();
+        let mux = network.stage("mux", super::stage);
+        let conn_id = ConnectionId::initial();
+        let mux = network.wire_up(
+            mux,
+            State::new(
+                conn_id,
+                &[(PROTO_TEST.erase(), 1024), (PROTO_HANDSHAKE.erase(), 64), (PROTO_HANDSHAKE.responder().erase(), 64)],
+                role,
+                test_peer(),
+            ),
+        );
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut running = network.run(rt.handle());
+        running.breakpoint("recv", |eff| matches!(eff, Effect::External { effect, .. } if effect.is::<RecvEffect>()));
+        running.breakpoint("spawn", |eff| matches!(eff, Effect::WireStage { .. }));
+        running.enqueue_msg(
+            &mux,
+            [MuxMessage::Register {
+                protocol: PROTO_TEST.erase(),
+                frame: Frame::OneCborItem,
+                handler: StageRef::named_for_tests("handler"),
+                max_buffer: 1024,
+            }],
+        );
+        running.run(Run::skip_wakeups()).assert_breakpoint("spawn");
+        let _writer = wire_child_name(&running, mux.name(), &(conn_id, (*mux).clone(), role, test_peer()));
+        running.run(Run::skip_wakeups()).assert_breakpoint("spawn");
+        let reader =
+            wire_child_name(&running, mux.name(), &ReaderState::first(conn_id, (*mux).clone(), role, test_peer()));
+        test(&mut running, reader, conn_id);
+    }
+
+    /// Feed the 8-byte header and return any payload still to be read.
+    fn complete_header(running: &mut SimulationRunning, reader: &Name, frame: NonEmptyBytes) -> Bytes {
+        let mut msg = frame.into_inner();
+        running.run(Run::skip_wakeups()).assert_breakpoint("recv");
+        running.discard_breakpoint();
+        running.complete_external(
+            reader,
+            Ok::<NonEmptyBytes, ReceiveError>(msg.split_to(HEADER_LEADING_EDGE.get()).try_into().unwrap()),
+        );
+        running.run(Run::skip_wakeups()).assert_breakpoint("recv");
+        running.discard_breakpoint();
+        running.complete_external(
+            reader,
+            Ok::<NonEmptyBytes, ReceiveError>(msg.split_to(HEADER_REST.get()).try_into().unwrap()),
+        );
+        msg
+    }
+
+    fn complete_segment(running: &mut SimulationRunning, reader: &Name, frame: NonEmptyBytes) {
+        let msg = complete_header(running, reader, frame);
+        if let Ok(payload) = NonEmptyBytes::new(msg) {
+            running.run(Run::skip_wakeups()).assert_breakpoint("recv");
+            running.discard_breakpoint();
+            running.complete_external(reader, Ok::<NonEmptyBytes, ReceiveError>(payload));
+        }
+    }
+
+    fn expect_reset(running: &mut SimulationRunning, reader: &Name, conn_id: ConnectionId) {
+        running.breakpoint("reset", |eff| matches!(eff, Effect::External { effect, .. } if effect.is::<ResetEffect>()));
+        running.run(Run::skip_wakeups()).assert_breakpoint("reset");
+        assert_eq!(external::<ResetEffect>(running.breakpoint_effect().effect()).conn, conn_id);
+        running.discard_breakpoint();
+        running.complete_external(reader, Ok::<(), CloseError>(()));
+        running.run(Run::skip_wakeups()).assert_terminated("mux");
+    }
+
+    #[test]
+    fn second_segment_assembles_under_established_budget() {
+        // A request (id 0) and a response (id 0x8000) are both mini-protocol 0.
+        for opening in [
+            Header::encode(PROTO_HANDSHAKE, [1u8], Timestamp(1)),
+            Header::encode(PROTO_HANDSHAKE.responder(), [1u8], Timestamp(1)),
+        ] {
+            with_reader(Role::Initiator, |running, reader, conn_id| {
+                complete_segment(running, &reader, opening);
+                running.run(Run::skip_wakeups()).assert_breakpoint("recv");
+                assert_eq!(
+                    external::<RecvEffect>(running.breakpoint_effect().effect()),
+                    &RecvEffect::leading_edge(conn_id)
+                );
+                running.discard_breakpoint();
+                running.complete_external(
+                    &reader,
+                    Ok::<NonEmptyBytes, ReceiveError>(Bytes::copy_from_slice(&[0]).try_into().unwrap()),
+                );
+                running.run(Run::skip_wakeups()).assert_breakpoint("recv");
+                assert_eq!(
+                    external::<RecvEffect>(running.breakpoint_effect().effect()),
+                    &RecvEffect::assembly(conn_id, HEADER_REST, SDU_TIMEOUT_ESTABLISHED)
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn empty_segment_after_the_handshake_is_ignored() {
+        with_reader(Role::Initiator, |running, reader, conn_id| {
+            let opening = Header::encode(PROTO_HANDSHAKE.responder(), [1u8], Timestamp(1));
+            complete_segment(running, &reader, opening);
+            let empty = Header::encode(PROTO_TEST.responder(), Vec::<u8>::new(), Timestamp(1));
+            complete_segment(running, &reader, empty);
+            running.run(Run::skip_wakeups()).assert_breakpoint("recv");
+            assert_eq!(
+                external::<RecvEffect>(running.breakpoint_effect().effect()),
+                &RecvEffect::leading_edge(conn_id)
+            );
+            running.discard_breakpoint();
+            running.complete_external(
+                &reader,
+                Ok::<NonEmptyBytes, ReceiveError>(Bytes::copy_from_slice(&[0]).try_into().unwrap()),
+            );
+            running.run(Run::skip_wakeups()).assert_breakpoint("recv");
+            assert_eq!(
+                external::<RecvEffect>(running.breakpoint_effect().effect()),
+                &RecvEffect::assembly(conn_id, HEADER_REST, SDU_TIMEOUT_ESTABLISHED)
+            );
+        });
+    }
+
+    #[test]
+    fn empty_first_segment_resets_the_bearer() {
+        with_reader(Role::Responder, |running, reader, conn_id| {
+            let empty = Header::encode(PROTO_HANDSHAKE, Vec::<u8>::new(), Timestamp(1));
+            complete_segment(running, &reader, empty);
+            expect_reset(running, &reader, conn_id);
+        });
+    }
+
+    #[test]
+    fn first_segment_for_another_protocol_resets_the_bearer() {
+        with_reader(Role::Initiator, |running, reader, conn_id| {
+            let frame = Header::encode(PROTO_TEST.responder(), [1u8], Timestamp(1));
+            let payload = complete_header(running, &reader, frame);
+            assert!(!payload.is_empty(), "the bad segment's payload is left unread");
+            expect_reset(running, &reader, conn_id);
+        });
+    }
+
+    #[test]
+    fn inbound_first_byte_times_out_at_five_seconds() {
+        with_reader(Role::Responder, |running, reader, conn_id| {
+            running.run(Run::skip_wakeups()).assert_breakpoint("recv");
+            assert_eq!(
+                external::<RecvEffect>(running.breakpoint_effect().effect()),
+                &RecvEffect::leading_edge_within(conn_id, INBOUND_FIRST_BYTE_TIMEOUT)
+            );
+            running.discard_breakpoint();
+            running.complete_external(
+                &reader,
+                Err::<NonEmptyBytes, ReceiveError>(ReceiveError::sdu_timeout(conn_id, INBOUND_FIRST_BYTE_TIMEOUT)),
+            );
+            running.run(Run::skip_wakeups()).assert_terminated("mux");
+        });
     }
 
     trait AssertBytes {
@@ -1461,7 +1694,10 @@ mod tests {
         let mut graph = TokioBuilder::default().with_trace_buffer(trace_buffer);
 
         let mux = graph.stage("mux", super::stage);
-        let mux = graph.wire_up(mux, State::new(conn_id, &[(PROTO_TEST.erase(), 0)], Role::Initiator, test_peer()));
+        let mux = graph.wire_up(
+            mux,
+            State::new(conn_id, &[(PROTO_HANDSHAKE.erase(), 0), (PROTO_TEST.erase(), 0)], Role::Initiator, test_peer()),
+        );
 
         let (output, mut rx) = graph.output::<HandlerMessage>("output", 10);
         let (sent, mut sent_rx) = graph.output::<Sent>("sent", 10);
@@ -1493,6 +1729,10 @@ mod tests {
         assert_eq!(t(rx.next()).await.unwrap(), HandlerMessage::Registered(PROTO_TEST.erase()));
 
         input.send(MuxMessage::WantNext(PROTO_TEST.erase())).await.unwrap();
+
+        // The first segment has to be a handshake. Limit 0 drops it.
+        let handshake = Header::encode(PROTO_HANDSHAKE.responder(), [1u8], Timestamp(1));
+        t(tcp.write_all(handshake.as_ref())).await.unwrap();
 
         // need to flip role bit before sending as responses
         buf[4] |= 0x80;

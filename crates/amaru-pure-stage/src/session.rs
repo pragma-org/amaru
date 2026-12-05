@@ -1299,8 +1299,7 @@ pub fn check_timeouts(graph: &TypeGraph, cfg: &ProjectionConfig, spec: &SessionS
             let kind = input_kind(cfg, input);
             for alt in &rem.alternatives {
                 let timers = timer_presence(alt);
-                let holds_agency = holds_peer_agency(alt, cfg.peer_role);
-                apply_timeout_rule(graph, cfg, spec, state, input, kind, alt.next, timers, holds_agency)?;
+                apply_timeout_rule(graph, cfg, spec, state, input, kind, alt.next, timers)?;
             }
         }
     }
@@ -1422,7 +1421,6 @@ fn apply_timeout_rule(
     kind: InputKind,
     next: StateName,
     timers: TimerPresence,
-    holds_agency: bool,
 ) -> Result<(), TimeoutError> {
     if matches!(kind, InputKind::Unknown) {
         return Err(TimeoutError::UnknownInput { state, input });
@@ -1430,7 +1428,7 @@ fn apply_timeout_rule(
     let (set_rule, clear_rule) = if cfg.driven {
         driven_timeout_rules(graph, spec, state, input, kind, next)?
     } else {
-        undriven_timeout_rules(graph, cfg, spec, next, holds_agency)
+        undriven_timeout_rules(graph, cfg, spec, next)
     };
     match (set_rule, timers.set) {
         (Presence::Required, false) => {
@@ -1485,41 +1483,15 @@ fn undriven_timeout_rules(
     cfg: &ProjectionConfig,
     spec: &SessionSpec,
     next: StateName,
-    holds_agency: bool,
 ) -> (Presence, Presence) {
-    // SetTimeout only if we wait at `next` and do not hold local agency along the remainder.
-    let set = if is_waiting(graph, cfg, next) && !holds_agency && spec.timeout(next).is_some() {
+    // The transition that enters a timed waiting state arms the timer, including the send
+    // that gives away agency. A separate Pull is how a pipelined machine re-enters remote agency.
+    let set = if is_waiting(graph, cfg, next) && spec.timeout(next).is_some() {
         Presence::Required
     } else {
         Presence::Forbidden
     };
     (set, Presence::Optional)
-}
-
-fn holds_peer_agency(alt: &ThenAst, peer: RoleName) -> bool {
-    alt.parallel.iter().any(|branch| seq_holds_peer(branch, peer))
-}
-
-fn seq_holds_peer(effects: &[EffectAst], peer: RoleName) -> bool {
-    effects.iter().any(|e| match e {
-        EffectAst::Call { role, .. } | EffectAst::Send { role, .. } | EffectAst::SendAny { role } if *role == peer => {
-            true
-        }
-        EffectAst::Repeat(body) => seq_holds_peer(body, peer),
-        EffectAst::Call { .. }
-        | EffectAst::Send { .. }
-        | EffectAst::SendAny { .. }
-        | EffectAst::SetTimeout
-        | EffectAst::ClearTimeout
-        | EffectAst::Wait
-        | EffectAst::Terminate
-        | EffectAst::Clock
-        | EffectAst::Schedule { .. }
-        | EffectAst::CancelSchedule
-        | EffectAst::External { .. }
-        | EffectAst::Detach { .. }
-        | EffectAst::AddStage => false,
-    })
 }
 
 #[cfg(test)]

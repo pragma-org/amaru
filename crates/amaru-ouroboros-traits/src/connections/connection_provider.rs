@@ -39,6 +39,13 @@ pub trait ConnectionProvider: Send + Sync + 'static {
 
     fn close(&self, conn: ConnectionId) -> BoxFuture<'static, std::io::Result<()>>;
 
+    /// Drop the bearer with `SO_LINGER` 0 so the kernel sends RST instead of a FIN.
+    ///
+    /// The default is [`close`](Self::close). TCP providers override it.
+    fn reset(&self, conn: ConnectionId) -> BoxFuture<'static, std::io::Result<()>> {
+        self.close(conn)
+    }
+
     /// Local socket address of an open bearer.
     ///
     /// The IP is the one the kernel chose for this connection. The port is the listen port
