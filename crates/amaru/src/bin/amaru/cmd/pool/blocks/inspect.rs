@@ -66,7 +66,7 @@ pub struct InspectArgs {
 ///
 /// `Absent` means the database covers the slot but holds no block of the pool for it, without
 /// telling a missed leadership check apart from a failed forge. `Unknown` means the database does
-/// not cover the slot, because it is older than the earliest stored header or past the tip.
+/// not cover the slot, because it lies before the history connected to the tip or past the tip.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Outcome {
@@ -84,6 +84,8 @@ struct BlockEntry {
     /// Raw VRF output of the header, the value chain selection breaks ties on.
     vrf_output: String,
     on_best_chain: bool,
+    /// False marks a forge that failed before storing its block.
+    has_block: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     depth: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -122,7 +124,8 @@ struct BlocksReport {
     epoch: Epoch,
     pool_id: String,
     nonce: Nonce,
-    /// Earliest slot with a stored header; slots before it are reported as unknown.
+    speculative_nonce: bool,
+    /// Start of the observed history connected to the tip; earlier slots report unknown.
     coverage_from_slot: Option<u64>,
     tip_slot: u64,
     slots: Vec<SlotEntry>,
@@ -162,9 +165,14 @@ impl InspectArgs {
         }
 
         let system_start = global_parameters.system_start();
-        let classified = classify(&chain, leadership.pool_id, &leadership.led_slots, leadership.epoch_start, |slot| {
-            Ok(era_history.format_time(slot, system_start, self.time_utc)?)
-        })?;
+        let classified = classify(
+            &chain,
+            leadership.pool_id,
+            &leadership.led_slots,
+            leadership.epoch_start,
+            leadership.epoch_end,
+            |slot| era_history.format_time(slot, system_start, self.time_utc),
+        )?;
 
         println!(
             "{}",
@@ -172,6 +180,7 @@ impl InspectArgs {
                 epoch: leadership.epoch,
                 pool_id: leadership.pool_id.to_string(),
                 nonce: leadership.nonce,
+                speculative_nonce: leadership.speculative_nonce,
                 coverage_from_slot: classified.coverage_from_slot.map(|slot| slot.as_u64()),
                 tip_slot: chain.get_best_chain_tip().slot_or_default().as_u64(),
                 slots: classified.slots,
@@ -192,22 +201,22 @@ fn classify<C: DiagnosticChainStore>(
     pool_id: PoolId,
     led_slots: &[Slot],
     epoch_start: Slot,
+    epoch_end: Slot,
     format_time: impl Fn(Slot) -> anyhow::Result<String>,
 ) -> anyhow::Result<Classified> {
     let tip = chain.get_best_chain_tip();
     let led: BTreeSet<Slot> = led_slots.iter().copied().collect();
 
-    let mut coverage_from_slot: Option<Slot> = None;
+    let best_chain = best_chain_view(chain, &tip, epoch_start, epoch_end);
+
     let mut headers_at_led_slot: BTreeMap<Slot, Vec<Header>> = BTreeMap::new();
     for header in chain.load_headers() {
-        let slot = header.slot();
-        coverage_from_slot = Some(coverage_from_slot.map_or(slot, |earliest| earliest.min(slot)));
-        if led.contains(&slot) {
-            headers_at_led_slot.entry(slot).or_default().push(header);
+        if led.contains(&header.slot()) {
+            headers_at_led_slot.entry(header.slot()).or_default().push(header);
         }
     }
 
-    let covers = |slot: Slot| coverage_from_slot.is_some_and(|from| slot >= from) && slot <= tip.slot_or_default();
+    let covers = |slot: Slot| best_chain.floor.is_some_and(|from| slot >= from) && slot <= tip.slot_or_default();
 
     let slots = led_slots
         .iter()
@@ -220,7 +229,13 @@ fn classify<C: DiagnosticChainStore>(
                 Some(header) => {
                     let entry = block_entry(chain, header, &tip);
                     let at_height = (!entry.on_best_chain)
-                        .then(|| best_chain_block_at_height(chain, header))
+                        .then(|| {
+                            best_chain
+                                .by_height
+                                .get(&header.block_height().as_u64())
+                                .cloned()
+                                .or_else(|| best_chain_block_at_height(chain, header))
+                        })
                         .flatten()
                         .map(|winner| other_block_entry(chain, &winner));
                     (Outcome::Forged, Some(entry), at_height)
@@ -241,7 +256,46 @@ fn classify<C: DiagnosticChainStore>(
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
 
-    Ok(Classified { coverage_from_slot, slots })
+    Ok(Classified { coverage_from_slot: best_chain.floor, slots })
+}
+
+struct BestChainView {
+    /// Oldest slot reachable from the tip through parent links.
+    floor: Option<Slot>,
+    /// Best-chain headers of the inspected epoch, by block height.
+    by_height: BTreeMap<u64, Header>,
+}
+
+/// Walk the best chain backwards from the tip until the epoch start, the genesis, or a missing
+/// parent. Isolated headers without stored ancestry, such as bootstrap snapshot tips, never
+/// extend the walk.
+fn best_chain_view<C: DiagnosticChainStore>(
+    chain: &C,
+    tip: &Point,
+    epoch_start: Slot,
+    epoch_end: Slot,
+) -> BestChainView {
+    let mut floor = None;
+    let mut by_height = BTreeMap::new();
+
+    let mut current = tip.hash();
+    while let Some(header) = chain.load_header(&current) {
+        let slot = header.slot();
+        let parent = header.parent();
+        floor = Some(slot);
+        if slot >= epoch_start && slot < epoch_end {
+            by_height.insert(header.block_height().as_u64(), header);
+        }
+        if slot < epoch_start {
+            break;
+        }
+        match parent {
+            Some(parent) => current = parent,
+            None => break,
+        }
+    }
+
+    BestChainView { floor, by_height }
 }
 
 fn block_entry<C: DiagnosticChainStore>(chain: &C, header: &Header, tip: &Point) -> BlockEntry {
@@ -252,6 +306,7 @@ fn block_entry<C: DiagnosticChainStore>(chain: &C, header: &Header, tip: &Point)
         parent: header.parent().map(|parent| parent.to_string()),
         vrf_output: hex::encode(header.vrf_output()),
         on_best_chain,
+        has_block: chain.has_block(&header.hash()).unwrap_or(false),
         depth: on_best_chain.then(|| tip.block_height() - header.block_height()),
         valid: chain.load_header_with_validity(&header.hash()).and_then(|(_, valid)| valid),
     }
@@ -287,7 +342,7 @@ fn best_chain_block_at_height<C: DiagnosticChainStore>(chain: &C, lost: &Header)
 
 #[cfg(test)]
 mod tests {
-    use amaru_kernel::make_header;
+    use amaru_kernel::{RawBlock, make_header};
     use amaru_ouroboros::{InMemoryChainStore, WriteChainStore};
 
     use super::*;
@@ -315,6 +370,7 @@ mod tests {
 
     #[test]
     fn classify_reports_every_outcome() {
+        let stray = header(1, 2, None, RIVAL_ISSUER);
         let root = header(1, 10, None, RIVAL_ISSUER);
         let fork_root = header(1, 12, None, RIVAL_ISSUER);
         let won = header(2, 20, Some(&root), OUR_ISSUER);
@@ -324,18 +380,20 @@ mod tests {
         let tip = header(4, 40, Some(&height_rival), RIVAL_ISSUER);
 
         let chain = InMemoryChainStore::new();
-        for h in [&root, &fork_root, &won, &slot_rival, &lost, &height_rival, &tip] {
+        for h in [&stray, &root, &fork_root, &won, &slot_rival, &lost, &height_rival, &tip] {
             chain.store_header(h).unwrap();
         }
         for h in [&root, &won, &height_rival, &tip] {
             chain.roll_forward_chain(&h.point()).unwrap();
         }
         chain.set_block_valid(&won.hash(), true).unwrap();
+        chain.store_block(&won.hash(), &RawBlock::from(&[0u8][..])).unwrap();
 
         let pool_id = won.pool_id();
         let led_slots: Vec<Slot> = [5u64, 20, 25, 35, 50].into_iter().map(Slot::from).collect();
 
-        let classified = classify(&chain, pool_id, &led_slots, Slot::from(0), |_| Ok(String::new())).unwrap();
+        let classified =
+            classify(&chain, pool_id, &led_slots, Slot::from(0), Slot::from(1000), |_| Ok(String::new())).unwrap();
 
         assert_eq!(classified.coverage_from_slot, Some(Slot::from(10)));
         assert_eq!(
@@ -361,6 +419,7 @@ mod tests {
                         parent: Some(root.hash().to_string()),
                         vrf_output: String::new(),
                         on_best_chain: true,
+                        has_block: true,
                         depth: Some(2),
                         valid: Some(true),
                     }),
@@ -378,6 +437,7 @@ mod tests {
                         parent: Some(won.hash().to_string()),
                         vrf_output: String::new(),
                         on_best_chain: false,
+                        has_block: false,
                         depth: None,
                         valid: None,
                     }),

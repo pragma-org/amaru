@@ -33,6 +33,7 @@ use anyhow::{Context, anyhow};
 pub struct EpochLeadership {
     pub epoch: Epoch,
     pub epoch_start: Slot,
+    pub epoch_end: Slot,
     pub nonce: Nonce,
     /// The nonce was derived for the next epoch before that epoch was observed on-chain.
     pub speculative_nonce: bool,
@@ -115,6 +116,7 @@ pub fn epoch_leadership(
     Ok(EpochLeadership {
         epoch,
         epoch_start: bounds.start,
+        epoch_end,
         nonce,
         speculative_nonce,
         pool_id: *pool_id,
