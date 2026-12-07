@@ -1,0 +1,5 @@
+kind: Fixed
+body: a peer that rolls back to a point this node does not have is banned. The chain store holds every header back to the snapshot it was seeded from, so that point is not a chain this node can follow.
+time: 2026-12-07T12:32:46.544606+01:00
+custom:
+    Area: amaru

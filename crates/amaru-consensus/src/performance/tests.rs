@@ -33,7 +33,7 @@ use amaru_pure_stage::{ExternalEffect, Instant, Resources};
 use tracing_subscriber::{EnvFilter, prelude::*};
 
 use super::{
-    ClaimKind, HeaderLifecycleOutcome, HeaderPerformance, PeerPerformance, PeerShareFlags, Performance,
+    ClaimKind, DialOutcome, HeaderLifecycleOutcome, HeaderPerformance, PeerPerformance, PeerShareFlags, Performance,
     ResourcePerformance, SHARE_REQUEST_WINDOW, SelectPeersParams, ShareRequestRecord,
 };
 
@@ -422,6 +422,176 @@ fn open_slots_fill_worse_scores_after_better_ones() {
     assert_eq!(picked.outbound.len(), 2);
     assert_eq!(picked.outbound[0].candidate, fresh);
     assert_eq!(picked.outbound[1].candidate, failed);
+}
+
+#[test]
+fn outbound_selection_prefers_never_connected_over_uninteresting() {
+    use std::collections::BTreeSet;
+
+    use amaru_kernel::PeerCandidate;
+
+    use crate::performance::{PeerMix, SelectOutboundParams};
+
+    let fresh = peer("10.0.0.1:1");
+    let dull = peer("10.0.0.2:2");
+    let mut peers = PeerPerformance::with_sources(
+        BTreeSet::from([fresh, dull]).into_iter().map(PeerCandidate::from).collect(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        PeerMix::parse("static~1").unwrap(),
+    );
+    let (dull_id, _) = conn_ids();
+    let at = observed(1, 0);
+    peers.record_connection_established(connection_record(dull, dull_id, at, false), at);
+    peers.record_uninteresting(dull, dull_id, at);
+
+    for i in 0..20u8 {
+        let picked = peers.select_outbound(SelectOutboundParams {
+            open: 1,
+            excluded: BTreeSet::new(),
+            eligible_inbound: 0,
+            seed: [i; 32],
+            now: t(1),
+        });
+        assert_eq!(
+            picked.outbound.iter().map(|p| p.candidate.as_peer()).collect::<Vec<_>>(),
+            vec![Some(fresh)],
+            "seed {i} offered the uninteresting peer"
+        );
+    }
+}
+
+#[test]
+fn one_point_of_malus_is_the_next_outbound_bucket() {
+    use std::collections::BTreeSet;
+
+    use amaru_kernel::PeerCandidate;
+
+    use crate::performance::{PeerMix, SelectOutboundParams};
+
+    let clean = peer("10.0.0.1:1");
+    let dull = peer("10.0.0.2:2");
+    let mut peers = PeerPerformance::with_sources(
+        BTreeSet::from([clean, dull]).into_iter().map(PeerCandidate::from).collect(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        PeerMix::parse("static~1").unwrap(),
+    );
+    let (clean_id, dull_id) = conn_ids();
+    let at = observed(1, 0);
+    peers.record_connection_established(connection_record(clean, clean_id, at, false), at);
+    peers.record_connection_established(connection_record(dull, dull_id, at, false), at);
+    peers.record_uninteresting(dull, dull_id, at);
+
+    for i in 0..20u8 {
+        let picked = peers.select_outbound(SelectOutboundParams {
+            open: 1,
+            excluded: BTreeSet::new(),
+            eligible_inbound: 0,
+            seed: [i; 32],
+            now: t(1),
+        });
+        assert_eq!(
+            picked.outbound.iter().map(|p| p.candidate.as_peer()).collect::<Vec<_>>(),
+            vec![Some(clean)],
+            "seed {i} drew the uninteresting peer into the best bucket"
+        );
+    }
+
+    let picked = peers.select_outbound(SelectOutboundParams {
+        open: 2,
+        excluded: BTreeSet::new(),
+        eligible_inbound: 0,
+        seed: [0x42; 32],
+        now: t(1),
+    });
+    assert_eq!(
+        picked.outbound.iter().map(|p| p.candidate.as_peer()).collect::<Vec<_>>(),
+        vec![Some(clean), Some(dull)],
+        "the next bucket still fills an open slot"
+    );
+}
+
+#[test]
+fn half_a_point_stays_in_the_outbound_bucket() {
+    use std::collections::BTreeSet;
+
+    use amaru_kernel::PeerCandidate;
+
+    use crate::performance::{PeerMix, SelectOutboundParams};
+
+    let fresh = peer("10.0.0.1:1");
+    let clean = peer("10.0.0.2:2");
+    let mut peers = PeerPerformance::with_sources(
+        BTreeSet::from([fresh, clean]).into_iter().map(PeerCandidate::from).collect(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        PeerMix::parse("static~1").unwrap(),
+    );
+    let (clean_id, _) = conn_ids();
+    let at = observed(1, 0);
+    peers.record_connection_established(connection_record(clean, clean_id, at, false), at);
+
+    let mut seen = BTreeSet::new();
+    for i in 0..32u8 {
+        let picked = peers.select_outbound(SelectOutboundParams {
+            open: 1,
+            excluded: BTreeSet::new(),
+            eligible_inbound: 0,
+            seed: [i; 32],
+            now: t(1),
+        });
+        seen.insert(picked.outbound.first().and_then(|pick| pick.candidate.as_peer()));
+    }
+    assert!(seen.contains(&Some(fresh)), "a never-connected peer stays in the bucket: {seen:?}");
+    assert!(seen.contains(&Some(clean)), "half a point below the best stays in the bucket: {seen:?}");
+}
+
+#[test]
+fn uninteresting_miss_blocks_sharing() {
+    let mut peers = PeerPerformance::new();
+    let alice = peer("alice");
+    let (id, _) = conn_ids();
+    let at = observed(1, 0);
+    peers.record_connection_established(connection_record(alice, id, at, true), at);
+    assert!(peers.ok_for_sharing(&alice, t(1)));
+    peers.record_uninteresting(alice, id, at);
+    assert!(!peers.ok_for_sharing(&alice, t(1)));
+}
+
+#[test]
+fn a_close_remembers_an_uninteresting_mark() {
+    let mut peers = PeerPerformance::new();
+    let alice = peer("10.0.0.1:1");
+    let (id, other) = conn_ids();
+    let at = observed(1, 0);
+    peers.record_connection_established(connection_record(alice, id, at, false), at);
+    peers.record_connection_established(connection_record(alice, other, at, false), at);
+
+    peers.record_uninteresting(alice, id, at);
+    peers.record_connection_closed(alice, other, CloseReason::BearerEnded, observed(2, 0));
+    let view = peers.query_peer_view(0).expect("generation moved");
+    assert!(
+        matches!(
+            view.closes.get(&alice).copied(),
+            Some(DialOutcome::Closed { conn_id, uninteresting: false, .. }) if conn_id == other
+        ),
+        "a different bearer does not make this close uninteresting: {:?}",
+        view.closes.get(&alice)
+    );
+    assert!(view.uninteresting.iter().any(|mark| mark.peer == alice && mark.conn_id == id));
+
+    peers.record_connection_closed(alice, id, CloseReason::BearerEnded, observed(3, 0));
+    let view = peers.query_peer_view(0).expect("close moved the generation");
+    assert!(
+        matches!(
+            view.closes.get(&alice).copied(),
+            Some(DialOutcome::Closed { conn_id, uninteresting: true, .. }) if conn_id == id
+        ),
+        "the close keeps the mark that belonged to this bearer: {:?}",
+        view.closes.get(&alice)
+    );
+    assert!(view.uninteresting.iter().all(|mark| mark.conn_id != id));
 }
 
 #[test]
@@ -1581,24 +1751,24 @@ fn uninteresting_marks_are_the_latest_per_peer_and_only_those_since_the_query() 
     peers.record_connection_established(connection_record(alice, alice_id, at, false), at);
     peers.record_connection_established(connection_record(bob, bob_id, at, false), at);
 
-    peers.record_uninteresting(alice, alice_id, false, at);
+    peers.record_uninteresting(alice, alice_id, at);
     let first = peers.generation();
     let view = peers.query_peer_view(0).expect("generation moved");
     assert_eq!(view.uninteresting.len(), 1);
     assert_eq!(view.uninteresting[0].peer, alice);
-    assert!(!view.uninteresting[0].after_rollback);
+    assert_eq!(view.uninteresting[0].conn_id, alice_id);
 
-    peers.record_uninteresting(alice, alice_id, true, observed(2, 0));
+    peers.record_uninteresting(alice, alice_id, observed(2, 0));
     let view = peers.query_peer_view(first).expect("repeated mark moves the generation");
-    assert_eq!(view.uninteresting.len(), 1);
-    assert!(view.uninteresting[0].after_rollback, "the latest mark replaces the earlier one");
+    assert_eq!(view.uninteresting.len(), 1, "the latest mark replaces the earlier one");
+    assert_eq!(view.uninteresting[0].conn_id, alice_id);
 
     let seen = peers.generation();
     peers.set_ledger_candidates(Default::default());
     let view = peers.query_peer_view(seen).expect("ledger replacement moves the generation");
     assert!(view.uninteresting.is_empty(), "an older mark is not delivered again");
 
-    peers.record_uninteresting(bob, bob_id, false, observed(3, 0));
+    peers.record_uninteresting(bob, bob_id, observed(3, 0));
     peers.record_connection_closed(bob, bob_id, CloseReason::BearerEnded, observed(4, 0));
     let view = peers.query_peer_view(seen).expect("close moves the generation");
     assert!(view.uninteresting.iter().all(|mark| mark.peer != bob), "a closed bearer drops its mark");
@@ -1629,13 +1799,13 @@ fn a_mark_without_a_live_bearer_is_not_stored() {
     let (alice_id, other_id) = conn_ids();
     let at = observed(1, 0);
 
-    peers.record_uninteresting(alice, alice_id, false, at);
+    peers.record_uninteresting(alice, alice_id, at);
     assert_eq!(peers.generation(), 0);
     assert!(peers.query_peer_view(0).is_none(), "nothing was stored");
 
     peers.record_connection_established(connection_record(alice, alice_id, at, false), at);
     let generation = peers.generation();
-    peers.record_uninteresting(alice, other_id, true, observed(2, 0));
+    peers.record_uninteresting(alice, other_id, observed(2, 0));
     assert_eq!(peers.generation(), generation, "a different connection is not this bearer");
     let view = peers.query_peer_view(0).expect("the establish moved the generation");
     assert!(view.uninteresting.is_empty());

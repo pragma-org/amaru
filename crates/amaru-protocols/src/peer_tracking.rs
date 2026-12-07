@@ -47,7 +47,7 @@ struct Log {
     keepalives: Vec<(Peer, Duration, ObservedAt)>,
     shared: Vec<(Peer, Vec<SocketAddr>, ObservedAt)>,
     share_requests: Vec<(Peer, u8, ObservedAt)>,
-    uninteresting: Vec<(Peer, ConnectionId, bool, ObservedAt)>,
+    uninteresting: Vec<(Peer, ConnectionId, ObservedAt)>,
     idle_closes: Vec<(Peer, ObservedAt)>,
     queries: Vec<(Peer, u8, ObservedAt)>,
     share_reply: Vec<SocketAddr>,
@@ -97,7 +97,7 @@ impl InMemoryPeerTracking {
         self.lock().share_requests.clone()
     }
 
-    pub fn uninteresting(&self) -> Vec<(Peer, ConnectionId, bool, ObservedAt)> {
+    pub fn uninteresting(&self) -> Vec<(Peer, ConnectionId, ObservedAt)> {
         self.lock().uninteresting.clone()
     }
 
@@ -184,8 +184,8 @@ impl PeerTracking for InMemoryPeerTracking {
         self.lock().share_requests.push((requester, amount, at));
     }
 
-    fn record_uninteresting(&self, peer: Peer, conn_id: ConnectionId, after_rollback: bool, at: ObservedAt) {
-        self.lock().uninteresting.push((peer, conn_id, after_rollback, at));
+    fn record_uninteresting(&self, peer: Peer, conn_id: ConnectionId, at: ObservedAt) {
+        self.lock().uninteresting.push((peer, conn_id, at));
     }
 
     fn record_idle_close(&self, peer: Peer, at: ObservedAt) {

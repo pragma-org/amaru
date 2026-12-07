@@ -211,7 +211,6 @@ pub(crate) enum PeerOp {
     RecordUninteresting {
         peer: Peer,
         conn_id: ConnectionId,
-        after_rollback: bool,
         at: ObservedAt,
     },
     RecordIdleClose {
@@ -408,8 +407,8 @@ fn dispatch_peer(peers: &mut PeerPerformance, headers: &mut HeaderPerformance, o
         PeerOp::RecordShareRequestServed { requester, amount, at } => {
             peers.record_share_request_served(requester, amount, at);
         }
-        PeerOp::RecordUninteresting { peer, conn_id, after_rollback, at } => {
-            peers.record_uninteresting(peer, conn_id, after_rollback, at);
+        PeerOp::RecordUninteresting { peer, conn_id, at } => {
+            peers.record_uninteresting(peer, conn_id, at);
         }
         PeerOp::RecordIdleClose { peer, at } => {
             peers.record_idle_close(peer, at);

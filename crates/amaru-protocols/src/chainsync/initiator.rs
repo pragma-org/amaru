@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use amaru_kernel::{NetworkPoint, Peer, Point};
+use amaru_kernel::{BlockHeight, NetworkPoint, Peer, Point};
 use amaru_observability::{Instrument, debug_record, debug_span, error};
 use amaru_ouroboros::ConnectionId;
 use amaru_ouroboros_traits::SampleAncestorPointsResult;
@@ -265,7 +265,7 @@ impl InitiatorFromNetwork {
             InitiatorFromNetwork::IntersectNotFound(tip) => InitiatorResult::IntersectNotFound(tip),
             InitiatorFromNetwork::RollForward(content, tip) => InitiatorResult::RollForward(content, tip),
             InitiatorFromNetwork::RollBackward(point, tip) => {
-                InitiatorResult::RollBackward(to_point(eff, point).await, tip)
+                InitiatorResult::RollBackward(rollback_point(eff, point).await, tip)
             }
             InitiatorFromNetwork::Terminated => InitiatorResult::Terminated,
         }
@@ -278,6 +278,20 @@ async fn to_point(eff: &Effects<Inputs<InitiatorMessage>>, point: NetworkPoint) 
             error!(protocols::chainsync::initiator::ROLLBACK_POINT_NOT_FOUND, header_hash = point.hash());
         })
         .await
+}
+
+/// A rollback whose hash is not in the store is still delivered.
+///
+/// `track_peers` looks the hash up again and bans the peer. The height is unknown until that
+/// lookup, so a miss carries height 0 and the slot from the wire.
+async fn rollback_point(eff: &Effects<Inputs<InitiatorMessage>>, point: NetworkPoint) -> Point {
+    match eff.external(StoreEffect::load_point(point.hash())).await {
+        Some(stored) => stored,
+        None => {
+            error!(protocols::chainsync::initiator::ROLLBACK_POINT_NOT_FOUND, header_hash = point.hash());
+            point.with_height(BlockHeight::from(0))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]

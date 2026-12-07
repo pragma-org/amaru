@@ -203,7 +203,10 @@ fn connect_and_close_between_ticks_resolves_on_the_next_round() {
     peers.record_connection_closed(gone, conn_id, CloseReason::BearerEnded, at);
     let view = peers.query_peer_view(0).expect("establish and close move the generation");
     assert!(view.connections.is_empty(), "the bearer is already gone");
-    assert_eq!(view.closes.get(&gone).copied(), Some(DialOutcome::Closed { at, reason: CloseReason::BearerEnded }));
+    assert_eq!(
+        view.closes.get(&gone).copied(),
+        Some(DialOutcome::Closed { at, reason: CloseReason::BearerEnded, conn_id, uninteresting: false })
+    );
 
     let mut prep = test_prep(&["2.2.2.2:2"]);
     prep.state.target_upstream_peers = 1;
@@ -220,6 +223,78 @@ fn connect_and_close_between_ticks_resolves_on_the_next_round() {
     assert!(!state.dial_holdoff.contains_key(&PeerCandidate::from(gone)), "a close is not a connect failure");
     assert_eq!(manager_sends(&running), vec![ManagerMessage::AddPeer(next)]);
     assert!(matches!(state.outbound_peers.get(&next), Some(OutboundIntent::Dialing { .. })));
+}
+
+#[test]
+fn an_uninteresting_close_while_dialing_holds_the_name_and_dials_another() {
+    let gone = TestPrep::peer("1.1.1.1:1");
+    let next = TestPrep::peer("2.2.2.2:2");
+    let host = PeerCandidate::host("relay.example".parse().unwrap(), 4201);
+    let at = ObservedAt::new(Duration::from_secs(SIM_INITIAL_CLOCK_SECS), start_in_era().relative_time);
+    let conn_id = ConnectionId::initial();
+    let mut closes = BTreeMap::new();
+    closes.insert(gone, DialOutcome::Closed { at, reason: CloseReason::BearerEnded, conn_id, uninteresting: true });
+    let view = PeerView {
+        generation: 1,
+        connections: Vec::new(),
+        connect_failures: BTreeMap::new(),
+        closes,
+        uninteresting: Vec::new(),
+        idle_closes: Vec::new(),
+    };
+
+    let mut prep = test_prep(&["1.1.1.1:1", "2.2.2.2:2"]);
+    prep.state.target_upstream_peers = 1;
+    prep.state
+        .outbound_peers
+        .insert(gone, OutboundIntent::Dialing { since: sim_t0(), candidate: PeerCandidate::from(gone) });
+    prep.state.bound.insert(host.clone(), gone);
+    far_deadlines(&mut prep.state);
+    prep.scripted_view = Some(view);
+
+    let (running, _guards, _logs) = setup(&prep, PeerSelectionMsg::Tick);
+    let state = ps_state(&running);
+    assert!(!state.outbound_peers.contains_key(&gone));
+    assert!(!state.bound.contains_key(&host), "the hostname is unbound after the close");
+    assert_eq!(state.dial_holdoff.get(&PeerCandidate::from(gone)).copied(), Some(sim_t0() + UNINTERESTING_RETRY));
+    assert_eq!(state.dial_holdoff.get(&host).copied(), Some(sim_t0() + UNINTERESTING_RETRY));
+    assert_eq!(manager_sends(&running), vec![ManagerMessage::AddPeer(next)]);
+}
+
+#[test]
+fn an_uninteresting_close_after_adopt_holds_the_peer_and_dials_another() {
+    let gone = TestPrep::peer("1.1.1.1:1");
+    let next = TestPrep::peer("2.2.2.2:2");
+    let host = PeerCandidate::host("relay.example".parse().unwrap(), 4201);
+    let at = ObservedAt::new(Duration::from_secs(SIM_INITIAL_CLOCK_SECS), start_in_era().relative_time);
+    let conn_id = ConnectionId::initial();
+    let mut closes = BTreeMap::new();
+    closes.insert(gone, DialOutcome::Closed { at, reason: CloseReason::BearerEnded, conn_id, uninteresting: true });
+    let view = PeerView {
+        generation: 1,
+        connections: Vec::new(),
+        connect_failures: BTreeMap::new(),
+        closes,
+        uninteresting: Vec::new(),
+        idle_closes: Vec::new(),
+    };
+
+    let mut prep = test_prep(&["1.1.1.1:1", "2.2.2.2:2"]);
+    prep.state.target_upstream_peers = 1;
+    prep.state
+        .outbound_peers
+        .insert(gone, connected(gone, conn_id, MiniProtocolUse::Diffusion, MiniProtocolUse::Diffusion));
+    prep.state.bound.insert(host.clone(), gone);
+    far_deadlines(&mut prep.state);
+    prep.scripted_view = Some(view);
+
+    let (running, _guards, _logs) = setup(&prep, PeerSelectionMsg::Tick);
+    let state = ps_state(&running);
+    assert!(!state.outbound_peers.contains_key(&gone));
+    assert!(!state.bound.contains_key(&host), "the hostname is unbound after the close");
+    assert_eq!(state.dial_holdoff.get(&PeerCandidate::from(gone)).copied(), Some(sim_t0() + UNINTERESTING_RETRY));
+    assert_eq!(state.dial_holdoff.get(&host).copied(), Some(sim_t0() + UNINTERESTING_RETRY));
+    assert_eq!(manager_sends(&running), vec![ManagerMessage::AddPeer(next)]);
 }
 
 #[test]
@@ -506,7 +581,7 @@ fn an_uninteresting_mark_demotes_on_the_next_round_and_promotes_when_due() {
     prep.state.target_upstream_peers = 1;
     far_deadlines(&mut prep.state);
     prep.established = Some((peer, conn_id));
-    prep.uninteresting = Some((peer, conn_id, false));
+    prep.uninteresting = Some((peer, conn_id));
 
     let (mut running, _guards, _logs) = setup(&prep, PeerSelectionMsg::Tick);
     let state = ps_state(&running);
@@ -533,7 +608,7 @@ fn a_repeated_uninteresting_mark_keeps_the_demotion_deadline() {
     prep.state.target_upstream_peers = 1;
     far_deadlines(&mut prep.state);
     prep.established = Some((peer, conn_id));
-    prep.uninteresting = Some((peer, conn_id, false));
+    prep.uninteresting = Some((peer, conn_id));
 
     let (mut running, _guards, _logs) = setup(&prep, PeerSelectionMsg::Tick);
     let deadline = ps_state(&running).demoted_until.get(&peer).copied();
@@ -543,7 +618,6 @@ fn a_repeated_uninteresting_mark_keeps_the_demotion_deadline() {
     performance.record_uninteresting(
         peer,
         conn_id,
-        true,
         ObservedAt::new(Duration::from_secs(SIM_INITIAL_CLOCK_SECS), start_in_era().relative_time),
     );
     drive_until(&mut running, sim_t0() + Duration::from_secs(1));
@@ -552,22 +626,6 @@ fn a_repeated_uninteresting_mark_keeps_the_demotion_deadline() {
     assert_eq!(wanted(&state, peer), MiniProtocolUse::Maintenance);
     assert_eq!(state.demoted_until.get(&peer).copied(), deadline);
     assert_eq!(set_local_uses(&running), vec![(peer, MiniProtocolUse::Maintenance)]);
-}
-
-#[test]
-fn an_uninteresting_mark_after_rollback_demotes_for_180s() {
-    let peer = TestPrep::peer("1.2.3.6:6");
-    let conn_id = ConnectionId::initial();
-    let mut prep = test_prep(&["1.2.3.6:6"]);
-    prep.state.target_upstream_peers = 1;
-    far_deadlines(&mut prep.state);
-    prep.established = Some((peer, conn_id));
-    prep.uninteresting = Some((peer, conn_id, true));
-
-    let (running, _guards, _logs) = setup(&prep, PeerSelectionMsg::Tick);
-    let state = ps_state(&running);
-    assert_eq!(wanted(&state, peer), MiniProtocolUse::Maintenance);
-    assert_eq!(state.demoted_until.get(&peer).copied(), Some(sim_t0() + UNINTERESTING_RETRY_AFTER_ROLLBACK));
 }
 
 #[test]
@@ -720,7 +778,7 @@ fn an_uninteresting_mark_for_a_gone_peer_does_nothing() {
     let mut prep = test_prep(&[]);
     prep.state.target_upstream_peers = 1;
     far_deadlines(&mut prep.state);
-    prep.uninteresting = Some((peer, ConnectionId::initial(), false));
+    prep.uninteresting = Some((peer, ConnectionId::initial()));
 
     let (running, _guards, _logs) = setup(&prep, PeerSelectionMsg::Tick);
     let state = ps_state(&running);
@@ -759,7 +817,15 @@ fn a_repeated_close_leaves_the_refill_dial_in_flight() {
     let peer = TestPrep::peer("1.1.1.1:1");
     let at = ObservedAt::new(Duration::from_secs(SIM_INITIAL_CLOCK_SECS), start_in_era().relative_time);
     let mut closes = BTreeMap::new();
-    closes.insert(peer, DialOutcome::Closed { at, reason: CloseReason::BearerEnded });
+    closes.insert(
+        peer,
+        DialOutcome::Closed {
+            at,
+            reason: CloseReason::BearerEnded,
+            conn_id: ConnectionId::initial(),
+            uninteresting: false,
+        },
+    );
     let view = PeerView {
         generation: 1,
         connections: Vec::new(),
@@ -867,6 +933,42 @@ fn an_inbound_disconnect_clears_a_future_demotion_deadline() {
     let state = ps_state(&running);
     assert!(!state.inbound_peers.contains_key(&peer));
     assert!(!state.demoted_until.contains_key(&peer));
+    assert!(!state.dial_holdoff.contains_key(&PeerCandidate::from(peer)));
+}
+
+#[test]
+fn an_uninteresting_inbound_close_holds_the_peer_off() {
+    let peer = TestPrep::peer("3.3.3.3:3");
+    let next = TestPrep::peer("4.4.4.4:4");
+    let conn_id = ConnectionId::initial();
+    let at = ObservedAt::new(Duration::from_secs(SIM_INITIAL_CLOCK_SECS), start_in_era().relative_time);
+    let mut closes = BTreeMap::new();
+    closes.insert(peer, DialOutcome::Closed { at, reason: CloseReason::BearerEnded, conn_id, uninteresting: true });
+    let view = PeerView {
+        generation: 1,
+        connections: Vec::new(),
+        connect_failures: BTreeMap::new(),
+        closes,
+        uninteresting: Vec::new(),
+        idle_closes: Vec::new(),
+    };
+
+    let mut prep = test_prep(&["4.4.4.4:4"]);
+    prep.state.target_upstream_peers = 1;
+    let mut bearer = DesiredBearer::adopt(
+        &view_conn(peer, conn_id, ConnectionDirection::Inbound, MiniProtocolUse::Diffusion),
+        MiniProtocolUse::Diffusion,
+    );
+    bearer.local_use_sent_at = Some(sim_t0());
+    prep.state.inbound_peers.insert(peer, bearer);
+    far_deadlines(&mut prep.state);
+    prep.scripted_view = Some(view);
+
+    let (running, _guards, _logs) = setup(&prep, PeerSelectionMsg::Tick);
+    let state = ps_state(&running);
+    assert!(!state.inbound_peers.contains_key(&peer));
+    assert_eq!(state.dial_holdoff.get(&PeerCandidate::from(peer)).copied(), Some(sim_t0() + UNINTERESTING_RETRY));
+    assert_eq!(manager_sends(&running), vec![ManagerMessage::AddPeer(next)]);
 }
 
 #[test]

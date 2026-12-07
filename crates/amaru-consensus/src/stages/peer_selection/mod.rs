@@ -21,8 +21,10 @@
 //! and runs a full round when that view changed, a deadline is due, or thirty seconds have passed
 //! since the last full round. An eviction deadline every five minutes enqueues one bounded
 //! retention batch and does not wait for the worker to finish it. A mark for a live Using bearer
-//! sets Maintenance until its deadline. A bearer that is cold on both sides closes at once when
-//! it is not duplex, and thirty seconds after both sides go cold when it is.
+//! sets Maintenance until its deadline. A close of a bearer that reported no intersection holds
+//! that peer, and the name it was dialled under, off for two minutes. A bearer that is cold on
+//! both sides closes at once when it is not duplex, and thirty seconds after both sides go cold
+//! when it is.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -56,10 +58,11 @@ const CHURN_INTERVAL_FUZZ: Duration = Duration::from_secs(600);
 const CHURN_FRACTION_PERCENT: usize = 20;
 /// After clean churn, the bearer stays; do not re-promote for this long.
 pub(crate) const CHURN_REPROMOTE_DELAY: Duration = Duration::from_secs(10);
-/// Retry Using after no intersection (not hostility).
+/// Retry Using after no usable intersection (which is not hostility).
+///
+/// A bearer that reported no intersection is held off for this long when it closes, whether
+/// or not selection had adopted it, including the name it was resolved from.
 pub(crate) const UNINTERESTING_RETRY: Duration = Duration::from_secs(120);
-/// Retry Using after a rollback past the intersection.
-const UNINTERESTING_RETRY_AFTER_ROLLBACK: Duration = Duration::from_secs(180);
 /// After a connect failure or a lost dial, do not dial that peer again until this elapses.
 /// Starting a dial, adopting it, or seeing the bearer close does not set this hold-off.
 const DIAL_HOLDOFF: Duration = Duration::from_secs(2);
@@ -368,8 +371,15 @@ impl PeerSelection {
         true
     }
 
-    fn hold_dial_many(&mut self, peer: Peer, also: impl IntoIterator<Item = PeerCandidate>, now: Instant) {
-        let until = now + DIAL_HOLDOFF;
+    /// Hold `peer` and `also` until `now + hold`. A later call keeps the further deadline.
+    fn hold_dial_many(
+        &mut self,
+        peer: Peer,
+        also: impl IntoIterator<Item = PeerCandidate>,
+        now: Instant,
+        hold: Duration,
+    ) {
+        let until = now + hold;
         self.push_dial_holdoff(PeerCandidate::from(peer), until);
         for candidate in also {
             self.push_dial_holdoff(candidate, until);
@@ -403,13 +413,34 @@ impl PeerSelection {
 
     /// First sight of a close at or after `since`. A close already applied does not count again
     /// unless it is strictly newer.
-    fn close_instant_to_apply(&self, view: Option<&PeerView>, peer: Peer, since: Instant) -> Option<Instant> {
-        let DialOutcome::Closed { at, .. } = view?.closes.get(&peer).copied()?;
+    ///
+    /// The connection id and the uninteresting flag come from the close itself. The mark is
+    /// dropped when the bearer goes, so a later view no longer carries it.
+    fn close_to_apply(
+        &self,
+        view: Option<&PeerView>,
+        peer: Peer,
+        since: Instant,
+    ) -> Option<(Instant, ConnectionId, bool)> {
+        let DialOutcome::Closed { at, conn_id, uninteresting, .. } = view?.closes.get(&peer).copied()?;
         let at = observed_instant(at);
         if self.applied_close.get(&peer).is_some_and(|applied| at <= *applied) {
             return None;
         }
-        (at >= since).then_some(at)
+        (at >= since).then_some((at, conn_id, uninteresting))
+    }
+
+    /// The latest close of `peer` is this bearer, and it had reported no intersection.
+    fn close_recorded_uninteresting(&self, view: &PeerView, peer: Peer, conn_id: ConnectionId) -> bool {
+        matches!(
+            view.closes.get(&peer).copied(),
+            Some(DialOutcome::Closed { conn_id: closed, uninteresting: true, .. }) if closed == conn_id
+        )
+    }
+
+    fn hold_uninteresting_close(&mut self, peer: Peer, now: Instant) {
+        let names = self.related_candidates(peer);
+        self.hold_dial_many(peer, names, now, UNINTERESTING_RETRY);
     }
 
     fn related_candidates(&self, peer: Peer) -> Vec<PeerCandidate> {
@@ -710,14 +741,26 @@ impl PeerSelection {
                 continue;
             }
             // A close at or after the dial is the bearer ending, not a failed connect.
-            // Apply each close once, clear any hold-off, and let the round refill.
+            // Apply each close once. An uninteresting bearer is held off, including the name
+            // it was dialled under; any other close clears hold-off so the round can refill.
+            // This dial was never adopted, so reconcile will not emit `disconnected` for it.
             // A dial started after that application is cancelled only by a strictly newer close.
-            if let Some(at) = self.close_instant_to_apply(view, peer, since) {
+            if let Some((at, conn_id, uninteresting)) = self.close_to_apply(view, peer, since) {
                 self.applied_close.insert(peer, at);
-                self.clear_dial_holdoff(peer, &candidate);
+                if uninteresting {
+                    self.hold_uninteresting_close(peer, now);
+                } else {
+                    self.clear_dial_holdoff(peer, &candidate);
+                }
                 self.outbound_peers.remove(&peer);
                 self.unbind_peer(&peer);
                 self.demoted_until.remove(&peer);
+                debug!(
+                    protocols::peer_selection::peer::DISCONNECTED,
+                    peer,
+                    conn_id = conn_id.as_u64(),
+                    direction = ConnectionDirection::Outbound,
+                );
                 continue;
             }
             let failed = view
@@ -727,7 +770,7 @@ impl PeerSelection {
                 let names = self.related_candidates(peer);
                 self.outbound_peers.remove(&peer);
                 self.unbind_peer(&peer);
-                self.hold_dial_many(peer, names, now);
+                self.hold_dial_many(peer, names, now, DIAL_HOLDOFF);
             }
         }
     }
@@ -751,15 +794,17 @@ impl PeerSelection {
             .map(|(peer, bearer)| (*peer, bearer.id))
             .collect();
         for (peer, conn_id) in dropped_in {
+            if self.close_recorded_uninteresting(view, peer, conn_id) {
+                self.hold_uninteresting_close(peer, now);
+            }
             self.inbound_peers.remove(&peer);
             self.demoted_until.remove(&peer);
-            let _span = debug_span!(
+            debug!(
                 protocols::peer_selection::peer::DISCONNECTED,
                 peer,
                 conn_id = conn_id.as_u64(),
                 direction = ConnectionDirection::Inbound,
-            )
-            .entered();
+            );
         }
         let dropped_out: Vec<(Peer, ConnectionId)> = self
             .outbound_peers
@@ -770,16 +815,18 @@ impl PeerSelection {
             })
             .collect();
         for (peer, conn_id) in dropped_out {
+            if self.close_recorded_uninteresting(view, peer, conn_id) {
+                self.hold_uninteresting_close(peer, now);
+            }
             self.outbound_peers.remove(&peer);
             self.unbind_peer(&peer);
             self.demoted_until.remove(&peer);
-            let _span = debug_span!(
+            debug!(
                 protocols::peer_selection::peer::DISCONNECTED,
                 peer,
                 conn_id = conn_id.as_u64(),
                 direction = ConnectionDirection::Outbound,
-            )
-            .entered();
+            );
         }
 
         for conn in &view.connections {
@@ -811,7 +858,6 @@ impl PeerSelection {
     /// Demote a live bearer named by a mark. A missing bearer, or one already in Maintenance, is ignored.
     fn apply_uninteresting(&mut self, marks: &[UninterestingMark], now: Instant) {
         for mark in marks {
-            let delay = if mark.after_rollback { UNINTERESTING_RETRY_AFTER_ROLLBACK } else { UNINTERESTING_RETRY };
             {
                 let Some(bearer) = self.bearer_mut(mark.peer, mark.conn_id) else {
                     continue;
@@ -823,7 +869,7 @@ impl PeerSelection {
             }
             let peer = mark.peer;
             let conn_id = mark.conn_id;
-            self.demoted_until.insert(peer, now + delay);
+            self.demoted_until.insert(peer, now + UNINTERESTING_RETRY);
             let reason = "uninteresting";
             info!(protocols::peer_selection::peer::DEMOTED, peer, conn_id = conn_id.as_u64(), reason);
         }
