@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Bytes, ToBytes, cbor};
+use crate::{Bytes, cbor};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, cbor::Encode, cbor::Decode)]
 #[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
@@ -28,13 +28,6 @@ impl<const V: usize> PlutusScript<V> {
         let mut decoder = cbor::Decoder::new(&self.0);
         let payload = decoder.bytes()?;
         Ok((payload, self.0.len() - decoder.position()))
-    }
-}
-
-/// Unwrap the CBOR bytestring envelope to get the raw flat-encoded program bytes.
-impl<const V: usize> ToBytes for PlutusScript<V> {
-    fn to_bytes(&self) -> Result<&[u8], cbor::decode::Error> {
-        self.unwrap_envelope().map(|(payload, _)| payload)
     }
 }
 

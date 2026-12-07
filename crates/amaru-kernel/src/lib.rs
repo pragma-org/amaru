@@ -36,8 +36,8 @@ pub use hasher::Hasher;
 mod traits;
 pub use traits::{
     AsHash, AsIndex, AsShelley, HasExUnits, HasLovelace, HasMajorVersion, HasOwnership, HasScriptHash,
-    HasTransactionId, IsHeader, ToBytes, as_hash, as_index, as_shelley, has_ex_units, has_lovelace, has_major_version,
-    has_ownership, has_script_hash, has_transaction_id, is_header, to_bytes,
+    HasTransactionId, IsHeader, as_hash, as_index, as_shelley, has_ex_units, has_lovelace, has_major_version,
+    has_ownership, has_script_hash, has_transaction_id, is_header,
 };
 
 mod data_structures;
