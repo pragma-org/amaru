@@ -84,25 +84,43 @@ impl HistoricalSnapshot {
         Ok(Self { chunk_size, through, locations, digests })
     }
 
+    /// Number of immutable chunks in the import range, including the bootstrap point's chunk.
+    pub fn chunk_count(&self) -> u64 {
+        self.chunk_size.chunk_for_slot(self.through.slot_or_default()) + 1
+    }
+
     /// Verify that the snapshot contains the bootstrap point, then stream verified blocks in chain order.
     /// Create and consume the iterator on a blocking thread. Only the current chunk is held in memory.
     pub fn into_blocks(self) -> Result<impl Iterator<Item = Result<(NetworkPoint, Vec<u8>)>>> {
+        self.into_blocks_with_progress(|| {})
+    }
+
+    /// Like [`Self::into_blocks`], with a callback after each import chunk is downloaded and its
+    /// files are verified. The initial download to check the bootstrap point is excluded.
+    pub fn into_blocks_with_progress(
+        self,
+        mut on_chunk_downloaded: impl FnMut(),
+    ) -> Result<impl Iterator<Item = Result<(NetworkPoint, Vec<u8>)>>> {
         let http = Client::builder().build()?;
         let chunk_size = self.chunk_size;
         let through = self.through;
-        let through_chunk = chunk_size.chunk_for_slot(through.slot_or_default());
+        let chunk_count = self.chunk_count();
         let read_chunk = move |chunk| {
             let (blocks, secondary) = self.download_chunk(&http, chunk)?;
             read_buffered_chunk(chunk, blocks, &secondary)
         };
-        let target = verify_indexed_blocks(read_chunk(through_chunk)?, chunk_size)
+        let target = verify_indexed_blocks(read_chunk(chunk_count - 1)?, chunk_size)
             .find(|block| match block {
                 Ok((point, _)) => through.matches_network_point(*point),
                 Err(_) => true,
             })
             .transpose()?;
         ensure!(target.is_some(), "bootstrap point {through} was not found in the Mithril snapshot");
-        let chunks = iter_indexed_chunks(0..=through_chunk, read_chunk);
+        let chunks = iter_indexed_chunks(0..chunk_count, move |chunk| {
+            let blocks = read_chunk(chunk)?;
+            on_chunk_downloaded();
+            Ok(blocks)
+        });
         Ok(verify_indexed_blocks(chunks, chunk_size))
     }
 

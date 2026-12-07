@@ -15,7 +15,7 @@
 use std::path::PathBuf;
 
 use amaru_bootstrap::{BootstrapObserver, BootstrapProgress};
-use amaru_kernel::{HeaderHash, NetworkName, Point, RawBlock};
+use amaru_kernel::{NetworkName, Point};
 use amaru_ledger::store::ReadStore;
 use amaru_mithril::HistoricalSnapshot;
 use amaru_ouroboros::BaseReadChainStore;
@@ -35,10 +35,6 @@ impl Drop for Progress {
 
 impl BootstrapObserver for Progress {
     fn on_progress(&self, _: BootstrapProgress) {}
-
-    fn on_historical_block(&self, _: HeaderHash, _: &RawBlock) {
-        self.bar.increment();
-    }
 }
 
 pub(super) async fn bootstrap(network: NetworkName, chain_dir: PathBuf, ledger_dir: PathBuf) -> anyhow::Result<()> {
@@ -59,15 +55,16 @@ pub(super) async fn bootstrap(network: NetworkName, chain_dir: PathBuf, ledger_d
         Ok::<_, anyhow::Error>((store, through))
     })
     .await??;
+    let snapshot = HistoricalSnapshot::fetch(network, through).await?;
     let observer = Progress {
         bar: TerminalProgressBar::new(
-            0_u64,
-            "{spinner:.green} Downloading and importing historical blocks {human_pos} ({per_sec})",
+            snapshot.chunk_count(),
+            "{spinner:.green} Downloading historical blocks {bar:40.green} [{human_pos}/{human_len} chunks] ({eta} remaining)",
         ),
     };
-    let snapshot = HistoricalSnapshot::fetch(network, through).await?;
     tokio::task::spawn_blocking(move || {
-        amaru_bootstrap::bootstrap::import_historical_blocks(&store, snapshot.into_blocks()?, through, &observer)
+        let blocks = snapshot.into_blocks_with_progress(|| observer.bar.increment())?;
+        amaru_bootstrap::bootstrap::import_historical_blocks(&store, blocks, through, &observer)
     })
     .await?
 }
