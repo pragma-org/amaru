@@ -166,9 +166,12 @@ pub struct Args {
 
     /// Upstream peer addresses to synchronize from.
     ///
-    /// This option can be specified multiple times to connect to multiple peers.
+    /// Each address is kept connected and is not counted toward `--peers-max-upstream`.
+    /// A connection that negotiates full duplex is used in both directions. A one-way
+    /// connection is kept and paired with an outbound dial.
     ///
-    /// If not specified, defaults to the network-specific bootstrap peer.
+    /// This option can be specified multiple times to connect to multiple peers.
+    /// A `static!n` term in `--peers-mix` keeps only the first `n` addresses.
     #[arg(
         long,
         value_name = amaru::value_names::ENDPOINT,
@@ -226,7 +229,10 @@ pub struct Args {
     )]
     peers_max_downstream: usize,
 
-    /// The maximum number of upstream peers to connect to.
+    /// The maximum number of dynamically selected upstream peers.
+    ///
+    /// `--peer` addresses are not included. `0` selects no dynamic peers and still
+    /// connects the configured `--peer` list.
     #[arg(
         long,
         value_name = amaru::value_names::UINT,
@@ -288,11 +294,12 @@ pub struct Args {
 
     /// Using-slot mix formula (floors `!n`, weights `~n`, (optional) half-lives `@Nd`).
     ///
-    /// Sources: `static`, `shared`, `snapshot`, `ledger`, and `inbound` (duplex inbound
-    /// connections promoted to Using). Leaving a source out disables it; unused slots spill
-    /// to remaining sources in declaration order.
+    /// Sources: `shared`, `snapshot`, `ledger`, and `inbound` (duplex inbound
+    /// connections promoted to Using). A `static` term is accepted and ignored for
+    /// allotment; `static!n` discards `--peer` addresses beyond the nth. Leaving a source
+    /// out disables it; unused slots spill to remaining sources in declaration order.
     ///
-    /// Example: `@12h, static!2, inbound~6, shared~6, snapshot~8, ledger~4@48h` (naked `@12h` is the default half-life for following sources)
+    /// Example: `@12h, inbound~6, shared~6, snapshot~8, ledger~4@48h` (naked `@12h` is the default half-life for following sources)
     #[arg(
         long,
         value_name = amaru::value_names::PEERS_MIX,

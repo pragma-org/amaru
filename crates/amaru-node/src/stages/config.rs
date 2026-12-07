@@ -56,7 +56,7 @@ pub struct Config {
     pub peer_snapshot_unresolved: BTreeSet<PeerCandidate>,
     pub target_upstream_peers: usize,
     pub target_downstream_peers: usize,
-    /// Outbound source mix formula (EDR-031); default prefers static floor then shared/snapshot/ledger.
+    /// Dynamic outbound mix (EDR-031). Configured `--peer` addresses are outside this formula.
     pub peer_mix: PeerMix,
     pub network_magic: NetworkMagic,
     pub listen_address: String,

@@ -98,6 +98,7 @@ Run `make help` for all targets.
 - Avoid primitive obsession: use newtypes for domain concepts (Slot, Point, NetworkPoint, Peer, Hash, etc.)
 - Newtypes: #[derive(...)] #[repr(transparent)] pub struct Slot(u64); with private field
 - Implement: Debug, Clone, Copy (if applicable), PartialEq/Eq/Ord, Display, Serialize/Deserialize, CBOR Encode/Decode
+- Pure-stage stage state is serialized only for the in-process trace buffer and simulation. It is not a compatibility surface. Do not add `#[serde(default)]` (or a similar fallback) so an older stage snapshot still deserializes. A new field is required.
 - Validation in constructors or From impls
 - Naming: snake_case for vars/fns, UpperCamel for types, descriptive
 - Use amaru_kernel types where possible (Header, Point, NetworkPoint, EraName, etc.)

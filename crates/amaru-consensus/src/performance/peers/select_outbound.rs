@@ -268,27 +268,43 @@ pub fn select_outbound_from(inputs: &OutboundInputs, params: &SelectOutboundPara
         let Some(source) = inputs.sources.iter().find(|source| source.source == entry.source) else {
             continue;
         };
-        let candidates: Vec<&OutboundCandidateInput> =
-            source.candidates.iter().filter(|input| !already.contains(&input.candidate)).collect();
-        if candidates.is_empty() {
-            continue;
-        }
-        let weights = candidates
-            .iter()
-            .map(|input| {
-                let (score, weight) = outbound_weight(&input.score, params.now);
-                OutboundWeight { candidate: input.candidate.clone(), score, weight }
-            })
-            .collect();
         // One bucket at a time, starting at the best score. Malus moves a peer into a worse
         // bucket or lowers its weight inside the bucket. It does not drop the peer while a
         // slot is still open.
-        for candidate in fill_by_worsening_score(&mut rng, weights, n) {
-            already.insert(candidate.clone());
+        for candidate in take_from_source(&mut rng, source, &mut already, n, params.now) {
             picked.push(OutboundPick { candidate, origin: entry.source });
         }
     }
     SelectUsing { inbound, outbound: picked }
+}
+
+fn take_from_source(
+    rng: &mut StdRng,
+    source: &OutboundSourceInputs,
+    already: &mut BTreeSet<PeerCandidate>,
+    n: usize,
+    now: Instant,
+) -> Vec<PeerCandidate> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let candidates: Vec<&OutboundCandidateInput> =
+        source.candidates.iter().filter(|input| !already.contains(&input.candidate)).collect();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let weights = candidates
+        .iter()
+        .map(|input| {
+            let (score, weight) = outbound_weight(&input.score, now);
+            OutboundWeight { candidate: input.candidate.clone(), score, weight }
+        })
+        .collect();
+    let picked = fill_by_worsening_score(rng, weights, n);
+    for candidate in &picked {
+        already.insert(candidate.clone());
+    }
+    picked
 }
 
 fn outbound_weight(input: &OutboundScoreInput, now: Instant) -> (f64, f64) {

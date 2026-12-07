@@ -14,7 +14,10 @@
 
 #![expect(clippy::wildcard_enum_match_arm)]
 
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
+};
 
 use amaru_kernel::{NetworkMagic, PREPROD_ERA_HISTORY, Peer};
 use amaru_metrics::{
@@ -60,6 +63,10 @@ fn harness() -> Harness {
 }
 
 fn harness_with(config: ManagerConfig) -> Harness {
+    harness_with_static(config, BTreeSet::new())
+}
+
+fn harness_with_static(config: ManagerConfig, static_peers: BTreeSet<Peer>) -> Harness {
     let _guards = {
         let mut guards = super::register_deserializers::<()>();
         guards.extend(crate::peer_tracking_effects::register_deserializers());
@@ -90,7 +97,8 @@ fn harness_with(config: ManagerConfig) -> Harness {
             Arc::new(PREPROD_ERA_HISTORY.clone()),
             StageRef::blackhole(),
             StageRef::blackhole(),
-        ),
+        )
+        .with_static_peers(static_peers),
     );
     let rt = Runtime::new().expect("runtime");
     let mut running = network.run(rt.handle());
@@ -544,6 +552,43 @@ fn replaced_inbound_death_after_the_outbound_slot_moves_is_not_a_failed_dial() {
     assert_eq!(sim.recorder.closed().len(), 2);
     let state = sim.running.get_state(&sim.manager).expect("manager idle");
     assert_eq!(state.peers[&peer].inbound, Some(replaced_by));
+}
+
+#[test]
+fn a_static_inbound_is_kept_when_the_soft_limit_is_full() {
+    let static_peer = Peer::for_test(7000);
+    let mut sim = harness_with_static(ManagerConfig::default().with_max_inbound(1), BTreeSet::from([static_peer]));
+    virtual_children(&mut sim);
+    let ids = id_n(3);
+    let kept = (Peer::for_test(7001), ids[0]);
+    let refused = (Peer::for_test(7002), ids[2]);
+
+    sim.running.enqueue_msg(
+        &sim.manager,
+        [
+            ManagerMessage::Accepted(kept.0, kept.1),
+            handshake(kept.0, StageRef::blackhole(), kept.1, Role::Responder, false),
+        ],
+    );
+    sim.running.run(Run::skip_and_resolve()).assert_idle();
+    assert_eq!(sim.recorder.established().len(), 1);
+
+    sim.running.enqueue_msg(
+        &sim.manager,
+        [
+            ManagerMessage::Accepted(static_peer, ids[1]),
+            handshake(static_peer, StageRef::blackhole(), ids[1], Role::Responder, false),
+            ManagerMessage::Accepted(refused.0, refused.1),
+            handshake(refused.0, sim.extra.clone(), refused.1, Role::Responder, false),
+        ],
+    );
+    sim.running.run(Run::skip_and_resolve()).assert_idle();
+    assert!(
+        sim.recorder.established().iter().any(|(record, _)| record.conn_id == ids[1] && record.peer == static_peer),
+        "a static peer above the soft limit is a kept inbound"
+    );
+    assert!(sim.extra_rx.drain().next().is_none(), "past the hard limit no stage is started");
+    assert_eq!(sim.recorder.established().len(), 2);
 }
 
 #[test]

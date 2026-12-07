@@ -164,7 +164,10 @@ fn setup_preload_with_mode(
         guards,
         |mut network| {
             let ps = network.stage("ps", stage);
-            let ps = network.wire_up(ps, prep.state.clone());
+            let mut state = prep.state.clone();
+            state.static_candidates.extend(prep.static_peers.iter().copied().map(PeerCandidate::from));
+            state.static_candidates.extend(prep.extra_static.iter().cloned());
+            let ps = network.wire_up(ps, state);
             network.preload(&ps, messages).unwrap();
             network
         },

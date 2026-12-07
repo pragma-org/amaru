@@ -15,6 +15,8 @@
 //! Admin `peer-mix` formula: floors, proportional weights, per-source malus half-lives.
 //!
 //! `inbound` is a Using-slot group filled by promoting duplex inbound connections.
+//! A `static` term is parsed and then kept off the allotment list. Its `!n` floor caps how
+//! many configured peers are kept, and its `@` duration is their malus half-life.
 //!
 //! A comma-separated token that is only `@duration` (no source name) sets the default
 //! half-life for **following** entries until another naked `@…` appears. Per-entry `@…`
@@ -26,8 +28,13 @@ use std::{collections::BTreeMap, fmt, str::FromStr, time::Duration};
 
 use thiserror::Error;
 
-/// Default formula shipped with the node (static floor, then inbound / shared / snapshot / ledger).
-pub const DEFAULT_PEERS_MIX: &str = "static!2@15m, inbound~6, shared~6, snapshot~3@1h, ledger~3@24h";
+/// Default formula shipped with the node (inbound / shared / snapshot / ledger).
+///
+/// Configured `--peer` addresses are not a mix source. They are always connected.
+pub const DEFAULT_PEERS_MIX: &str = "inbound~6, shared~6, snapshot~3@1h, ledger~3@24h";
+
+/// Malus half-life for a configured peer when the formula has no `static` term.
+pub const STATIC_MALUS_HALF_LIFE: Duration = Duration::from_secs(15 * 60);
 
 /// Initial running half-life before any naked `@…` token (and fallback when none is set).
 pub const DEFAULT_MALUS_HALF_LIFE: Duration = Duration::from_secs(6 * 60 * 60);
@@ -77,6 +84,25 @@ impl fmt::Display for PeerSource {
     }
 }
 
+/// A parsed `static` term, after it has been removed from slot allotment.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StaticTerm {
+    /// `Some(n)` when the formula wrote `!n`. No `!` keeps every configured peer.
+    pub limit: Option<u32>,
+    /// Malus half-life from this term's `@` duration, or the running default when `@` is absent.
+    pub half_life: Duration,
+}
+
+impl fmt::Display for StaticTerm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("static")?;
+        if let Some(limit) = self.limit {
+            write!(f, "!{limit}")?;
+        }
+        write!(f, "@{}", format_duration(self.half_life))
+    }
+}
+
 /// One term in a peer-mix formula.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MixEntry {
@@ -94,6 +120,8 @@ pub struct MixEntry {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PeerMix {
     entries: Vec<MixEntry>,
+    /// Present when the formula contained `static`. Not used for slot allotment.
+    static_term: Option<StaticTerm>,
 }
 
 impl Default for PeerMix {
@@ -101,12 +129,12 @@ impl Default for PeerMix {
         // Keep in sync with [`DEFAULT_PEERS_MIX`].
         Self {
             entries: vec![
-                MixEntry { source: PeerSource::Static, floor: 2, weight: 1, half_life: Duration::from_secs(15 * 60) },
                 MixEntry { source: PeerSource::Inbound, floor: 0, weight: 6, half_life: DEFAULT_MALUS_HALF_LIFE },
                 MixEntry { source: PeerSource::Shared, floor: 0, weight: 6, half_life: Duration::from_secs(6 * 3600) },
                 MixEntry { source: PeerSource::Snapshot, floor: 0, weight: 3, half_life: Duration::from_secs(3600) },
                 MixEntry { source: PeerSource::Ledger, floor: 0, weight: 3, half_life: Duration::from_secs(24 * 3600) },
             ],
+            static_term: None,
         }
     }
 }
@@ -116,6 +144,37 @@ impl PeerMix {
         &self.entries
     }
 
+    /// The `static` term, when the formula contained one.
+    pub fn static_term(&self) -> Option<&StaticTerm> {
+        self.static_term.as_ref()
+    }
+
+    /// `!n` on the `static` term. `None` when the term is absent or wrote no floor.
+    pub fn static_limit(&self) -> Option<u32> {
+        self.static_term.as_ref().and_then(|term| term.limit)
+    }
+
+    /// Half-life from the `static` term. `None` when the formula has no such term.
+    pub fn static_half_life(&self) -> Option<Duration> {
+        self.static_term.as_ref().map(|term| term.half_life)
+    }
+
+    /// Drop configured peers past an explicit `static!n`, keeping earlier addresses.
+    ///
+    /// Returns how many were dropped. No floor, or a floor that already covers the list, drops none.
+    pub fn trim_static_list<T>(&self, peers: &mut Vec<T>) -> usize {
+        let Some(limit) = self.static_limit() else {
+            return 0;
+        };
+        let limit = limit as usize;
+        if peers.len() <= limit {
+            return 0;
+        }
+        let dropped = peers.len() - limit;
+        peers.truncate(limit);
+        dropped
+    }
+
     pub fn parse(s: &str) -> Result<Self, PeerMixParseError> {
         let s = s.trim();
         if s.is_empty() {
@@ -123,6 +182,7 @@ impl PeerMix {
         }
         let mut entries = Vec::new();
         let mut seen = BTreeMap::new();
+        let mut static_term = None;
         // Running default half-life for entries that omit `@…`. Updated by naked `@duration` tokens.
         let mut running_half_life = DEFAULT_MALUS_HALF_LIFE;
         for (part_idx, part) in s.split(',').enumerate() {
@@ -134,7 +194,7 @@ impl PeerMix {
                 running_half_life = default_hl;
                 continue;
             }
-            let entry = parse_entry(part, part_idx, running_half_life)?;
+            let (entry, floor_explicit) = parse_entry(part, part_idx, running_half_life)?;
             if let Some(prev) = seen.insert(entry.source, part_idx) {
                 return Err(PeerMixParseError::DuplicateSource {
                     name: entry.source.to_string(),
@@ -142,12 +202,18 @@ impl PeerMix {
                     second: part_idx,
                 });
             }
+            if entry.source == PeerSource::Static {
+                // The term stays out of allotment. `!n` caps the configured peer list later.
+                static_term =
+                    Some(StaticTerm { limit: floor_explicit.then_some(entry.floor), half_life: entry.half_life });
+                continue;
+            }
             entries.push(entry);
         }
-        if entries.is_empty() {
+        if entries.is_empty() && static_term.is_none() {
             return Err(PeerMixParseError::Empty);
         }
-        Ok(Self { entries })
+        Ok(Self { entries, static_term })
     }
 
     /// How many new Using slots to take from each source for `open` free slots.
@@ -207,10 +273,16 @@ impl FromStr for PeerMix {
 
 impl fmt::Display for PeerMix {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, e) in self.entries.iter().enumerate() {
-            if i > 0 {
+        let mut first = true;
+        if let Some(term) = &self.static_term {
+            write!(f, "{term}")?;
+            first = false;
+        }
+        for e in &self.entries {
+            if !first {
                 f.write_str(", ")?;
             }
+            first = false;
             write!(f, "{}", e.source)?;
             if e.floor > 0 {
                 write!(f, "!{}", e.floor)?;
@@ -270,7 +342,7 @@ fn parse_naked_half_life(part: &str, index: usize) -> Result<Option<Duration>, P
     Ok(Some(d))
 }
 
-fn parse_entry(part: &str, index: usize, running_half_life: Duration) -> Result<MixEntry, PeerMixParseError> {
+fn parse_entry(part: &str, index: usize, running_half_life: Duration) -> Result<(MixEntry, bool), PeerMixParseError> {
     // name [ !floor ] [ ~weight ] [ @duration ]
     let bytes = part.as_bytes();
     let mut i = 0;
@@ -285,6 +357,7 @@ fn parse_entry(part: &str, index: usize, running_half_life: Duration) -> Result<
         PeerSource::parse(name).ok_or_else(|| PeerMixParseError::UnknownSource { name: name.to_string(), index })?;
 
     let mut floor = 0u32;
+    let mut floor_explicit = false;
     let mut weight: Option<u32> = None;
     let mut half_life = running_half_life;
     let mut rest = part[i..].trim_start();
@@ -299,6 +372,7 @@ fn parse_entry(part: &str, index: usize, running_half_life: Duration) -> Result<
                     detail: "expected integer after '!'".into(),
                 })?;
                 floor = n;
+                floor_explicit = true;
                 rest = next.trim_start();
             }
             '~' => {
@@ -327,7 +401,7 @@ fn parse_entry(part: &str, index: usize, running_half_life: Duration) -> Result<
         }
     }
 
-    Ok(MixEntry { source, floor, weight: weight.unwrap_or(1), half_life })
+    Ok((MixEntry { source, floor, weight: weight.unwrap_or(1), half_life }, floor_explicit))
 }
 
 fn take_u32(s: &str) -> Option<(u32, &str)> {
@@ -435,12 +509,11 @@ mod tests {
     #[test]
     fn default_formula_parses() {
         let m = PeerMix::default();
-        assert_eq!(m.entries().len(), 5);
-        assert_eq!(m.entries()[0].source, PeerSource::Static);
-        assert_eq!(m.entries()[0].floor, 2);
-        assert_eq!(m.entries()[1].source, PeerSource::Inbound);
+        assert!(m.static_term().is_none());
+        assert_eq!(m.entries().len(), 4);
+        assert_eq!(m.entries()[0].source, PeerSource::Inbound);
+        assert_eq!(m.entries()[0].weight, 6);
         assert_eq!(m.entries()[1].weight, 6);
-        assert_eq!(m.entries()[2].weight, 6);
 
         let def = PeerMix::parse(DEFAULT_PEERS_MIX).unwrap();
         assert_eq!(m, def);
@@ -449,28 +522,32 @@ mod tests {
     #[test]
     fn parse_weights_and_decay() {
         let m = PeerMix::parse("static!2@2h, shared~6@6h, ledger~0").unwrap();
-        assert_eq!(m.entries()[0].half_life, Duration::from_secs(2 * 3600));
-        assert_eq!(m.entries()[2].weight, 0);
+        assert_eq!(m.static_half_life(), Some(Duration::from_secs(2 * 3600)));
+        assert_eq!(m.static_limit(), Some(2));
+        assert_eq!(m.static_term().unwrap().to_string(), "static!2@2h");
+        assert_eq!(m.entries()[0].source, PeerSource::Shared);
+        assert_eq!(m.entries()[1].weight, 0);
         // No `@` and no preceding naked default ⇒ built-in 6h default applied at parse.
-        assert_eq!(m.entries()[2].half_life, DEFAULT_MALUS_HALF_LIFE);
+        assert_eq!(m.entries()[1].half_life, DEFAULT_MALUS_HALF_LIFE);
     }
 
     #[test]
     fn naked_half_life_sets_default_for_following_entries() {
         let m = PeerMix::parse("@12h, static!2, shared~6, ledger~4@48h").unwrap();
-        assert_eq!(m.entries().len(), 3);
+        assert_eq!(m.entries().len(), 2);
+        assert_eq!(m.static_half_life(), Some(Duration::from_secs(12 * 3600)));
         assert_eq!(m.entries()[0].half_life, Duration::from_secs(12 * 3600));
-        assert_eq!(m.entries()[1].half_life, Duration::from_secs(12 * 3600));
         // Per-entry `@` overrides the running default for that entry only.
-        assert_eq!(m.entries()[2].half_life, Duration::from_secs(48 * 3600));
+        assert_eq!(m.entries()[1].half_life, Duration::from_secs(48 * 3600));
     }
 
     #[test]
     fn naked_half_life_can_change_mid_formula() {
         let m = PeerMix::parse("static!1, @2h, shared~1, @1d, ledger~1").unwrap();
-        assert_eq!(m.entries()[0].half_life, DEFAULT_MALUS_HALF_LIFE);
-        assert_eq!(m.entries()[1].half_life, Duration::from_secs(2 * 3600));
-        assert_eq!(m.entries()[2].half_life, Duration::from_secs(24 * 3600));
+        assert_eq!(m.static_half_life(), Some(DEFAULT_MALUS_HALF_LIFE));
+        assert_eq!(m.static_limit(), Some(1));
+        assert_eq!(m.entries()[0].half_life, Duration::from_secs(2 * 3600));
+        assert_eq!(m.entries()[1].half_life, Duration::from_secs(24 * 3600));
     }
 
     #[test]
@@ -486,17 +563,39 @@ mod tests {
 
     #[test]
     fn allot_floors_then_weights() {
-        let m = PeerMix::parse("static!2, shared~1, ledger~1").unwrap();
+        let m = PeerMix::parse("shared!2, ledger~1").unwrap();
         let mut elig = BTreeMap::new();
-        elig.insert(PeerSource::Static, 10);
         elig.insert(PeerSource::Shared, 10);
         elig.insert(PeerSource::Ledger, 10);
         let got = m.allot(6, &elig);
-        // floors: static 2; remainder 4 split by weights (static default ~1, shared~1, ledger~1)
-        // → base +1 each and +1 remainder to static ⇒ static 4, shared 1, ledger 1
-        assert_eq!(got.get(&PeerSource::Static).copied().unwrap_or(0), 4);
-        assert_eq!(got.get(&PeerSource::Shared).copied().unwrap_or(0), 1);
-        assert_eq!(got.get(&PeerSource::Ledger).copied().unwrap_or(0), 1);
+        // floor: shared 2; remainder 4 split by weights (shared default ~1, ledger~1) → 2 each
+        // ⇒ shared 4, ledger 2
+        assert_eq!(got.get(&PeerSource::Shared).copied().unwrap_or(0), 4);
+        assert_eq!(got.get(&PeerSource::Ledger).copied().unwrap_or(0), 2);
+    }
+
+    #[test]
+    fn static_floor_is_a_list_cap_not_an_allotment() {
+        let m = PeerMix::parse("static!2, shared~1").unwrap();
+        let mut elig = BTreeMap::new();
+        elig.insert(PeerSource::Static, 10);
+        elig.insert(PeerSource::Shared, 10);
+        let got = m.allot(6, &elig);
+        assert_eq!(got.get(&PeerSource::Static).copied().unwrap_or(0), 0);
+        assert_eq!(got.get(&PeerSource::Shared).copied().unwrap_or(0), 6);
+        let mut peers = vec!["a", "b", "c", "d", "e"];
+        assert_eq!(m.trim_static_list(&mut peers), 3);
+        assert_eq!(peers, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn static_weight_without_floor_keeps_every_address() {
+        let m = PeerMix::parse("static~1").unwrap();
+        assert!(m.entries().is_empty());
+        assert_eq!(m.static_limit(), None);
+        let mut peers = vec!["a", "b"];
+        assert_eq!(m.trim_static_list(&mut peers), 0);
+        assert_eq!(peers, vec!["a", "b"]);
     }
 
     #[test]
@@ -534,29 +633,31 @@ mod tests {
     #[test]
     fn parse_inbound() {
         let m = PeerMix::parse("static~1, inbound~2").unwrap();
-        assert_eq!(m.entries()[1].source, PeerSource::Inbound);
-        assert_eq!(m.entries()[1].weight, 2);
+        assert!(m.static_term().is_some());
+        assert_eq!(m.entries().len(), 1);
+        assert_eq!(m.entries()[0].source, PeerSource::Inbound);
+        assert_eq!(m.entries()[0].weight, 2);
     }
 
     #[test]
     fn inbound_competes_for_open_slots() {
-        let m = PeerMix::parse("inbound~1, static~1").unwrap();
+        let m = PeerMix::parse("inbound~1, shared~1").unwrap();
         let mut elig = BTreeMap::new();
         elig.insert(PeerSource::Inbound, 10);
-        elig.insert(PeerSource::Static, 10);
+        elig.insert(PeerSource::Shared, 10);
         let got = m.allot(4, &elig);
         assert_eq!(got.get(&PeerSource::Inbound).copied().unwrap_or(0), 2);
-        assert_eq!(got.get(&PeerSource::Static).copied().unwrap_or(0), 2);
+        assert_eq!(got.get(&PeerSource::Shared).copied().unwrap_or(0), 2);
     }
 
     #[test]
     fn omitted_inbound_gets_no_slots() {
-        let m = PeerMix::parse("static~1").unwrap();
+        let m = PeerMix::parse("shared~1").unwrap();
         let mut elig = BTreeMap::new();
         elig.insert(PeerSource::Inbound, 10);
-        elig.insert(PeerSource::Static, 10);
+        elig.insert(PeerSource::Shared, 10);
         let got = m.allot(4, &elig);
         assert_eq!(got.get(&PeerSource::Inbound).copied().unwrap_or(0), 0);
-        assert_eq!(got.get(&PeerSource::Static).copied().unwrap_or(0), 4);
+        assert_eq!(got.get(&PeerSource::Shared).copied().unwrap_or(0), 4);
     }
 }

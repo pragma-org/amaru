@@ -149,6 +149,9 @@ impl PeerPerformance {
         let Some(source) = self.canonical_source(peer) else {
             return DEFAULT_PEER_MALUS_HALF_LIFE;
         };
+        if source == PeerSource::Static {
+            return self.peer_mix.static_half_life().unwrap_or(super::peer_mix::STATIC_MALUS_HALF_LIFE);
+        }
         self.peer_mix
             .entries()
             .iter()

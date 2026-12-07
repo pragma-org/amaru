@@ -530,7 +530,7 @@ fn run_duplex_inbound_upstream(seed: Option<u64>) {
     let node_a = with_ancestor(
         generated_node(run.seed, 0, listen_a)
             .with_upstream_peers(vec![peer_at(injector_addr), peer_at(listen_b)])
-            .with_target_upstream_peers(2)
+            .with_target_upstream_peers(0)
             .with_peer_mix("static~2"),
         &headers[0],
     );

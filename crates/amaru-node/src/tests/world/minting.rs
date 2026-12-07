@@ -469,7 +469,7 @@ fn spawn_node(world: &SyncWorld, network: &MintNetwork, fixture: &MintFixture, n
         .with_store_dirs(&chain, &ledger)
         .with_keep_persisted_best_chain()
         .with_upstream_peers(upstream)
-        .with_target_upstream_peers(POOLS - 1)
+        .with_target_upstream_peers((POOLS - 1) / 2)
         .with_peer_mix("static~4, inbound~4")
         .with_global_parameters(network.global_parameters.clone())
         .with_era_history(network.era_history.clone())
