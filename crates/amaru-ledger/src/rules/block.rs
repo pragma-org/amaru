@@ -19,7 +19,7 @@ use std::{
 };
 
 use amaru_kernel::{
-    Block, EraHistory, ExUnits, GlobalParameters, Hash, IsHeader, NetworkName, Point, ProtocolParameters,
+    Block, EraHistory, ExUnits, GlobalParameters, Hash, IsHeader, NetworkName, Point, ProtocolParameters, Slot,
     TransactionId, TransactionIndex, TransactionPointer, TransactionRef, size::SCRIPT,
 };
 use amaru_observability::debug_span;
@@ -204,6 +204,7 @@ pub fn execute<C, S: From<C>>(
     era_history: &EraHistory,
     global_parameters: &GlobalParameters,
     guardrail_script: Option<Hash<SCRIPT>>,
+    parent_slot: Slot,
     block: &Block,
 ) -> BlockValidation<(), anyhow::Error>
 where
@@ -252,6 +253,7 @@ where
                 global_parameters,
                 guardrail_script,
                 TransactionPointer { slot, transaction_index: i as usize },
+                parent_slot,
                 transaction,
                 ValidationMode::FullValidation,
             )
@@ -286,6 +288,7 @@ pub fn validate_transaction<C>(
     global_parameters: &GlobalParameters,
     guardrail_script: Option<Hash<SCRIPT>>,
     pointer: TransactionPointer,
+    forecast_tip: Slot,
     transaction: TransactionRef<'_>,
     mode: ValidationMode,
 ) -> Result<(), TransactionInvalid>
@@ -300,6 +303,7 @@ where
         global_parameters,
         guardrail_script,
         pointer,
+        forecast_tip,
         mode,
     };
 

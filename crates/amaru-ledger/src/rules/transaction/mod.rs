@@ -15,7 +15,7 @@
 use std::{fmt, ops::Deref};
 
 use amaru_kernel::{
-    EraHistory, GlobalParameters, Hash, NetworkName, ProtocolParameters, TransactionPointer, TransactionRef,
+    EraHistory, GlobalParameters, Hash, NetworkName, ProtocolParameters, Slot, TransactionPointer, TransactionRef,
     size::SCRIPT,
 };
 use amaru_ouroboros_traits::ValidationMode;
@@ -42,6 +42,7 @@ pub struct Environment<'a> {
     pub global_parameters: &'a GlobalParameters,
     pub guardrail_script: Option<Hash<SCRIPT>>,
     pub pointer: TransactionPointer,
+    pub forecast_tip: Slot,
     pub mode: ValidationMode,
 }
 
@@ -316,6 +317,7 @@ mod tests {
             fixture.network.as_global_parameters().expect("missing global parameters for network"),
             guardrail_script,
             fixture.point,
+            fixture.point.slot,
             tx.tx_ref(),
             ValidationMode::FullValidation,
         )

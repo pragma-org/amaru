@@ -37,6 +37,7 @@ pub fn execute(
     enforce_forecast_horizon: bool,
     era_history: &EraHistory,
     current_slot: Slot,
+    forecast_tip: Slot,
 ) -> Result<(), InvalidValidityInterval> {
     if !validity_interval.includes(current_slot) {
         return Err(InvalidValidityInterval::OutsideValidityInterval { slot: current_slot, validity_interval });
@@ -44,9 +45,40 @@ pub fn execute(
 
     if enforce_forecast_horizon && let Some(upper_bound) = validity_interval.upper_bound() {
         era_history
-            .slot_to_relative_time(upper_bound, current_slot)
+            .slot_to_relative_time(upper_bound, forecast_tip)
             .map_err(|_| InvalidValidityInterval::OutsideForecast(upper_bound.as_u64()))?;
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use amaru_kernel::{Epoch, EraBound, EraName, EraParams, EraSummary};
+    use test_case::test_case;
+
+    use super::*;
+
+    #[test_case(15 => matches Err(InvalidValidityInterval::OutsideForecast(15)); "past the parent's horizon")]
+    #[test_case(9 => matches Ok(()); "within the parent's horizon")]
+    fn forecast_horizon_is_computed_from_the_parent_slot(upper_bound: u64) -> Result<(), InvalidValidityInterval> {
+        let era_history = EraHistory::new(
+            &[EraSummary {
+                start: EraBound { time: Duration::ZERO, slot: Slot::new(0), epoch: Epoch::new(0) },
+                end: None,
+                params: EraParams::new(10, Duration::from_secs(1), EraName::Conway).unwrap(),
+            }],
+            Slot::new(3),
+        );
+
+        execute(
+            ValidityInterval::strictly_before(Slot::new(upper_bound)),
+            true,
+            &era_history,
+            Slot::new(7),
+            Slot::new(6),
+        )
+    }
 }

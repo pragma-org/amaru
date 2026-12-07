@@ -171,7 +171,7 @@ pub(crate) mod tests {
 
     use amaru_kernel::{
         Credential, DRep, Hash, MemoizedTransactionOutput, NetworkName, PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
-        PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS, PoolId, ProtocolParameters, TransactionInput,
+        PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS, PoolId, ProtocolParameters, Slot, TransactionInput,
         cardano::network_block::CONWAY_BLOCK, cbor, hash,
     };
     use amaru_uplc::arena_pool::ArenaPool;
@@ -226,6 +226,7 @@ pub(crate) mod tests {
             &PREPROD_ERA_HISTORY,
             &PREPROD_GLOBAL_PARAMETERS,
             None,
+            Slot::new(0),
             &block,
         );
 

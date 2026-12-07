@@ -132,7 +132,8 @@ where
     let _guard = span.enter();
     let mut meter = Instant::now();
 
-    let Environment { arena_pool, protocol_parameters, era_history, guardrail_script, pointer, .. } = *environment;
+    let Environment { arena_pool, protocol_parameters, era_history, guardrail_script, pointer, forecast_tip, .. } =
+        *environment;
     let mut transaction_body = transaction.body.clone();
     let transaction_id = transaction_body.tx_id();
 
@@ -147,6 +148,7 @@ where
         transaction.witnesses.redeemer.is_some(),
         era_history,
         pointer.slot,
+        forecast_tip,
     )?;
     span.record(PHASE_ONE::FIELD_VALIDITY_INTERVAL_MICROS, elapsed_and_reset(&mut meter));
 
@@ -279,7 +281,7 @@ where
     let _guard = span.enter();
     let mut meter = Instant::now();
 
-    let Environment { arena_pool, protocol_parameters, era_history, pointer, .. } = *environment;
+    let Environment { arena_pool, protocol_parameters, era_history, pointer, forecast_tip, .. } = *environment;
     let mut transaction_body = transaction.body.clone();
     let transaction_id = transaction_body.tx_id();
 
@@ -294,6 +296,7 @@ where
         transaction.witnesses.redeemer.is_some(),
         era_history,
         pointer.slot,
+        forecast_tip,
     )?;
     span.record(PHASE_ONE::FIELD_VALIDITY_INTERVAL_MICROS, elapsed_and_reset(&mut meter));
 

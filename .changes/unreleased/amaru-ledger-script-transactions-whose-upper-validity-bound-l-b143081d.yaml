@@ -1,0 +1,5 @@
+kind: Fixed
+body: forecast horizon calculation edge case at the start of an epoch is now correct.
+time: 2026-12-07T12:16:50.148109-05:00
+custom:
+    Area: amaru-ledger
