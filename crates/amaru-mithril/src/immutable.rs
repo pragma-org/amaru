@@ -23,7 +23,8 @@ use std::{
 
 use amaru_kernel::{
     EraName, Hasher, HeaderHash, NetworkName, NetworkPoint, Point, Slot,
-    cardano::header_content::decode_shelley_header_block_height, cbor, extract_block_header_cbor, size,
+    cardano::header_content::{decode_header_prefix, decode_shelley_header_block_height, hash_header},
+    cbor, extract_block_header_cbor, size,
 };
 use anyhow::{Context, Result as ImmutableResult};
 use mithril_cardano_node_internal_database::immutable_trio_names;
@@ -32,7 +33,6 @@ const BYRON_EBB_TAG: u8 = 0;
 const BYRON_BLOCK_TAG: u8 = EraName::Byron as u8;
 const SHELLEY_BLOCK_TAG: u8 = EraName::Shelley as u8;
 const DIJKSTRA_BLOCK_TAG: u8 = EraName::Dijkstra as u8;
-const CBOR_PAIR_PREFIX: u8 = 0x82;
 const IMMUTABLE_EXTENSIONS: [&str; 3] = ["chunk", "primary", "secondary"];
 
 /// Number of regular slots per chunk in a uniform cardano-node immutable store.
@@ -58,13 +58,9 @@ impl ImmutableChunkSize {
     /// For these networks, this matches the Byron genesis chunk layout. Custom networks must
     /// supply their source database's layout via [`Self::new`].
     pub fn for_network(network: NetworkName) -> io::Result<Self> {
-        let parameters = network.as_global_parameters().ok_or_else(|| {
+        let slots_per_chunk = network.byron_epoch_slots().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, format!("immutable chunk size not known for network {network}"))
         })?;
-        let slots_per_chunk = parameters
-            .consensus_security_param
-            .checked_mul(10)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "immutable chunk size overflow"))?;
         Self::new(slots_per_chunk)
     }
 
@@ -200,34 +196,18 @@ fn verify_historical_header(
     let start = decoder.position();
     decoder.skip()?;
     let header = &bytes[start..decoder.position()];
-    let mut decoder = cbor::Decoder::new(header);
-    let slot = match era {
-        BYRON_EBB_TAG | BYRON_BLOCK_TAG => {
-            // Byron headers start with protocol magic, then the parent hash.
-            decoder.array()?;
-            decoder.u32()?;
-            None
-        }
-        SHELLEY_BLOCK_TAG..=DIJKSTRA_BLOCK_TAG => {
-            // Shelley onwards: header body starts with block number, slot, parent hash.
-            decode_shelley_header_block_height(&mut decoder)?;
-            Some(decoder.decode::<Slot>()?)
-        }
+    let byron_tag = match era {
+        BYRON_EBB_TAG | BYRON_BLOCK_TAG => Some(era),
+        SHELLEY_BLOCK_TAG..=DIJKSTRA_BLOCK_TAG => None,
         _ => anyhow::bail!("unsupported historical block era"),
     };
-    let parent = decoder.decode::<Option<HeaderHash>>()?;
-    let mut hasher = Hasher::<256>::new();
-    if matches!(era, BYRON_EBB_TAG | BYRON_BLOCK_TAG) {
-        // Byron hashes the CBOR pair [block type, header], including for epoch boundary blocks.
-        hasher.input(&[CBOR_PAIR_PREFIX, era]);
-    }
-    hasher.input(header);
-    let actual_hash = hasher.finalize();
+    let (position, parent) = decode_header_prefix(&mut cbor::Decoder::new(header), byron_tag.is_some())?;
+    let actual_hash = hash_header(header, byron_tag);
     anyhow::ensure!(actual_hash == hash, "historical header hash mismatch: indexed {hash}, actual {actual_hash}");
     if let Some(previous) = previous {
         anyhow::ensure!(parent == Some(previous), "broken historical chain: expected parent {previous}");
     }
-    Ok((era, slot))
+    Ok((era, position.map(|(_, slot)| slot)))
 }
 
 /// Iterates over every decodable block in immutable chunk order.
