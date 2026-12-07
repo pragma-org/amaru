@@ -30,14 +30,11 @@ use amaru_protocols::{
     mux::{self, MuxMessage},
     peer_sharing::{ShareResult, register_peer_sharing_initiator_oneshot},
     peer_tracking::InMemoryPeerTracking,
-    protocol::{
-        Inputs, PROTO_HANDSHAKE, PROTO_N2N_BLOCK_FETCH, PROTO_N2N_CHAIN_SYNC, PROTO_N2N_KEEP_ALIVE,
-        PROTO_N2N_PEER_SHARE, PROTO_N2N_TX_SUB, Role, ingress_limit,
-    },
+    protocol::{PROTO_HANDSHAKE, Role, early_mini_protocol_buffers, ingress_limit},
     protocol_messages::{version_data::PeerSharing, version_number::VersionNumber, version_table::VersionTable},
     store_effects::ResourceHeaderStore,
 };
-use amaru_pure_stage::{Effects, StageGraph, StageRef, Void, tokio::TokioBuilder};
+use amaru_pure_stage::{Effects, StageGraph, StageRef, tokio::TokioBuilder};
 use anyhow::{Context, bail};
 use futures_util::StreamExt;
 use serde::Serialize;
@@ -675,7 +672,8 @@ enum DriverMsg {
     PingAgain,
     Tip(ChainSyncInitiatorMsg),
     Share(ShareResult),
-    /// Mini-protocol child exited (often expected after Done).
+    /// Mini-protocol child exited. Expected after a later protocol finishes.
+    /// During handshake it means the stage ended without a result.
     ChildDied,
     /// Mux exited: connection closed, decode failure, or unknown protocol.
     MuxDied,
@@ -693,23 +691,9 @@ async fn driver_stage(mut state: Driver, msg: DriverMsg, eff: Effects<DriverMsg>
             mark(&mut state, "handshake_start");
             let muxer = eff.stage("mux", mux::stage).await;
             let muxer = eff.supervise(muxer, DriverMsg::MuxDied);
-            // Hold inbound SDUs until Register. Include both directions for the same set the
-            // outbound node pre-buffers: a full-duplex Accept lets the peer open initiator
-            // protocols toward us, and unknown protocol ids abort the mux.
-            let early_ids = [
-                PROTO_HANDSHAKE,
-                PROTO_N2N_CHAIN_SYNC,
-                PROTO_N2N_BLOCK_FETCH,
-                PROTO_N2N_TX_SUB,
-                PROTO_N2N_KEEP_ALIVE,
-                PROTO_N2N_PEER_SHARE,
-            ];
-            let early: Vec<_> = early_ids
-                .into_iter()
-                .flat_map(|id| {
-                    [(id.erase(), ingress_limit(id)), (id.responder().erase(), ingress_limit(id.responder()))]
-                })
-                .collect();
+            // Hold opening requests until Register. Same list as a node that offers peer sharing.
+            // A segment for any other protocol id fails the mux.
+            let early = early_mini_protocol_buffers(true);
             let muxer = eff.wire_up(muxer, mux::State::new(state.conn_id, &early, Role::Initiator, state.peer)).await;
 
             // Accept offers match outbound node connections (`connection.rs`): full-duplex
@@ -723,16 +707,18 @@ async fn driver_stage(mut state: Driver, msg: DriverMsg, eff: Effects<DriverMsg>
             };
 
             let hs_reply = eff.me_ref().contramap(DriverMsg::Handshake);
-            let hs = eff.stage("handshake", handshake::initiator()).await;
+            let hs = eff.stage("handshake", handshake::initiator).await;
             let hs = eff.supervise(hs, DriverMsg::ChildDied);
-            let hs = eff.wire_up(hs, handshake::HandshakeInitiator::new(muxer.clone(), hs_reply, versions)).await;
+            let hs = eff
+                .wire_up(hs, handshake::HandshakeInitiator::new(muxer.clone(), hs_reply, versions, state.peer))
+                .await;
 
             eff.send(
                 &muxer,
                 MuxMessage::Register {
                     protocol: PROTO_HANDSHAKE.erase(),
                     frame: mux::Frame::OneCborItem,
-                    handler: hs.contramap(Inputs::<Void>::Network),
+                    handler: hs.contramap(handshake::ingest),
                     max_buffer: ingress_limit(PROTO_HANDSHAKE),
                 },
             )
@@ -849,6 +835,14 @@ async fn driver_stage(mut state: Driver, msg: DriverMsg, eff: Effects<DriverMsg>
             state.partial.peers = Some(share.peers.iter().map(|a| a.to_string()).collect());
             mark(&mut state, "peershare_ok");
             advance_after_peershare(state, &eff).await
+        }
+        DriverMsg::ChildDied if state.phase == Phase::Handshaking => {
+            // A handshake result leaves the stage running. Death while this probe is still
+            // waiting is the protocol timeout, or a message the stage rejected.
+            eff.clear_timeout_at(1).await;
+            mark(&mut state, "handshake_timeout");
+            state.partial.errors.push("handshake timed out".to_string());
+            finish(state, &eff).await
         }
         DriverMsg::ChildDied => state,
         DriverMsg::MuxDied => {
@@ -1026,9 +1020,64 @@ fn format_refuse(reason: &RefuseReason) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        HandshakeInfo, PeerCheck, PsCheckExtras, PsCheckFailedAt, SessionPartial, civil_from_days, classify_failure,
+    use std::time::Duration;
+
+    use amaru_kernel::{NetworkMagic, Peer};
+    use amaru_protocols::protocol_messages::version_number::VersionNumber;
+    use amaru_pure_stage::{
+        StageGraph,
+        simulation::{Run, SimulationBuilder},
     };
+    use tokio::runtime::Runtime;
+
+    use super::{
+        Driver, DriverMsg, HandshakeInfo, HandshakeMode, PeerCheck, Phase, PsCheckExtras, PsCheckFailedAt,
+        SessionPartial, civil_from_days, classify_failure, driver_stage,
+    };
+
+    fn driver_at(phase: Phase, report_to: amaru_pure_stage::StageRef<SessionPartial>) -> Driver {
+        Driver {
+            peer: Peer::for_test(3001),
+            conn_id: amaru_ouroboros::ConnectionId::initial(),
+            magic: NetworkMagic::PREPROD,
+            handshake_mode: HandshakeMode::Accept,
+            want_peershare: false,
+            want_tip: false,
+            want_ping: None,
+            peer_share_amount: 0,
+            max_n2n_version: VersionNumber::V15,
+            protocol_timeout: Duration::from_secs(15),
+            handshake_timeout: Duration::from_secs(20),
+            report_to,
+            muxer: None,
+            keepalive: None,
+            phase,
+            pings_remaining: 0,
+            partial: SessionPartial::default(),
+            timing: None,
+            ping_progress: None,
+        }
+    }
+
+    /// The handshake stage terminates on the 10s protocol timeout without a result.
+    /// The probe's own `--timeout-handshake` may be longer; the child exit is the signal.
+    fn run_child_died(phase: Phase) -> (Phase, Vec<SessionPartial>) {
+        let rt = Runtime::new().expect("runtime");
+        let mut network = SimulationBuilder::default();
+        let report = network.stage("report", async |mut inbox: Vec<SessionPartial>, msg, _eff| {
+            inbox.push(msg);
+            inbox
+        });
+        let report = network.wire_up(report, Vec::new());
+        let driver = network.stage("probe_driver", driver_stage);
+        let driver = network.wire_up(driver, driver_at(phase, (*report).clone()));
+        network.preload(&driver, [DriverMsg::ChildDied]).expect("preload");
+        let mut running = network.run(rt.handle());
+        running.run(Run::default()).assert_idle();
+        let phase = running.get_state(&driver).expect("driver").phase;
+        let reports = running.get_state(&report).expect("report").clone();
+        (phase, reports)
+    }
 
     #[test]
     fn unix_epoch_day_zero() {
@@ -1060,5 +1109,20 @@ mod tests {
         assert!(check.ok);
         assert_eq!(check.negotiated_version, Some(14));
         assert!(check.failed_at.is_none());
+    }
+
+    #[test]
+    fn handshake_child_death_ends_the_probe() {
+        let (phase, reports) = run_child_died(Phase::Handshaking);
+        assert_eq!(phase, Phase::Done);
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].errors, vec!["handshake timed out".to_string()]);
+    }
+
+    #[test]
+    fn later_child_death_is_not_a_handshake_timeout() {
+        let (phase, reports) = run_child_died(Phase::Ping);
+        assert_eq!(phase, Phase::Ping);
+        assert!(reports.is_empty());
     }
 }

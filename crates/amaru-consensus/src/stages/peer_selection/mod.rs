@@ -383,6 +383,15 @@ impl PeerSelection {
         }
     }
 
+    /// When `peer` must not be dialled, the instant that refusal ends.
+    ///
+    /// A ban and a dial hold-off both count. The later deadline wins.
+    fn suppress_until(&self, peer: Peer, now: Instant) -> Option<Instant> {
+        let ban = self.cooldowns.cooldown_until.get(&peer).copied().filter(|until| *until > now);
+        let hold = self.dial_holdoff.get(&PeerCandidate::from(peer)).copied().filter(|until| *until > now);
+        ban.max(hold)
+    }
+
     /// Drop hold-off for this peer, the name it was dialled under, and any bound alias.
     fn clear_dial_holdoff(&mut self, peer: Peer, dialing: &PeerCandidate) {
         self.dial_holdoff.remove(&PeerCandidate::from(peer));
@@ -794,6 +803,7 @@ impl PeerSelection {
             self.consider_remote_cold(conn.peer, conn.conn_id, now, eff, budget).await;
         }
         self.apply_uninteresting(&view.uninteresting, now);
+        self.apply_idle_closes(&view.idle_closes, now);
         self.sync_local_use(now, eff, budget).await;
         deferred
     }
@@ -816,6 +826,19 @@ impl PeerSelection {
             self.demoted_until.insert(peer, now + delay);
             let reason = "uninteresting";
             info!(protocols::peer_selection::peer::DEMOTED, peer, conn_id = conn_id.as_u64(), reason);
+        }
+    }
+
+    /// Keep an idle-closed peer out of the next outbound picks.
+    ///
+    /// An uninteresting mark demotes a live Using bearer for [`UNINTERESTING_RETRY`]. An idle
+    /// close has already dropped the bearer, so the same interval is a dial hold-off: that is
+    /// the set [`Self::regulate_peers`] excludes. A name that resolves to this peer is parked
+    /// on the same map until this deadline.
+    fn apply_idle_closes(&mut self, peers: &[Peer], now: Instant) {
+        let until = now + UNINTERESTING_RETRY;
+        for peer in peers {
+            self.push_dial_holdoff(PeerCandidate::from(*peer), until);
         }
     }
 
@@ -1234,24 +1257,27 @@ pub async fn stage(mut state: PeerSelection, msg: PeerSelectionMsg, eff: Effects
                 state.arm_timeout(&eff).await;
                 return state;
             };
-            if state.cooldowns.is_cooling(&peer) || state.outbound_peers.contains_key(&peer) {
-                let now = eff.clock().await;
+            info!(
+                protocols::peer_selection::peer::RESOLVED,
+                candidate = candidate.to_string(),
+                origin = origin.as_str(),
+                peer,
+            );
+            let now = eff.clock().await;
+            let mut budget = state.budget();
+            // A live outbound keeps the name as its alias. A ban or hold-off parks the name
+            // until that deadline. Otherwise the name is dialled.
+            if state.outbound_peers.contains_key(&peer) {
                 eff.external(Performance::note_dial(origin, candidate.clone(), peer, now)).await;
                 if candidate.needs_resolution() {
                     state.bound.insert(candidate, peer);
                 }
+            } else if let Some(until) = state.suppress_until(peer, now) {
+                state.push_dial_holdoff(candidate, until);
             } else {
-                info!(
-                    protocols::peer_selection::peer::RESOLVED,
-                    candidate = candidate.to_string(),
-                    origin = origin.as_str(),
-                    peer,
-                );
-                let now = eff.clock().await;
-                let mut budget = state.budget();
                 state.start_dial(candidate, origin, peer, now, &eff, &mut budget).await;
-                state.regulate_peers(now, &eff, &mut budget).await;
             }
+            state.regulate_peers(now, &eff, &mut budget).await;
         }
         PeerSelectionMsg::Tick => {
             state.on_tick(&eff).await;

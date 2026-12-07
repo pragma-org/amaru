@@ -180,6 +180,10 @@ pub(crate) enum PeerOp {
     MayInitiate {
         reply: oneshot::Sender<BTreeSet<ConnectionId>>,
     },
+    QueryRemoteUse {
+        conn_id: ConnectionId,
+        reply: oneshot::Sender<MiniProtocolUse>,
+    },
     RecordRemoteUse {
         peer: Peer,
         conn_id: ConnectionId,
@@ -208,6 +212,10 @@ pub(crate) enum PeerOp {
         peer: Peer,
         conn_id: ConnectionId,
         after_rollback: bool,
+        at: ObservedAt,
+    },
+    RecordIdleClose {
+        peer: Peer,
         at: ObservedAt,
     },
 }
@@ -383,6 +391,9 @@ fn dispatch_peer(peers: &mut PeerPerformance, headers: &mut HeaderPerformance, o
         PeerOp::MayInitiate { reply } => {
             let _ = reply.send(peers.may_initiate());
         }
+        PeerOp::QueryRemoteUse { conn_id, reply } => {
+            let _ = reply.send(peers.remote_use(conn_id));
+        }
         PeerOp::RecordRemoteUse { peer, conn_id, protocol, active, at, reply } => {
             let changed = peers.record_remote_use(peer, conn_id, protocol, active, at);
             let _ = reply.send(changed);
@@ -399,6 +410,9 @@ fn dispatch_peer(peers: &mut PeerPerformance, headers: &mut HeaderPerformance, o
         }
         PeerOp::RecordUninteresting { peer, conn_id, after_rollback, at } => {
             peers.record_uninteresting(peer, conn_id, after_rollback, at);
+        }
+        PeerOp::RecordIdleClose { peer, at } => {
+            peers.record_idle_close(peer, at);
         }
     }
 }

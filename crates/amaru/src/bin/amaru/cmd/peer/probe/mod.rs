@@ -172,7 +172,7 @@ pub struct Args {
     )]
     connect_timeout: Duration,
 
-    /// Handshake mini-protocol timeout.
+    /// Upper bound on the handshake step. The mini-protocol stops after 10 seconds, and the probe ends then.
     #[arg(
         long = "timeout-handshake",
         value_name = amaru::value_names::DURATION,

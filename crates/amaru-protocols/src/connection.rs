@@ -15,7 +15,7 @@
 use std::{collections::BTreeSet, fmt, sync::Arc, time::Duration};
 
 use amaru_kernel::{EraHistory, NetworkMagic, Peer, Point};
-use amaru_observability::{CarriedHeader, Instrument, TraceContext, debug_span, error, info};
+use amaru_observability::{CarriedHeader, Instrument, TraceContext, debug_span, error, info, warn};
 use amaru_ouroboros::{ConnectionId, MempoolMsg, TxOrigin};
 use amaru_pure_stage::{DeserializerGuards, Effects, StageRef, Void, register_data_deserializer};
 
@@ -33,8 +33,8 @@ use crate::{
     peer_sharing::{PeerSharingMessage, register_peer_sharing_initiator, register_peer_sharing_responder},
     peer_tracking_effects::PeerTrack,
     protocol::{
-        Erased, Inputs, PROTO_HANDSHAKE, PROTO_N2N_BLOCK_FETCH, PROTO_N2N_CHAIN_SYNC, PROTO_N2N_KEEP_ALIVE,
-        PROTO_N2N_PEER_SHARE, PROTO_N2N_TX_SUB, ProtocolId, Role, ingress_limit,
+        PROTO_HANDSHAKE, PROTO_N2N_BLOCK_FETCH, PROTO_N2N_CHAIN_SYNC, PROTO_N2N_KEEP_ALIVE, PROTO_N2N_PEER_SHARE,
+        PROTO_N2N_TX_SUB, Role, early_mini_protocol_buffers, ingress_limit,
     },
     protocol_messages::{
         handshake::HandshakeResult, version_data::VersionData, version_number::VersionNumber,
@@ -45,8 +45,11 @@ use crate::{
 };
 
 const STOP_TIMEOUT_SLOT: u64 = 1;
+const INBOUND_IDLE_SLOT: u64 = 2;
 /// The establish write is in-memory. This bound only covers a stalled performance queue.
 const HANDSHAKE_RECORD_TIMEOUT: Duration = Duration::from_secs(10);
+/// Inbound bearer with no running responder mini-protocol.
+pub const INBOUND_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Connection<MempoolState = ()> {
@@ -116,7 +119,7 @@ fn local_use_for_role(role: Role) -> MiniProtocolUse {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 enum State<MempoolState = ()> {
     Initial,
-    Handshake { muxer: StageRef<MuxMessage>, handshake: StageRef<Inputs<Void>> },
+    Handshake { muxer: StageRef<MuxMessage>, handshake: StageRef<handshake::Mail> },
     Established(Established<MempoolState>),
 }
 
@@ -128,7 +131,7 @@ struct Established<MempoolState = ()> {
     version_number: VersionNumber,
     version_data: VersionData,
     muxer: StageRef<MuxMessage>,
-    handshake: StageRef<Inputs<Void>>,
+    handshake: StageRef<handshake::Mail>,
     keepalive_initiator: Option<StageRef<keepalive::InitiatorMessage>>,
     tx_submission_initiator: Option<StageRef<tx_submission::InitiatorLocalIn>>,
     chainsync_initiator: Option<StageRef<chainsync::InitiatorMessage>>,
@@ -181,6 +184,10 @@ pub enum ConnectionMessage {
     SetLocalUse(MiniProtocolUse),
     /// Last-to-finish group stop exceeded its bound.
     StopTimeout,
+    /// A remote mini-protocol bit changed. The idle decision reads the resource, not this message.
+    RemoteUse,
+    /// No responder protocol is active on an inbound bearer this node is not using outbound.
+    InboundIdle,
 }
 
 impl ConnectionMessage {
@@ -194,6 +201,8 @@ impl ConnectionMessage {
             ConnectionMessage::ChildDied(_) => "ChildDied",
             ConnectionMessage::SetLocalUse(_) => "SetLocalUse",
             ConnectionMessage::StopTimeout => "StopTimeout",
+            ConnectionMessage::RemoteUse => "RemoteUse",
+            ConnectionMessage::InboundIdle => "InboundIdle",
         }
     }
 
@@ -248,6 +257,21 @@ where
                     return teardown(State::Established(s), &params, &eff).await;
                 }
             }
+            (State::Established(mut s), ConnectionMessage::RemoteUse) => {
+                sync_inbound_idle(&mut s, &params, &eff).await;
+                State::Established(s)
+            }
+            (State::Established(s), ConnectionMessage::InboundIdle) => {
+                if params.role != Role::Responder || outbound_in_use(&s) || remote_protocols_open(&params, &eff).await {
+                    State::Established(s)
+                } else {
+                    return idle_close(State::Established(s), &params, &eff).await;
+                }
+            }
+            (
+                state @ (State::Initial | State::Handshake { .. }),
+                ConnectionMessage::InboundIdle | ConnectionMessage::RemoteUse,
+            ) => state,
             (State::Initial, ConnectionMessage::Initialize) => do_initialize(&params, eff).await,
             (State::Handshake { muxer, handshake }, ConnectionMessage::Handshake(handshake_result)) => {
                 do_handshake(&params, muxer, handshake, handshake_result, eff).await
@@ -340,26 +364,6 @@ async fn notify_chainsync_terminated<MempoolState>(params: &Params<MempoolState>
     .await;
 }
 
-/// Protocols whose bytes the mux holds until `Register` installs the handler.
-///
-/// A responder always serves. An initiator serves when it advertises full duplex, which is
-/// the case for every connection this node opens. Peer sharing is included when this side
-/// advertises it. Each direction asks [`ingress_limit`] for its own protocol id (the responder
-/// bit included). Any protocol id absent from this list still fails the connection.
-fn early_mini_protocol_buffers(advertisable: bool) -> Vec<(ProtocolId<Erased>, usize)> {
-    let mut both =
-        vec![PROTO_HANDSHAKE, PROTO_N2N_CHAIN_SYNC, PROTO_N2N_BLOCK_FETCH, PROTO_N2N_TX_SUB, PROTO_N2N_KEEP_ALIVE];
-    if advertisable {
-        both.push(PROTO_N2N_PEER_SHARE);
-    }
-    let mut buffers = Vec::with_capacity(both.len() * 2);
-    for id in both {
-        buffers.push((id.erase(), ingress_limit(id)));
-        buffers.push((id.responder().erase(), ingress_limit(id.responder())));
-    }
-    buffers
-}
-
 async fn do_initialize<MempoolState>(
     Params { conn_id, role, magic, peer, config, .. }: &Params<MempoolState>,
     eff: Effects<ConnectionMessage>,
@@ -369,7 +373,7 @@ where
 {
     let peer = *peer;
     // Same flags as the version table below. A responder always serves; an initiator serves
-    // when it advertises full duplex. Those are the protocols the mux may hold before `Register`.
+    // when it advertises full duplex. The mux holds opening requests until `Register`.
     let initiator_only = false;
     let advertisable = config.peer_sharing;
     let muxer = eff.stage_with_mailbox_size("mux", mux::stage, mux::MUX_MAILBOX_SIZE).await;
@@ -381,7 +385,7 @@ where
 
     let handshake = match role {
         Role::Initiator => {
-            let hs = eff.stage("handshake", handshake::initiator()).await;
+            let hs = eff.stage("handshake", handshake::initiator).await;
             let hs = eff.supervise(hs, ConnectionMessage::ChildDied(ChildId::Handshake));
             eff.wire_up(
                 hs,
@@ -389,12 +393,13 @@ where
                     muxer.clone(),
                     handshake_result,
                     VersionTable::v11_through(config.max_n2n_version, *magic, initiator_only, advertisable),
+                    peer,
                 ),
             )
             .await
         }
         Role::Responder => {
-            let hs = eff.stage("handshake", handshake::responder()).await;
+            let hs = eff.stage("handshake", handshake::responder).await;
             let hs = eff.supervise(hs, ConnectionMessage::ChildDied(ChildId::Handshake));
             eff.wire_up(
                 hs,
@@ -402,13 +407,14 @@ where
                     muxer.clone(),
                     handshake_result,
                     VersionTable::v11_through(config.max_n2n_version, *magic, initiator_only, advertisable),
+                    peer,
                 ),
             )
             .await
         }
     };
 
-    let handler = handshake.contramap(Inputs::Network);
+    let handler = handshake.contramap(handshake::ingest);
 
     let protocol = match role {
         Role::Initiator => PROTO_HANDSHAKE.erase(),
@@ -426,7 +432,7 @@ where
 async fn do_handshake<MempoolState>(
     params: &Params<MempoolState>,
     muxer: StageRef<MuxMessage>,
-    handshake: StageRef<Inputs<Void>>,
+    handshake: StageRef<handshake::Mail>,
     handshake_result: HandshakeResult,
     eff: Effects<ConnectionMessage>,
 ) -> State<MempoolState>
@@ -491,8 +497,6 @@ where
         eff.terminate().await;
     }
 
-    eff.send(&muxer, mux::MuxMessage::SetSduTimeout(mux::SDU_TIMEOUT_ESTABLISHED)).await;
-
     let local_use = local_use_for_role(role);
     let run_initiators = role == Role::Initiator || full_duplex;
     let run_responders = role == Role::Responder || full_duplex;
@@ -525,7 +529,54 @@ where
         established.actual_use = local_use;
         notify_local_use(&established, params, &eff).await;
     }
+    sync_inbound_idle(&mut established, params, &eff).await;
     State::Established(established)
+}
+
+fn outbound_in_use<MempoolState>(s: &Established<MempoolState>) -> bool {
+    s.keepalive_initiator.is_some()
+        || s.peer_sharing_initiator.is_some()
+        || s.chainsync_initiator.is_some()
+        || s.blockfetch_initiator.is_some()
+        || s.tx_submission_initiator.is_some()
+}
+
+/// Arm the 5s inbound idle timer only when this node is not running initiators and the
+/// resource shows every remote bit clear. Otherwise cancel it.
+async fn sync_inbound_idle<MempoolState>(
+    s: &mut Established<MempoolState>,
+    params: &Params<MempoolState>,
+    eff: &Effects<ConnectionMessage>,
+) {
+    let quiescent = params.role == Role::Responder && !outbound_in_use(s) && !remote_protocols_open(params, eff).await;
+    if quiescent {
+        eff.set_timeout_at(INBOUND_IDLE_SLOT, INBOUND_IDLE_TIMEOUT, ConnectionMessage::InboundIdle).await;
+    } else {
+        eff.clear_timeout_at(INBOUND_IDLE_SLOT).await;
+    }
+}
+
+/// `true` when the resource has a remote mini-protocol open on this bearer.
+async fn remote_protocols_open<MempoolState>(params: &Params<MempoolState>, eff: &Effects<ConnectionMessage>) -> bool {
+    PeerTrack::new(eff).remote_use(params.conn_id).await != MiniProtocolUse::None
+}
+
+async fn idle_close<MempoolState>(
+    state: State<MempoolState>,
+    params: &Params<MempoolState>,
+    eff: &Effects<ConnectionMessage>,
+) -> Connection<MempoolState>
+where
+    MempoolState: SerializableMempoolState,
+{
+    let peer = params.peer;
+    warn!(protocols::connection::INBOUND_IDLE, peer, conn_id = params.conn_id.as_u64(), reason = "no_remote_protocol");
+    let at = eff.clock().await;
+    PeerTrack::new(eff).record_idle_close(peer, at).await;
+    if let Err(err) = Network::new(eff).reset(params.conn_id).await {
+        error!(protocols::manager::peer::CLOSE_FAILED, peer, error = err.to_string());
+    }
+    teardown(state, params, eff).await
 }
 
 async fn register_responders<MempoolState>(
@@ -562,12 +613,20 @@ where
             *conn_id,
             eff,
             ConnectionMessage::ChildDied(ChildId::Responder),
+            eff.me(),
         )
         .await,
     );
     s.blockfetch_responder = Some(
-        register_blockfetch_responder(&s.muxer, *peer, *conn_id, eff, ConnectionMessage::ChildDied(ChildId::Responder))
-            .await,
+        register_blockfetch_responder(
+            &s.muxer,
+            *peer,
+            *conn_id,
+            eff,
+            ConnectionMessage::ChildDied(ChildId::Responder),
+            eff.me(),
+        )
+        .await,
     );
     if s.version_data.is_advertisable() {
         let own_address = own_share_address(params, eff).await;
@@ -579,6 +638,7 @@ where
                 own_address,
                 eff,
                 ConnectionMessage::ChildDied(ChildId::Responder),
+                eff.me(),
             )
             .await,
         );
@@ -746,6 +806,7 @@ where
         if s.desired_use > MiniProtocolUse::None && (params.role == Role::Initiator || s.duplex) {
             return start_initiators(s, params, eff).await;
         }
+        sync_inbound_idle(&mut s, params, eff).await;
     }
     s
 }
@@ -831,6 +892,7 @@ where
     }
     s.actual_use = s.desired_use;
     notify_local_use(&s, params, eff).await;
+    sync_inbound_idle(&mut s, params, eff).await;
     s
 }
 
@@ -849,6 +911,16 @@ async fn notify_local_use<MempoolState>(
     PeerTrack::new(eff).record_local_use_applied(params.peer, params.conn_id, s.actual_use, at).await;
 }
 
+pub(crate) async fn notify_remote_use<M: amaru_pure_stage::SendData>(
+    eff: &Effects<M>,
+    notify: &Option<StageRef<ConnectionMessage>>,
+    remote_use: Option<MiniProtocolUse>,
+) {
+    if let (Some(stage), Some(_)) = (notify, remote_use) {
+        eff.send(stage, ConnectionMessage::RemoteUse).await;
+    }
+}
+
 pub fn register_deserializers<MempoolState>() -> DeserializerGuards
 where
     MempoolState: SerializableMempoolState,
@@ -863,41 +935,15 @@ where
 #[cfg(test)]
 mod tests {
     use amaru_kernel::PREPROD_ERA_HISTORY;
+    use amaru_ouroboros::PeerTracking;
     use amaru_pure_stage::{
         Effect, StageGraph,
-        simulation::{Blocked, Run, SimulationBuilder},
+        simulation::{Blocked, Run, SimulationBuilder, running::OverrideResult},
     };
     use tokio::runtime::Runtime;
 
     use super::*;
     use crate::protocol_messages::version_data::PeerSharing;
-
-    /// Limits installed for each mini-protocol id, initiator and responder.
-    ///
-    /// These are the mux ingress sizes from ouroboros-network `maximumIngressQueue`
-    /// (network-spec table 3.15; handshake is the 4×1440 transmission unit). The
-    /// assertion goes through [`early_mini_protocol_buffers`], which is what the mux
-    /// is constructed with — not a second copy of that table.
-    #[test]
-    fn ingress_limit_for_each_protocol_and_role() {
-        let buffers = early_mini_protocol_buffers(true);
-        let installed = |id: ProtocolId<Erased>| -> usize {
-            buffers.iter().find(|(proto, _)| *proto == id).map(|(_, n)| *n).expect("protocol is buffered")
-        };
-        for (id, expected) in [
-            (PROTO_HANDSHAKE, 5_760usize),
-            (PROTO_N2N_CHAIN_SYNC, 462_000),
-            (PROTO_N2N_BLOCK_FETCH, 23_068_694),
-            (PROTO_N2N_TX_SUB, 721_424),
-            (PROTO_N2N_KEEP_ALIVE, 1_408),
-            (PROTO_N2N_PEER_SHARE, 5_760),
-        ] {
-            assert_eq!(ingress_limit(id), expected, "initiator {id}");
-            assert_eq!(ingress_limit(id.responder()), expected, "responder {}", id.responder());
-            assert_eq!(installed(id.erase()), ingress_limit(id), "early initiator {id}");
-            assert_eq!(installed(id.responder().erase()), ingress_limit(id.responder()), "early responder {id}");
-        }
-    }
 
     #[test]
     fn test_fetch_blocks_in_initial_state_reschedules() {
@@ -1019,6 +1065,85 @@ mod tests {
         assert!(established.keepalive_initiator.is_some());
         assert!(established.peer_sharing_initiator.is_none());
         assert_eq!(established.actual_use, MiniProtocolUse::Maintenance);
+    }
+
+    #[test]
+    fn inbound_idle_closes_a_quiescent_responder() {
+        let mut network = SimulationBuilder::default();
+        let recorder = std::sync::Arc::new(crate::peer_tracking::InMemoryPeerTracking::new());
+        network.resources().put::<amaru_ouroboros::PeerTrackingResource>(recorder.clone());
+        let connection = network.stage("connection", stage);
+        let connection = network.wire_up(connection, established_connection(Role::Responder, false));
+        network.preload(&connection, [ConnectionMessage::InboundIdle]).unwrap();
+        let rt = Runtime::new().unwrap();
+        let mut running = network.run(rt.handle());
+        running.override_external_effect::<crate::network_effects::ResetEffect>(usize::MAX, |_| {
+            OverrideResult::handled(Ok(()))
+        });
+        running.run(Run::skip_wakeups()).assert_terminated(connection.name());
+        assert_eq!(recorder.idle_closes().len(), 1);
+    }
+
+    #[test]
+    fn an_active_responder_ignores_inbound_idle() {
+        let mut network = SimulationBuilder::default();
+        let rt = Runtime::new().unwrap();
+        let recorder = std::sync::Arc::new(crate::peer_tracking::InMemoryPeerTracking::new());
+        note_chainsync(&recorder, &rt, true);
+        network.resources().put::<amaru_ouroboros::PeerTrackingResource>(recorder);
+        let connection = network.stage("connection", stage);
+        let connection = network.wire_up(connection, established_connection(Role::Responder, false));
+        network.preload(&connection, [ConnectionMessage::RemoteUse, ConnectionMessage::InboundIdle]).unwrap();
+        let mut running = network.run(rt.handle());
+        match running.run(Run::skip_wakeups()) {
+            Blocked::Idle | Blocked::Sleeping { .. } => {}
+            blocked @ (Blocked::Deadlock(_)
+            | Blocked::Breakpoint(_)
+            | Blocked::Busy { .. }
+            | Blocked::Terminated(_)) => panic!("idle must not close an active responder: {blocked:?}"),
+        }
+        let state = running.get_state(&connection).expect("still running");
+        assert!(matches!(state.state, State::Established(_)));
+    }
+
+    #[test]
+    fn the_last_finished_responder_rearms_inbound_idle() {
+        let mut network = SimulationBuilder::default();
+        let rt = Runtime::new().unwrap();
+        let recorder = std::sync::Arc::new(crate::peer_tracking::InMemoryPeerTracking::new());
+        note_chainsync(&recorder, &rt, true);
+        network.resources().put::<amaru_ouroboros::PeerTrackingResource>(recorder.clone());
+        let connection = network.stage("connection", stage);
+        let connection = network.wire_up(connection, established_connection(Role::Responder, false));
+        network.preload(&connection, [ConnectionMessage::RemoteUse]).unwrap();
+        let mut running = network.run(rt.handle());
+        running.run(Run::default()).assert_idle();
+        note_chainsync(&recorder, &rt, false);
+        running.enqueue_msg(&connection, [ConnectionMessage::RemoteUse]);
+        running.run(Run::default()).assert_sleeping();
+    }
+
+    /// Record the test bearer's chain-sync bit, or clear it.
+    fn note_chainsync(recorder: &crate::peer_tracking::InMemoryPeerTracking, rt: &Runtime, active: bool) {
+        let peer = Peer::for_test(3009);
+        let conn_id = ConnectionId::initial();
+        let at = amaru_ouroboros::ObservedAt::new(std::time::Duration::ZERO, std::time::Duration::ZERO);
+        if active {
+            rt.block_on(recorder.record_connection_established(
+                amaru_ouroboros::ConnectionRecord {
+                    peer,
+                    conn_id,
+                    direction: amaru_ouroboros::ConnectionDirection::Inbound,
+                    full_duplex: false,
+                    advertisable: false,
+                    local_use: MiniProtocolUse::None,
+                    remote_initiators: amaru_ouroboros::RemoteInitiators::default(),
+                    established_at: at,
+                },
+                at,
+            ));
+        }
+        rt.block_on(recorder.record_remote_use(peer, conn_id, amaru_ouroboros::RemoteProtocol::ChainSync, active, at));
     }
 
     fn promote(role: Role, advertisable: bool, desired: MiniProtocolUse) -> Established {

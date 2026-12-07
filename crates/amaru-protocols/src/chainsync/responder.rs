@@ -56,6 +56,8 @@ pub struct ChainSyncResponder {
     muxer: StageRef<MuxMessage>,
     /// Remote chainsync bit to record once the reply is on the mux. `Some(false)` is MsgDone.
     note_remote_active: Option<bool>,
+    /// Connection stage that tracks inbound idleness. Absent in tests that do not run one.
+    pub(crate) notify: Option<StageRef<crate::connection::ConnectionMessage>>,
 }
 
 impl ChainSyncResponder {
@@ -67,7 +69,7 @@ impl ChainSyncResponder {
     ) -> (ResponderState, Self) {
         (
             ResponderState::Idle { send_rollback: false },
-            Self { upstream, peer, pointer: Point::Origin, conn_id, muxer, note_remote_active: None },
+            Self { upstream, peer, pointer: Point::Origin, conn_id, muxer, note_remote_active: None, notify: None },
         )
     }
 }
@@ -143,7 +145,10 @@ impl StageState<ResponderState, Responder> for ChainSyncResponder {
 
     async fn after_send(mut self, eff: &Effects<Inputs<Self::LocalIn>>) -> Self {
         if let Some(active) = self.note_remote_active.take() {
-            PeerTrack::new(eff).note_remote_protocol(self.peer, self.conn_id, RemoteProtocol::ChainSync, active).await;
+            let remote_use = PeerTrack::new(eff)
+                .note_remote_protocol(self.peer, self.conn_id, RemoteProtocol::ChainSync, active)
+                .await;
+            crate::connection::notify_remote_use(eff, &self.notify, remote_use).await;
         }
         self
     }

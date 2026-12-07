@@ -58,6 +58,9 @@ pub struct PeerView {
     pub closes: BTreeMap<Peer, DialOutcome>,
     /// Marks whose generation is newer than the `since` the caller passed.
     pub uninteresting: Vec<UninterestingMark>,
+    /// Inbound idle closes newer than `since`. The bearer may already be gone.
+    #[serde(default)]
+    pub idle_closes: Vec<Peer>,
 }
 
 impl PeerPerformance {
@@ -99,12 +102,19 @@ impl PeerPerformance {
                 });
             }
         }
+        let mut idle_closes = Vec::new();
+        for (peer, generation) in &self.idle_closes {
+            if *generation > since_generation {
+                idle_closes.push(*peer);
+            }
+        }
         Some(PeerView {
             generation: self.generation,
             connections,
             connect_failures: self.last_connect_failure.clone(),
             closes,
             uninteresting,
+            idle_closes,
         })
     }
 }

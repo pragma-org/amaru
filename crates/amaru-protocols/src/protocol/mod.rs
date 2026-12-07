@@ -28,8 +28,9 @@ mod want_next;
 
 pub use check::ProtoSpec;
 pub use limits::{
-    BLOCK_FETCH_INGRESS, CHAIN_SYNC_INGRESS, HANDSHAKE_INGRESS, KEEP_ALIVE_INGRESS, PEER_SHARING_INGRESS,
-    TX_SUBMISSION_INGRESS, ingress_limit,
+    BLOCK_FETCH_INGRESS, BLOCK_FETCH_REQUEST_INGRESS, BLOCKFETCH_REQUEST_PIPELINE, CHAIN_SYNC_INGRESS,
+    CHAIN_SYNC_INTERSECT_POINTS, CHAIN_SYNC_REQUEST_INGRESS, HANDSHAKE_INGRESS, KEEP_ALIVE_INGRESS,
+    OPENING_REQUEST_INGRESS, PEER_SHARING_INGRESS, TX_SUBMISSION_INGRESS, early_mini_protocol_buffers, ingress_limit,
 };
 pub use miniprotocol::{
     Inputs, Internal, Miniprotocol, Outcome, ProtocolState, Pull, StageState, Timeout, from_wire, miniprotocol, outcome,

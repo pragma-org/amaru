@@ -57,10 +57,12 @@ pub async fn register_peer_sharing_responder<M: amaru_pure_stage::SendData>(
     own_address: Option<SocketAddr>,
     eff: &Effects<M>,
     tombstone: M,
+    notify: StageRef<crate::connection::ConnectionMessage>,
 ) -> StageRef<Void> {
     use crate::{mux::Frame, protocol::ingress_limit};
 
-    let (state, stage) = PeerSharingResponder::new(muxer.clone(), peer, conn_id, own_address);
+    let (state, mut stage) = PeerSharingResponder::new(muxer.clone(), peer, conn_id, own_address);
+    stage.notify = Some(notify);
     let ps = eff.stage("peer_sharing-responder", responder()).await;
     let ps = eff.supervise(ps, tombstone);
     let ps = eff.wire_up(ps, (state, stage)).await;
@@ -85,6 +87,7 @@ pub struct PeerSharingResponder {
     /// This bearer's local IP with the listen port. Absent when the node is not listening
     /// or the local IP is unspecified.
     own_address: Option<SocketAddr>,
+    pub(crate) notify: Option<StageRef<crate::connection::ConnectionMessage>>,
 }
 
 impl PeerSharingResponder {
@@ -94,7 +97,7 @@ impl PeerSharingResponder {
         conn_id: ConnectionId,
         own_address: Option<SocketAddr>,
     ) -> (State, Self) {
-        (State::Idle, Self { muxer, peer, conn_id, own_address })
+        (State::Idle, Self { muxer, peer, conn_id, own_address, notify: None })
     }
 }
 
@@ -148,9 +151,10 @@ impl StageState<State, Responder> for PeerSharingResponder {
             ResponderResult::ShareRequest { amount } => {
                 let span = debug_span!(protocols::peer_sharing::responder::PEER_SHARING_RESPONDER_STAGE, amount);
                 async move {
-                    PeerTrack::new(eff)
+                    let remote_use = PeerTrack::new(eff)
                         .note_remote_protocol(self.peer, self.conn_id, RemoteProtocol::PeerSharing, true)
                         .await;
+                    crate::connection::notify_remote_use(eff, &self.notify, remote_use).await;
                     let peer = self.peer;
                     let now = eff.clock().await;
                     let track = PeerTrack::new(eff);
@@ -176,9 +180,10 @@ impl StageState<State, Responder> for PeerSharingResponder {
                 .await
             }
             ResponderResult::Done => {
-                PeerTrack::new(eff)
+                let remote_use = PeerTrack::new(eff)
                     .note_remote_protocol(self.peer, self.conn_id, RemoteProtocol::PeerSharing, false)
                     .await;
+                crate::connection::notify_remote_use(eff, &self.notify, remote_use).await;
                 Ok((None, self))
             }
         }

@@ -1606,6 +1606,23 @@ fn uninteresting_marks_are_the_latest_per_peer_and_only_those_since_the_query() 
 }
 
 #[test]
+fn an_idle_close_stays_visible_after_the_bearer_is_gone() {
+    let mut peers = PeerPerformance::new();
+    let alice = peer("alice");
+    let (alice_id, _) = conn_ids();
+    let at = observed(1, 0);
+    peers.record_connection_established(connection_record(alice, alice_id, at, false), at);
+    peers.record_idle_close(alice, observed(2, 0));
+    peers.record_connection_closed(alice, alice_id, CloseReason::BearerEnded, observed(3, 0));
+    let view = peers.query_peer_view(0).expect("the close moved the generation");
+    assert!(view.connections.is_empty());
+    assert_eq!(view.idle_closes, vec![alice]);
+    let seen = peers.generation();
+    let again = peers.query_peer_view(seen);
+    assert!(again.is_none(), "a later query does not repeat the idle close");
+}
+
+#[test]
 fn a_mark_without_a_live_bearer_is_not_stored() {
     let mut peers = PeerPerformance::new();
     let alice = peer("alice");

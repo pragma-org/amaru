@@ -51,7 +51,7 @@ With no type flags, the default is ping, handshake, tip, and peer-share (same as
 | `--retry[=COUNT\|COUNT:INTERVAL]` | off | Retries on connect failure, step timeouts, and wall-clock timeout; each attempt gets a fresh budget |
 | `--timeout` | `5s` | Wall clock per attempt from TCP connect (`AMARU_PROBE_TIMEOUT`). For multi-sample `--ping`, `(COUNT - 1) × INTERVAL` is added so intentional waits are not cut short |
 | `--timeout-connect` | `5s` | TCP connect only |
-| `--timeout-handshake` | `10s` | Handshake step |
+| `--timeout-handshake` | `10s` | Upper bound on the handshake step. The mini-protocol itself stops after 10 seconds, and the probe ends then |
 | `--timeout-protocol` | `15s` | Tip / peer-share / keep-alive reply |
 | `--time-track` | off | Per-step timestamps, deltas, and TCP byte counters |
 | `--json` | off | Machine-readable JSON (one object, or an array for several targets) |

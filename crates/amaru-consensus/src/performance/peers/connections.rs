@@ -146,6 +146,14 @@ impl PeerPerformance {
         self.bump_generation();
     }
 
+    /// Derived remote temperature. Unknown bearers are [`MiniProtocolUse::None`].
+    pub fn remote_use(&self, conn_id: ConnectionId) -> MiniProtocolUse {
+        self.connections
+            .get(&conn_id)
+            .map(|live| live.record.remote_initiators.derived())
+            .unwrap_or(MiniProtocolUse::None)
+    }
+
     /// Bearers the manager may ask for blocks: applied local use is diffusion.
     pub fn may_initiate(&self) -> BTreeSet<ConnectionId> {
         self.connections
@@ -208,6 +216,16 @@ impl PeerPerformance {
         }
         self.bump_generation();
         self.uninteresting.insert(peer, UninterestingRecord { conn_id, after_rollback, generation: self.generation });
+        self.note_activity(peer, instant_of(at));
+    }
+
+    /// Remember an inbound idle close after the bearer is gone.
+    ///
+    /// Unlike an intersection mark, this stays when the connection record is removed. Peer
+    /// selection reads it once and holds the peer out of the next outbound picks.
+    pub fn record_idle_close(&mut self, peer: Peer, at: ObservedAt) {
+        self.bump_generation();
+        self.idle_closes.insert(peer, self.generation);
         self.note_activity(peer, instant_of(at));
     }
 

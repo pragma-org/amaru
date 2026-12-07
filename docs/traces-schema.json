@@ -8604,6 +8604,35 @@
         "error"
       ]
     },
+    "amaru::protocols::connection::INBOUND_IDLE": {
+      "type": "object",
+      "properties": {
+        "peer": {
+          "type": "string"
+        },
+        "conn_id": {
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "peer",
+        "conn_id",
+        "reason"
+      ],
+      "optional": [],
+      "additionalProperties": false,
+      "name": "inbound_idle",
+      "kind": "event",
+      "target": "amaru::protocols::connection",
+      "description": "An inbound bearer had no running responder protocol for 5s and was closed. Reason ∈ {no_remote_protocol}.",
+      "public": true,
+      "levels": [
+        "warn"
+      ]
+    },
     "amaru::protocols::keepalive::peer::ROUND_TRIP": {
       "type": "object",
       "properties": {
@@ -9224,7 +9253,7 @@
       "name": "failed",
       "kind": "event",
       "target": "amaru::protocols::mux",
-      "description": "The muxer failed while moving data between a protocol and the network. Operation ∈ {send, recv_header, decode_header, recv_data, muxing, after_done}.",
+      "description": "The muxer failed while moving data between a protocol and the network. Operation ∈ {send, recv_header_leading_edge, recv_header_rest, decode_header, recv_data, muxing, after_done, first_segment, reset}.",
       "public": true,
       "levels": [
         "warn",
@@ -9602,7 +9631,7 @@
       "name": "resolved",
       "kind": "event",
       "target": "amaru::protocols::peer_selection::peer",
-      "description": "A selected bootstrap name resolved to a single peer, ready to dial.",
+      "description": "A selected bootstrap name resolved to one peer.",
       "public": true,
       "levels": [
         "info"

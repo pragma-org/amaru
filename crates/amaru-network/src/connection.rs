@@ -47,6 +47,9 @@ pub struct Connection {
     /// Cumulative application bytes delivered via [`ConnectionProvider::recv`].
     /// Mutated only while holding the connections map lock.
     bytes_recv: u64,
+    /// Duplicate of the TCP socket, used to set `SO_LINGER` 0 on reset. The option applies to
+    /// the underlying connection, including the split halves.
+    linger: Mutex<Option<socket2::Socket>>,
 }
 
 impl Connection {
@@ -54,6 +57,7 @@ impl Connection {
         tcp_stream.set_nodelay(true)?;
         let peer_addr = tcp_stream.peer_addr()?;
         let local_addr = tcp_stream.local_addr()?;
+        let linger = socket2::SockRef::from(&tcp_stream).try_clone().ok();
         let (reader, writer) = tcp_stream.into_split();
         Ok(Self {
             peer_addr,
@@ -62,6 +66,7 @@ impl Connection {
             writer: Arc::new(AsyncMutex::new(writer)),
             bytes_sent: 0,
             bytes_recv: 0,
+            linger: Mutex::new(linger),
         })
     }
 
@@ -412,6 +417,25 @@ impl ConnectionProvider for TokioConnections {
                     std::io::Error::other(format!("connection {conn} not found for close"))
                 })?;
                 connection.writer.lock().await.shutdown().await?;
+                Ok(())
+            }
+            .instrument(debug_span!(network::connection::CLOSE,).into()),
+        )
+    }
+
+    fn reset(&self, conn: ConnectionId) -> BoxFuture<'static, std::io::Result<()>> {
+        let resource = self.inner.clone();
+        Box::pin(
+            async move {
+                let connection = resource
+                    .connections
+                    .lock()
+                    .remove(&conn)
+                    .ok_or_else(|| std::io::Error::other(format!("connection {conn} not found for reset")))?;
+                if let Some(sock) = connection.linger.lock().take() {
+                    sock.set_linger(Some(Duration::ZERO))?;
+                }
+                drop(connection);
                 Ok(())
             }
             .instrument(debug_span!(network::connection::CLOSE,).into()),

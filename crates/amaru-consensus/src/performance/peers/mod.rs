@@ -84,6 +84,8 @@ pub struct PeerPerformance {
     share_requests: BTreeMap<Peer, connections::ShareRequests>,
     /// Latest intersection-not-found mark per peer. Dropped when that bearer is gone.
     uninteresting: BTreeMap<Peer, connections::UninterestingRecord>,
+    /// Inbound idle closes. Kept after the bearer is gone so selection can hold the next dial.
+    idle_closes: BTreeMap<Peer, u64>,
     /// Latest observation instant. It only moves forward. See `retention`.
     activity: BTreeMap<Peer, Instant>,
     /// Oldest activity first. Eviction reads a bounded prefix.
