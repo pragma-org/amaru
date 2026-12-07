@@ -30,7 +30,7 @@ use bytes::{Buf, BufMut, Bytes, BytesMut, TryGetError};
 
 use crate::{
     network_effects::{Network, NetworkOps},
-    protocol::{Erased, KnownProtocol, ProtocolId, Role, RoleT},
+    protocol::{Erased, KnownProtocol, ProtocolId, Role, RoleT, ingress_limit},
 };
 
 pub fn register_deserializers() -> amaru_pure_stage::DeserializerGuards {
@@ -334,6 +334,13 @@ pub enum MuxMessage {
     WantNext(ProtocolId<Erased>),
     /// Reading or writing error occurred
     Terminate,
+}
+
+impl MuxMessage {
+    /// Register a handler for individual CBOR messages with the protocol's ingress limit.
+    pub fn register_cbor(protocol: ProtocolId<Erased>, handler: StageRef<HandlerMessage>) -> Self {
+        Self::Register { protocol, frame: Frame::OneCborItem, handler, max_buffer: ingress_limit(protocol) }
+    }
 }
 
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]

@@ -26,7 +26,7 @@ pub use initiator::{
     register_blockfetch_initiator,
 };
 pub use messages::{BatchDone, Block, ClientDone, Message, NoBlocks, RequestRange, StartBatch};
-pub use responder::register_blockfetch_responder;
+pub use responder::{MAX_FETCHED_BLOCKS, register_blockfetch_responder};
 
 /// Receive timeout while the responder has agency (`StBusy` / `StStreaming`).
 ///

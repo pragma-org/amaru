@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{BlockHeight, EraName, Header, cbor, extract_block_header_cbor, to_cbor, utils::debug_bytes};
+use crate::{
+    BlockHeight, EraName, Hasher, Header, HeaderHash, Slot, cbor, extract_block_header_cbor, to_cbor,
+    utils::debug_bytes,
+};
 
 /// Era-tagged header bytes served by ChainSync, preserving the original CBOR.
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Ord, PartialOrd)]
@@ -83,6 +86,32 @@ pub fn decode_shelley_header_block_height(decoder: &mut cbor::Decoder<'_>) -> Re
     decoder.array()?;
     decoder.array()?;
     decoder.u64().map(BlockHeight::from)
+}
+
+/// Read the height and absolute slot when present, then the parent hash.
+/// For Byron, the epoch and slot-in-epoch follow the parent and body proof.
+pub fn decode_header_prefix(
+    decoder: &mut cbor::Decoder<'_>,
+    byron: bool,
+) -> Result<(Option<(BlockHeight, Slot)>, Option<HeaderHash>), cbor::decode::Error> {
+    let position = if byron {
+        decoder.array()?;
+        decoder.u32()?;
+        None
+    } else {
+        Some((decode_shelley_header_block_height(decoder)?, decoder.decode()?))
+    };
+    Ok((position, decoder.decode()?))
+}
+
+/// Hash the original header CBOR. Byron hashes the pair of its block tag and header.
+pub fn hash_header(header: &[u8], byron_tag: Option<u8>) -> HeaderHash {
+    let mut hasher = Hasher::<256>::new();
+    if let Some(tag) = byron_tag {
+        hasher.input(&[0x82, tag]);
+    }
+    hasher.input(header);
+    hasher.finalize()
 }
 
 impl<'b> cbor::Decode<'b, ()> for HeaderContent {
