@@ -63,9 +63,10 @@ pub const MAX_HEADER_CLOCK_SKEW: Duration = Duration::from_secs(2);
 /// For each established session it keeps the current and highest advertised tip, validates
 /// incoming headers for protocol conformance and Praos rules, stores new headers, and notifies
 /// `downstream` of new tips. Misbehaving peers are reported to `peer_selection` as adversarial.
-/// An intersection miss, and a rollback to a point that is not in the store, stop that chainsync
-/// session instead. The rollback is not a usable intersection, so the peer is uninteresting for
-/// the longer interval. Neither path bans the peer or sends a new tip or a fetch.
+/// An intersection miss stops that chainsync session and leaves the peer uninteresting. A
+/// rollback to a point that is not in the store is adversarial: the store holds every header
+/// back to the snapshot it was seeded from, which is older than the longest honest rollback.
+/// Neither path sends a new tip or a fetch.
 ///
 /// # Construction
 ///
@@ -919,9 +920,9 @@ impl TrackPeers {
             }
             IntersectNotFound(tip) => {
                 info!(consensus::chainsync::INTERSECT_NOT_FOUND, peer, highest = tip);
-                // Not hostility: keep the bearer. Selection demotes it on the next tick.
+                // Not a ban. Ending the session tears this bearer down; selection holds the peer off from the close.
                 let now = eff.clock().await;
-                PeerTrack::new(&eff).record_uninteresting(peer, conn_id, false, now).await;
+                PeerTrack::new(&eff).record_uninteresting(peer, conn_id, now).await;
                 eff.send(&handler, chainsync::InitiatorMessage::Done).await;
                 self.purge_connection(conn_id);
                 self.clear_availability_if_gone(&peer, &eff).await;
@@ -1049,15 +1050,8 @@ impl TrackPeers {
                             let now = eff.clock().await;
                             eff.external(Performance::record_rollback(peer, current_tip, parent, now)).await;
                         }
-                        Err(ConsensusError::UnknownPoint(_)) => {
-                            // Not in the store: this session no longer has a usable intersection.
-                            // That is a rollback past the intersection, not an invalid header.
-                            let now = eff.clock().await;
-                            PeerTrack::new(&eff).record_uninteresting(peer, conn_id, true, now).await;
-                            eff.send(&handler, chainsync::InitiatorMessage::Done).await;
-                            self.purge_connection(conn_id);
-                            self.clear_availability_if_gone(&peer, &eff).await;
-                        }
+                        // A missing hash is included. The store holds every header back to its
+                        // snapshot, so that point is not a chain this node can follow.
                         Err(error) => {
                             error!(consensus::chainsync::ROLL_BACKWARD_FAILED, peer, error = error.to_string());
                             eff.send(&handler, chainsync::InitiatorMessage::RequestNext).await;

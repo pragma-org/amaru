@@ -206,7 +206,7 @@ pub(super) async fn test_chainsync_stage(
             tracing::info!(peer = %msg.peer, %tip, "intersect not found");
             // The bearer stays up. Peer selection demotes it from this mark.
             let now = eff.clock().await;
-            PeerTrack::new(&eff).record_uninteresting(msg.peer, msg.conn_id, false, now).await;
+            PeerTrack::new(&eff).record_uninteresting(msg.peer, msg.conn_id, now).await;
         }
         RollForward(header_content, tip) => {
             let block_header: Header = cbor::from_cbor(header_content.cbor.as_slice()).unwrap();

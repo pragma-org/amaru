@@ -9541,10 +9541,13 @@
       ],
       "additionalProperties": false,
       "name": "disconnected",
-      "kind": "span",
+      "kind": "event",
       "target": "amaru::protocols::peer_selection::peer",
       "description": "A connection has been terminated (graceful disconnect, error, handshake refusal, or network error).",
-      "public": true
+      "public": true,
+      "levels": [
+        "debug"
+      ]
     },
     "amaru::protocols::peer_selection::peer::REMOTE_USE": {
       "type": "object",

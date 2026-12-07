@@ -237,7 +237,7 @@ pub trait PeerTracking: Send + Sync + 'static {
     ///
     /// The latest mark for `peer` replaces any earlier one. The write bumps the generation peer
     /// selection watches. It does not choose the next header or block.
-    fn record_uninteresting(&self, peer: Peer, conn_id: ConnectionId, after_rollback: bool, at: ObservedAt);
+    fn record_uninteresting(&self, peer: Peer, conn_id: ConnectionId, at: ObservedAt);
 
     /// An established inbound bearer was closed because no responder protocol was running.
     ///

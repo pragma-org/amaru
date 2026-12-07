@@ -347,7 +347,7 @@ fn test_intersect_not_found_untracked_notifies_uninteresting() {
             te_state("tp-1", &state).into(),
             te_input("tp-1", &msg).into(),
             te_clock_suspend("tp-1").into(),
-            te_record_uninteresting("tp-1", peer, conn_id, false, now).into(),
+            te_record_uninteresting("tp-1", peer, conn_id, now).into(),
             te_send("tp-1", &prep.handler, chainsync::InitiatorMessage::Done).into(),
             te_clear_peer_availability("tp-1", peer).into(),
             te_state("tp-1", &state).into(),
@@ -383,7 +383,7 @@ fn test_intersect_not_found_removes_peer() {
             te_state("tp-1", &state).into(),
             te_input("tp-1", &msg).into(),
             te_clock_suspend("tp-1").into(),
-            te_record_uninteresting("tp-1", peer, prep.conn_id, false, now).into(),
+            te_record_uninteresting("tp-1", peer, prep.conn_id, now).into(),
             te_send("tp-1", &prep.handler, chainsync::InitiatorMessage::Done).into(),
             te_clear_peer_availability("tp-1", peer).into(),
             te_state("tp-1", &expected).into(),
@@ -1358,7 +1358,7 @@ fn test_roll_backward_unknown_peer_removes_peer() {
 }
 
 #[test]
-fn test_roll_backward_unknown_point_is_uninteresting() {
+fn test_roll_backward_unknown_point_is_adversarial() {
     let prep = test_prep();
     let peer = Peer::for_test(3001);
     let current = Point::Specific(1u64.into(), HeaderHash::from([1u8; 32]), BlockHeight::from(1));
@@ -1373,7 +1373,6 @@ fn test_roll_backward_unknown_point_is_uninteresting() {
     let mut state = prep.state.clone();
     state.insert_peer(peer, prep.conn_id, Point::Origin, Point::Origin);
 
-    let now = Instant::at_offset(Duration::from_secs(SIM_INITIAL_CLOCK_SECS), start_in_era().relative_time);
     let (running, _guards, mut logs) = setup(&prep.rt_handle(), state.clone(), msg.clone(), build_store(&[]));
     assert_trace_contains(
         &running,
@@ -1381,23 +1380,14 @@ fn test_roll_backward_unknown_point_is_uninteresting() {
             te_state("tp-1", &state).into(),
             te_input("tp-1", &msg).into(),
             te_load_point("tp-1", current.hash()).into(),
-            te_clock_suspend("tp-1").into(),
-            te_record_uninteresting("tp-1", peer, prep.conn_id, true, now).into(),
-            te_send("tp-1", &prep.handler, chainsync::InitiatorMessage::Done).into(),
-            te_clear_peer_availability("tp-1", peer).into(),
+            te_send("tp-1", &prep.handler, RequestNext).into(),
+            te_send("tp-1", "peer_selection", PeerSelectionMsg::adversarial(peer)).into(),
             te_state("tp-1", &expected).into(),
         ],
     );
-    assert_trace_does_not_contain(
-        &running,
-        &[tm_send("tp-1", "peer_selection", PeerSelectionMsg::adversarial(peer)), tm_send("tp-1", "", RequestNext)],
-    );
-    logs.assert_and_remove(Level::INFO, &["chainsync.roll_backward"]).assert_no_remaining_at([
-        Level::DEBUG,
-        Level::INFO,
-        Level::WARN,
-        Level::ERROR,
-    ]);
+    logs.assert_and_remove(Level::ERROR, &["chainsync.roll_backward_failed", "Unknown point"])
+        .assert_and_remove(Level::INFO, &["chainsync.roll_backward"])
+        .assert_no_remaining_at([Level::DEBUG, Level::INFO, Level::WARN, Level::ERROR]);
 }
 
 /// Tests that a RollForward whose header height requires a ledger height beyond what is currently

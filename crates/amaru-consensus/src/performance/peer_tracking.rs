@@ -131,8 +131,8 @@ impl PeerTracking for Performance {
         self.submit(PerformanceOp::Peer(PeerOp::RecordShareRequestServed { requester, amount, at }));
     }
 
-    fn record_uninteresting(&self, peer: Peer, conn_id: ConnectionId, after_rollback: bool, at: ObservedAt) {
-        self.submit(PerformanceOp::Peer(PeerOp::RecordUninteresting { peer, conn_id, after_rollback, at }));
+    fn record_uninteresting(&self, peer: Peer, conn_id: ConnectionId, at: ObservedAt) {
+        self.submit(PerformanceOp::Peer(PeerOp::RecordUninteresting { peer, conn_id, at }));
     }
 
     fn record_idle_close(&self, peer: Peer, at: ObservedAt) {

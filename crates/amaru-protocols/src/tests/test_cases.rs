@@ -234,7 +234,7 @@ async fn connection_steps_down_through_maintenance_and_is_removed() -> anyhow::R
 async fn wait_for_uninteresting(tracking: &InMemoryPeerTracking, conn_id: ConnectionId) -> anyhow::Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
-        if tracking.uninteresting().iter().any(|(_, id, after_rollback, _)| *id == conn_id && !*after_rollback) {
+        if tracking.uninteresting().iter().any(|(_, id, _)| *id == conn_id) {
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {

@@ -3372,7 +3372,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | `address_rejected` | `event` | warn | public | A candidate address was rejected and will not be used as a Peer. | address, reason |  |
 | `connected` | `span` |  | public | A connection has been established and the handshake completed successfully. local_use ∈ {none, maintenance, diffusion}. | peer, conn_id, direction, full_duplex, local_use |  |
 | `demoted` | `event` | info | public | Local use dropped to Maintenance. Reason ∈ {churn, uninteresting}. | peer, conn_id, reason |  |
-| `disconnected` | `span` |  | public | A connection has been terminated (graceful disconnect, error, handshake refusal, or network error). | peer, conn_id, direction | reason |
+| `disconnected` | `event` | debug | public | A connection has been terminated (graceful disconnect, error, handshake refusal, or network error). | peer, conn_id, direction | reason |
 | `remote_use` | `event` | info | public | The derived remote temperature of a bearer changed. remote_use ∈ {none, maintenance, diffusion}. | peer, conn_id, remote_use |  |
 | `removed` | `event` | warn | public | A peer was removed after behaving adversarially | peer, direction, peer_state, is_static |  |
 | `resolve_failed` | `event` | warn | public | Name resolution for a bootstrap candidate failed (no viable address). | candidate, reason |  |
@@ -3427,7 +3427,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 </details>
 
-<details><summary>span: `disconnected`</summary>
+<details><summary>event: `disconnected`</summary>
 
 | field | type | required |
 | --- | --- | --- |

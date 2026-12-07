@@ -152,14 +152,8 @@ impl<T> PeerTrack<'_, T> {
         self.0.external(RecordShareRequestServedEffect { requester, amount, at })
     }
 
-    pub fn record_uninteresting(
-        &self,
-        peer: Peer,
-        conn_id: ConnectionId,
-        after_rollback: bool,
-        at: Instant,
-    ) -> BoxFuture<'static, ()> {
-        self.0.external(RecordUninterestingEffect { peer, conn_id, after_rollback, at })
+    pub fn record_uninteresting(&self, peer: Peer, conn_id: ConnectionId, at: Instant) -> BoxFuture<'static, ()> {
+        self.0.external(RecordUninterestingEffect { peer, conn_id, at })
     }
 
     pub fn record_idle_close(&self, peer: Peer, at: Instant) -> BoxFuture<'static, ()> {
@@ -357,7 +351,6 @@ impl ExternalEffectAPI for RecordShareRequestServedEffect {
 pub struct RecordUninterestingEffect {
     pub peer: Peer,
     pub conn_id: ConnectionId,
-    pub after_rollback: bool,
     pub at: Instant,
 }
 
@@ -367,7 +360,7 @@ impl ExternalEffectAPI for RecordUninterestingEffect {
     fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
         let tracking = require_tracking(&resources);
         self.wrap(move |this| async move {
-            tracking.record_uninteresting(this.peer, this.conn_id, this.after_rollback, observed_at(this.at));
+            tracking.record_uninteresting(this.peer, this.conn_id, observed_at(this.at));
         })
     }
 }
@@ -475,7 +468,7 @@ mod tests {
         drive(Box::new(RecordKeepaliveRttEffect { peer: alice, rtt: Duration::from_millis(15), at }));
         drive(Box::new(RecordSharedPeersEffect { from: alice, addrs: vec![addr], at }));
         drive(Box::new(RecordShareRequestServedEffect { requester: alice, amount: 4, at }));
-        drive(Box::new(RecordUninterestingEffect { peer: alice, conn_id: conn.conn_id, after_rollback: false, at }));
+        drive(Box::new(RecordUninterestingEffect { peer: alice, conn_id: conn.conn_id, at }));
         drive(Box::new(RecordIdleCloseEffect { peer: alice, at }));
         let response = rt.block_on(
             (Box::new(QuerySharePeersEffect { requester: alice, amount: 4, now: at }) as Box<dyn ExternalEffect>)
@@ -490,7 +483,7 @@ mod tests {
         assert_eq!(recorder.keepalives(), vec![(alice, Duration::from_millis(15), seen)]);
         assert_eq!(recorder.shared_peers(), vec![(alice, vec![addr], seen)]);
         assert_eq!(recorder.share_requests(), vec![(alice, 4, seen)]);
-        assert_eq!(recorder.uninteresting(), vec![(alice, conn.conn_id, false, seen)]);
+        assert_eq!(recorder.uninteresting(), vec![(alice, conn.conn_id, seen)]);
         assert_eq!(recorder.idle_closes(), vec![(alice, seen)]);
         assert_eq!(recorder.share_queries(), vec![(alice, 4, seen)]);
         assert_eq!(addrs, vec![reply]);

@@ -64,7 +64,7 @@ pub struct TestPrep {
     /// Extra established bearers recorded before the stage runs.
     pub established_connections: Vec<ConnectionRecord>,
     /// Intersection-not-found mark recorded before the stage runs.
-    pub uninteresting: Option<(Peer, ConnectionId, bool)>,
+    pub uninteresting: Option<(Peer, ConnectionId)>,
     /// Replaces ledger candidates before the stage runs, bumping the generation.
     pub ledger_write: Option<BTreeSet<PeerCandidate>>,
 }
@@ -208,8 +208,8 @@ fn setup_preload_with_mode(
                 let at = conn.established_at;
                 prep.rt.block_on(performance.record_connection_established(conn.clone(), at));
             }
-            if let Some((peer, conn_id, after_rollback)) = prep.uninteresting {
-                performance.record_uninteresting(peer, conn_id, after_rollback, observed);
+            if let Some((peer, conn_id)) = prep.uninteresting {
+                performance.record_uninteresting(peer, conn_id, observed);
             }
             if let Some(candidates) = prep.ledger_write.clone() {
                 performance.testing_replace_ledger_candidates(candidates);
