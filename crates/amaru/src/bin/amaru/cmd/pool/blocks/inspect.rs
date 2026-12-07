@@ -227,7 +227,7 @@ fn classify<C: DiagnosticChainStore>(
 
             let (outcome, block, best_chain_at_height) = match our_block {
                 Some(header) => {
-                    let entry = block_entry(chain, header, &tip);
+                    let entry = block_entry(chain, header, &tip)?;
                     let at_height = (!entry.on_best_chain)
                         .then(|| {
                             best_chain
@@ -298,18 +298,18 @@ fn best_chain_view<C: DiagnosticChainStore>(
     BestChainView { floor, by_height }
 }
 
-fn block_entry<C: DiagnosticChainStore>(chain: &C, header: &Header, tip: &Point) -> BlockEntry {
+fn block_entry<C: DiagnosticChainStore>(chain: &C, header: &Header, tip: &Point) -> anyhow::Result<BlockEntry> {
     let on_best_chain = chain.is_on_best_chain(header.point().into());
-    BlockEntry {
+    Ok(BlockEntry {
         hash: header.hash().to_string(),
         height: header.block_height().as_u64(),
         parent: header.parent().map(|parent| parent.to_string()),
         vrf_output: hex::encode(header.vrf_output()),
         on_best_chain,
-        has_block: chain.has_block(&header.hash()).unwrap_or(false),
+        has_block: chain.has_block(&header.hash())?,
         depth: on_best_chain.then(|| tip.block_height() - header.block_height()),
         valid: chain.load_header_with_validity(&header.hash()).and_then(|(_, valid)| valid),
-    }
+    })
 }
 
 fn other_block_entry<C: DiagnosticChainStore>(chain: &C, header: &Header) -> OtherBlockEntry {
