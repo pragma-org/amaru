@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use amaru_kernel::{PlutusScript, PlutusVersion, ProtocolVersion, ToBytes, reify_plutus_version};
+use amaru_kernel::{PlutusScript, PlutusVersion, ProtocolVersion, reify_plutus_version};
 use bumpalo::collections::Vec as BumpVec;
 use stacksafe::stacksafe;
 
@@ -44,7 +44,7 @@ pub fn decode_plutus_script<'a, const V: usize>(
     protocol_version: ProtocolVersion,
     arena: &'a Arena,
 ) -> Result<(&'a Program<'a, DeBruijn>, PlutusVersion), FlatDecodeError> {
-    let bytes = script.to_bytes().map_err(|e| {
+    let (bytes, envelope_remainder) = script.unwrap_envelope().map_err(|e| {
         FlatDecodeError::Message(format!("unable to get raw flat bytes: error={e}, script={script:#?}"))
     })?;
 
@@ -64,9 +64,14 @@ pub fn decode_plutus_script<'a, const V: usize>(
         )));
     }
 
+    // For backwards compatability, we must allow bytes after the envelope for Plutus V1 and V2.
+    if plutus_version >= PlutusVersion::V3 && envelope_remainder > 0 {
+        return Err(FlatDecodeError::TrailingEnvelopeBytes(envelope_remainder));
+    }
+
     let (program, remainder) = decode(arena, bytes, plutus_version, protocol_version)?;
 
-    if plutus_version >= PlutusVersion::V3 && remainder > 0 {
+    if remainder > 0 {
         return Err(FlatDecodeError::TrailingBytes(remainder));
     }
 

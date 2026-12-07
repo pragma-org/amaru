@@ -1,0 +1,5 @@
+kind: Fixed
+body: Plutus scripts with extra bytes after the flat program are rejected for all versions. V3 correctly rejects any bytes after the CBOR envelope.
+time: 2026-12-07T13:00:58.659811-05:00
+custom:
+    Area: amaru-ledger
