@@ -20,7 +20,7 @@ use amaru_metrics::ledger::LedgerMetrics;
 use amaru_observability::{AttachedSpan, NoParent, TraceContext, amaru::consensus::block::VALIDATE};
 use amaru_ouroboros_traits::{
     BlockValidationError, CanReadBlockBuilderConstraints, CanValidateBlocks, CanValidateTxs, FindCommonAncestorResult,
-    ForkSwitchOutcome, HasStakePools, Nonces, TransactionValidationError, ValidationMode, verify_block_integrity,
+    ForkSwitchOutcome, HasStakePools, Nonces, TransactionValidationError, ValidationMode, block_addressed_by,
 };
 use amaru_protocols::store_effects::ResourceHeaderStore;
 use amaru_pure_stage::{BoxFuture, Effects, ExternalEffectAPI, Resources, SendData, Void};
@@ -222,7 +222,7 @@ impl ExternalEffectAPI for ValidateBlockEffect {
                     .load_block(&point.hash())
                     .map_err(|e| BlockValidationError::new(e.into()))?
                     .ok_or(BlockValidationError::new(anyhow::anyhow!("block not found")))?;
-                let block = verify_block_integrity(block, &point.hash())
+                let block = block_addressed_by(block, &point.hash())
                     .decode()
                     .map_err(|e| BlockValidationError::new(e.into()))?;
                 let validator = resources

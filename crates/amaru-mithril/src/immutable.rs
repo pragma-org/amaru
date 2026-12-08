@@ -42,7 +42,7 @@ const IMMUTABLE_EXTENSIONS: [&str; 3] = ["chunk", "primary", "secondary"];
 /// size remains fixed across hard forks, even when the ledger's epoch length changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct ImmutableChunkSize(NonZeroU64);
+pub(crate) struct ImmutableChunkSize(NonZeroU64);
 
 impl ImmutableChunkSize {
     /// Use the chunk size of the source database, in regular slots (excluding the EBB entry).
@@ -75,6 +75,10 @@ impl ImmutableChunkSize {
             .map(Slot::from)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "chunk slot overflow"))
     }
+}
+
+pub fn chunk_for_slot(network: NetworkName, slot: Slot) -> anyhow::Result<u64> {
+    Ok(ImmutableChunkSize::for_network(network)?.chunk_for_slot(slot))
 }
 
 /// A block read from the cardano-node immutable store.
@@ -284,23 +288,15 @@ fn immutable_raw_blocks_iter(
 }
 
 pub(crate) fn iter_indexed_chunks<I: Iterator<Item = ImmutableResult<IndexedBlock>>>(
-    mut chunks: impl Iterator<Item = u64>,
+    chunks: impl Iterator<Item = u64>,
     mut read_chunk: impl FnMut(u64) -> ImmutableResult<I>,
 ) -> impl Iterator<Item = ImmutableResult<IndexedBlock>> {
-    let mut current = None;
-    std::iter::from_fn(move || {
-        loop {
-            if current.is_none() {
-                current = match read_chunk(chunks.next()?) {
-                    Ok(blocks) => Some(blocks),
-                    Err(error) => return Some(Err(error)),
-                };
-            }
-            if let Some(block) = current.as_mut().and_then(Iterator::next) {
-                return Some(block);
-            }
-            current = None;
-        }
+    chunks.flat_map(move |chunk| {
+        let (blocks, error) = match read_chunk(chunk) {
+            Ok(blocks) => (Some(blocks), None),
+            Err(error) => (None, Some(Err(error))),
+        };
+        blocks.into_iter().flatten().chain(error)
     })
 }
 

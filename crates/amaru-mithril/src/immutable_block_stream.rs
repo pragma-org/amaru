@@ -91,11 +91,7 @@ impl HistoricalSnapshot {
 
     /// Verify that the snapshot contains the bootstrap point, then stream verified blocks in chain order.
     /// Create and consume the iterator on a blocking thread. Only the current chunk is held in memory.
-    pub fn into_blocks(self) -> Result<impl Iterator<Item = Result<(NetworkPoint, Vec<u8>)>>> {
-        self.into_blocks_with_progress(|| {})
-    }
-
-    /// Like [`Self::into_blocks`], with a callback after each import chunk is downloaded and its
+    /// Calls back after each import chunk is downloaded and its
     /// files are verified. The initial download to check the bootstrap point is excluded.
     pub fn into_blocks_with_progress(
         self,

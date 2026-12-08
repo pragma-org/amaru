@@ -22,9 +22,8 @@ use amaru_kernel::{
 };
 
 use crate::{
-    DiagnosticChainStore, FullChainStore, Nonces, OpcertSequenceNumbers, StoreError,
+    DiagnosticChainStore, FullChainStore, Nonces, OpcertSequenceNumbers, StoreError, header_addressed_by,
     stores::chain_store::{BaseReadChainStore, ReadChainStore, WriteChainStore},
-    verify_header_integrity,
 };
 
 /// An in-memory implementation of a ChainStore used by the consensus stages.
@@ -103,7 +102,7 @@ impl BaseReadChainStore for InMemoryChainStore {
     #[expect(clippy::unwrap_used)]
     fn load_header(&self, hash: &HeaderHash) -> Option<Header> {
         let inner = self.inner.lock().unwrap();
-        inner.headers.get(hash).cloned().map(|header| verify_header_integrity(header, hash))
+        inner.headers.get(hash).cloned().map(|header| header_addressed_by(header, hash))
     }
 
     fn find_historical_intersect(&self, _point: Point) -> Result<Option<Point>, StoreError> {
@@ -117,7 +116,7 @@ impl BaseReadChainStore for InMemoryChainStore {
     #[expect(clippy::unwrap_used)]
     fn load_header_with_validity(&self, hash: &HeaderHash) -> Option<(Header, Option<bool>)> {
         let inner = self.inner.lock().unwrap();
-        let header = inner.headers.get(hash).cloned().map(|header| verify_header_integrity(header, hash));
+        let header = inner.headers.get(hash).cloned().map(|header| header_addressed_by(header, hash));
         let validity = inner.block_validity.get(hash).copied();
         header.map(|h| (h, validity))
     }
@@ -325,7 +324,7 @@ struct InMemConsensusSnapshot {
 
 impl BaseReadChainStore for InMemConsensusSnapshot {
     fn load_header(&self, hash: &HeaderHash) -> Option<Header> {
-        self.headers.get(hash).cloned().map(|header| verify_header_integrity(header, hash))
+        self.headers.get(hash).cloned().map(|header| header_addressed_by(header, hash))
     }
 
     fn find_historical_intersect(&self, _point: Point) -> Result<Option<Point>, StoreError> {
@@ -337,7 +336,7 @@ impl BaseReadChainStore for InMemConsensusSnapshot {
     }
 
     fn load_header_with_validity(&self, hash: &HeaderHash) -> Option<(Header, Option<bool>)> {
-        let header = self.headers.get(hash).cloned().map(|header| verify_header_integrity(header, hash));
+        let header = self.headers.get(hash).cloned().map(|header| header_addressed_by(header, hash));
         let validity = self.block_validity.get(hash).copied();
         header.map(|h| (h, validity))
     }
@@ -488,7 +487,7 @@ impl DiagnosticChainStore for InMemoryChainStore {
             inner
                 .headers
                 .iter()
-                .map(|(hash, header)| verify_header_integrity(header.clone(), hash))
+                .map(|(hash, header)| header_addressed_by(header.clone(), hash))
                 .collect::<Vec<_>>()
                 .into_iter(),
         )

@@ -30,7 +30,7 @@ use amaru_protocols::{
     mux::{self, MuxMessage},
     peer_sharing::{ShareResult, register_peer_sharing_initiator_oneshot},
     peer_tracking::InMemoryPeerTracking,
-    protocol::{PROTO_HANDSHAKE, Role, early_mini_protocol_buffers},
+    protocol::{PROTO_HANDSHAKE, Role, early_mini_protocol_buffers, ingress_limit},
     protocol_messages::{version_data::PeerSharing, version_number::VersionNumber, version_table::VersionTable},
     store_effects::ResourceHeaderStore,
 };
@@ -713,7 +713,16 @@ async fn driver_stage(mut state: Driver, msg: DriverMsg, eff: Effects<DriverMsg>
                 .wire_up(hs, handshake::HandshakeInitiator::new(muxer.clone(), hs_reply, versions, state.peer))
                 .await;
 
-            eff.send(&muxer, MuxMessage::register_cbor(PROTO_HANDSHAKE.erase(), hs.contramap(handshake::ingest))).await;
+            eff.send(
+                &muxer,
+                MuxMessage::Register {
+                    protocol: PROTO_HANDSHAKE.erase(),
+                    frame: mux::Frame::OneCborItem,
+                    handler: hs.contramap(handshake::ingest),
+                    max_buffer: ingress_limit(PROTO_HANDSHAKE),
+                },
+            )
+            .await;
 
             state.muxer = Some(muxer);
             state.phase = Phase::Handshaking;

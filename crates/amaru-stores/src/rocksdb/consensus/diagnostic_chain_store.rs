@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use amaru_kernel::{Hash, Header, HeaderHash, PoolId, RawBlock, Slot, from_cbor, size, size::HEADER};
-use amaru_ouroboros_traits::{DiagnosticChainStore, Nonces, verify_header_integrity};
+use amaru_ouroboros_traits::{DiagnosticChainStore, Nonces, header_addressed_by};
 use rocksdb::{Direction, IteratorMode, PrefixRange, ReadOptions};
 
 use crate::rocksdb::{
@@ -46,7 +46,7 @@ impl DiagnosticChainStore for RocksDBStore {
                         return None;
                     }
                     let hash = Hash::try_from(&k[CONSENSUS_PREFIX_LEN..]).ok()?;
-                    from_cbor(v.as_ref()).map(|header| verify_header_integrity(header, &hash))
+                    from_cbor(v.as_ref()).map(|header| header_addressed_by(header, &hash))
                 }
                 Err(err) => panic!("error iterating over headers: {}", err),
             },
