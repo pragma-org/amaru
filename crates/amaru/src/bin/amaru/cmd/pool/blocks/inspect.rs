@@ -18,7 +18,7 @@ use std::{
 };
 
 use amaru::lifecycle::{Runnable, RuntimeKind};
-use amaru_kernel::{Epoch, Header, IsHeader, NetworkName, Nonce, Point, PoolId, Slot};
+use amaru_kernel::{BlockHeight, Epoch, Header, HeaderHash, IsHeader, NetworkName, Nonce, Point, PoolId, Slot};
 use amaru_observability::warn;
 use amaru_ouroboros::{BaseReadChainStore, DiagnosticChainStore};
 use amaru_stores::rocksdb::{RocksDBHistoricalStores, RocksDbConfig, consensus::RocksDBStore};
@@ -78,9 +78,9 @@ enum Outcome {
 /// The pool's own block at a led slot.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 struct BlockEntry {
-    hash: String,
-    height: u64,
-    parent: Option<String>,
+    hash: HeaderHash,
+    height: BlockHeight,
+    parent: Option<HeaderHash>,
     /// Raw VRF output of the header, the value chain selection breaks ties on.
     vrf_output: String,
     on_best_chain: bool,
@@ -95,11 +95,12 @@ struct BlockEntry {
 /// A block of another pool: either at the same slot, or the best-chain block at the same height.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 struct OtherBlockEntry {
-    hash: String,
-    slot: u64,
-    height: u64,
-    pool_id: String,
-    parent: Option<String>,
+    hash: HeaderHash,
+    slot: Slot,
+    height: BlockHeight,
+    #[serde(serialize_with = "bech32_pool_id")]
+    pool_id: PoolId,
+    parent: Option<HeaderHash>,
     /// Raw VRF output of the header, the value chain selection breaks ties on.
     vrf_output: String,
     on_best_chain: bool,
@@ -107,7 +108,7 @@ struct OtherBlockEntry {
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 struct SlotEntry {
-    slot: u64,
+    slot: Slot,
     relative_slot: u64,
     time: String,
     outcome: Outcome,
@@ -122,13 +123,19 @@ struct SlotEntry {
 #[derive(Debug, Serialize, PartialEq, Eq)]
 struct BlocksReport {
     epoch: Epoch,
-    pool_id: String,
+    #[serde(serialize_with = "bech32_pool_id")]
+    pool_id: PoolId,
     nonce: Nonce,
     speculative_nonce: bool,
     /// Start of the observed history connected to the tip; earlier slots report unknown.
-    coverage_from_slot: Option<u64>,
-    tip_slot: u64,
+    coverage_from_slot: Option<Slot>,
+    tip_slot: Slot,
     slots: Vec<SlotEntry>,
+}
+
+/// Serialize a pool id in its bech32 form, as `pool schedule inspect` does.
+fn bech32_pool_id<S: serde::Serializer>(pool_id: &PoolId, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(pool_id)
 }
 
 impl InspectArgs {
@@ -178,11 +185,11 @@ impl InspectArgs {
             "{}",
             serde_json::to_string_pretty(&BlocksReport {
                 epoch: leadership.epoch,
-                pool_id: leadership.pool_id.to_string(),
+                pool_id: leadership.pool_id,
                 nonce: leadership.nonce,
                 speculative_nonce: leadership.speculative_nonce,
-                coverage_from_slot: classified.coverage_from_slot.map(|slot| slot.as_u64()),
-                tip_slot: chain.get_best_chain_tip().slot_or_default().as_u64(),
+                coverage_from_slot: classified.coverage_from_slot,
+                tip_slot: chain.get_best_chain_tip().slot_or_default(),
                 slots: classified.slots,
             })?
         );
@@ -245,7 +252,7 @@ fn classify<C: DiagnosticChainStore>(
             };
 
             Ok(SlotEntry {
-                slot: slot.as_u64(),
+                slot: *slot,
                 relative_slot: slot.elapsed_from(epoch_start)?,
                 time: format_time(*slot)?,
                 outcome,
@@ -301,9 +308,9 @@ fn best_chain_view<C: DiagnosticChainStore>(
 fn block_entry<C: DiagnosticChainStore>(chain: &C, header: &Header, tip: &Point) -> anyhow::Result<BlockEntry> {
     let on_best_chain = chain.is_on_best_chain(header.point().into());
     Ok(BlockEntry {
-        hash: header.hash().to_string(),
-        height: header.block_height().as_u64(),
-        parent: header.parent().map(|parent| parent.to_string()),
+        hash: header.hash(),
+        height: header.block_height(),
+        parent: header.parent(),
         vrf_output: hex::encode(header.vrf_output()),
         on_best_chain,
         has_block: chain.has_block(&header.hash())?,
@@ -314,11 +321,11 @@ fn block_entry<C: DiagnosticChainStore>(chain: &C, header: &Header, tip: &Point)
 
 fn other_block_entry<C: DiagnosticChainStore>(chain: &C, header: &Header) -> OtherBlockEntry {
     OtherBlockEntry {
-        hash: header.hash().to_string(),
-        slot: header.slot().as_u64(),
-        height: header.block_height().as_u64(),
-        pool_id: header.pool_id().to_string(),
-        parent: header.parent().map(|parent| parent.to_string()),
+        hash: header.hash(),
+        slot: header.slot(),
+        height: header.block_height(),
+        pool_id: header.pool_id(),
+        parent: header.parent(),
         vrf_output: hex::encode(header.vrf_output()),
         on_best_chain: chain.is_on_best_chain(header.point().into()),
     }
@@ -358,11 +365,11 @@ mod tests {
 
     fn other_entry(header: &Header, on_best_chain: bool) -> OtherBlockEntry {
         OtherBlockEntry {
-            hash: header.hash().to_string(),
-            slot: header.slot().as_u64(),
-            height: header.block_height().as_u64(),
-            pool_id: header.pool_id().to_string(),
-            parent: header.parent().map(|parent| parent.to_string()),
+            hash: header.hash(),
+            slot: header.slot(),
+            height: header.block_height(),
+            pool_id: header.pool_id(),
+            parent: header.parent(),
             vrf_output: hex::encode(header.vrf_output()),
             on_best_chain,
         }
@@ -400,7 +407,7 @@ mod tests {
             classified.slots,
             vec![
                 SlotEntry {
-                    slot: 5,
+                    slot: Slot::from(5),
                     relative_slot: 5,
                     time: String::new(),
                     outcome: Outcome::Unknown,
@@ -409,14 +416,14 @@ mod tests {
                     best_chain_at_height: None,
                 },
                 SlotEntry {
-                    slot: 20,
+                    slot: Slot::from(20),
                     relative_slot: 20,
                     time: String::new(),
                     outcome: Outcome::Forged,
                     block: Some(BlockEntry {
-                        hash: won.hash().to_string(),
-                        height: 2,
-                        parent: Some(root.hash().to_string()),
+                        hash: won.hash(),
+                        height: BlockHeight::from(2),
+                        parent: Some(root.hash()),
                         vrf_output: String::new(),
                         on_best_chain: true,
                         has_block: true,
@@ -427,14 +434,14 @@ mod tests {
                     best_chain_at_height: None,
                 },
                 SlotEntry {
-                    slot: 25,
+                    slot: Slot::from(25),
                     relative_slot: 25,
                     time: String::new(),
                     outcome: Outcome::Forged,
                     block: Some(BlockEntry {
-                        hash: lost.hash().to_string(),
-                        height: 3,
-                        parent: Some(won.hash().to_string()),
+                        hash: lost.hash(),
+                        height: BlockHeight::from(3),
+                        parent: Some(won.hash()),
                         vrf_output: String::new(),
                         on_best_chain: false,
                         has_block: false,
@@ -445,7 +452,7 @@ mod tests {
                     best_chain_at_height: Some(other_entry(&height_rival, true)),
                 },
                 SlotEntry {
-                    slot: 35,
+                    slot: Slot::from(35),
                     relative_slot: 35,
                     time: String::new(),
                     outcome: Outcome::Absent,
@@ -454,7 +461,7 @@ mod tests {
                     best_chain_at_height: None,
                 },
                 SlotEntry {
-                    slot: 50,
+                    slot: Slot::from(50),
                     relative_slot: 50,
                     time: String::new(),
                     outcome: Outcome::Unknown,
