@@ -776,7 +776,7 @@ fn chainsync_traverses_imported_blocks_and_the_live_chain() {
     let store = initialise_test_ro_store(tempdir.path()).unwrap();
     let anchor = store.get_anchor_point();
     let tip = store.get_best_chain_tip();
-    let mut pointer = store.find_intersect_point(vec![NetworkPoint::Origin]).unwrap();
+    let mut pointer = store.find_intersect_point(vec![NetworkPoint::Origin]).unwrap().unwrap();
     archive.push(archive_entry(&live));
     for ((expected, _, block), height) in archive.iter().zip([0, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9]) {
         let NextBestChainHeader::RollForward { point, header } = store.next_best_chain_header(&pointer).unwrap() else {
@@ -786,8 +786,11 @@ fn chainsync_traverses_imported_blocks_and_the_live_chain() {
         assert_eq!(point.block_height(), BlockHeight::from(height));
         assert_eq!(header, HeaderContent::from_block(block).unwrap());
         assert_eq!(amaru_kernel::from_cbor::<HeaderContent>(&to_cbor(&header)), Some(header));
-        assert_eq!(store.find_intersect_point(vec![*expected]), Some(point));
-        assert_eq!(store.find_intersect_point(vec![NetworkPoint::Specific(999999.into(), expected.hash())]), None);
+        assert_eq!(store.find_intersect_point(vec![*expected]).unwrap(), Some(point));
+        assert_eq!(
+            store.find_intersect_point(vec![NetworkPoint::Specific(999999.into(), expected.hash())]).unwrap(),
+            None
+        );
         pointer = point;
     }
     assert_eq!(store.next_best_chain_header(&pointer).unwrap(), NextBestChainHeader::AtTip);
@@ -806,10 +809,10 @@ fn chainsync_does_not_skip_missing_history_or_accept_unindexed_blocks() {
     store.remove_block(&blocks[1].header.hash()).unwrap();
     assert_eq!(store.next_best_chain(&blocks[0].header.point()), None);
     assert!(store.next_best_chain_header(&blocks[0].header.point()).is_err());
-    assert_eq!(store.find_intersect_point(vec![blocks[1].header.point().into()]), None);
+    assert_eq!(store.find_intersect_point(vec![blocks[1].header.point().into()]).unwrap(), None);
     let other = encoded(&make_header(2, 2, Some(blocks[0].header.hash())));
     store.store_block(&other.header.hash(), &other.raw).unwrap();
-    assert_eq!(store.find_intersect_point(vec![other.header.point().into()]), None);
+    assert_eq!(store.find_intersect_point(vec![other.header.point().into()]).unwrap(), None);
 }
 
 fn archive_entry(block: &EncodedTestBlock) -> (NetworkPoint, Option<HeaderHash>, RawBlock) {
@@ -911,17 +914,17 @@ mod chainsync_reads {
 
         let point = blocks[0].header.point();
         assert_eq!(next(anchor), tip);
-        assert_eq!(store.find_intersect_point(vec![tip.into()]), Some(tip));
+        assert_eq!(store.find_intersect_point(vec![tip.into()]).unwrap(), Some(tip));
         assert_eq!(store.next_best_chain(&anchor), Some(tip));
         assert_eq!(store.find_anchor_at_height(tip.block_height()), Some(tip));
         assert!(!store.is_on_best_chain(point.into()));
         assert_eq!(store.load_point(&point.hash()), None);
         assert_eq!(store.db.take_reads(), Reads::default());
 
-        assert_eq!(store.find_intersect_point(vec![point.into()]), Some(point));
+        assert_eq!(store.find_intersect_point(vec![point.into()]).unwrap(), Some(point));
         assert_eq!(store.db.take_reads(), Reads { blocks: 1, metadata: 1, history: 1 });
         let unknown = NetworkPoint::Specific(point.slot_or_default(), HeaderHash::from([0x99; 32]));
-        assert_eq!(store.find_intersect_point(vec![unknown; 1000]), None);
+        assert_eq!(store.find_intersect_point(vec![unknown; 1000]).unwrap(), None);
         assert_eq!(store.db.take_reads(), Reads { blocks: 0, metadata: 1, history: 1 });
 
         assert_eq!(next(Point::Origin), point);
@@ -941,7 +944,7 @@ mod chainsync_reads {
         let point = block.header.point();
         store.store_historical_blocks(&[(point.into(), Some(point.hash()), block.raw.clone())]).unwrap();
         let store = count_reads(store);
-        assert_eq!(store.find_intersect_point(vec![point.into(); 1000]), None);
+        assert!(store.find_intersect_point(vec![point.into(); 1000]).is_err());
         assert_eq!(store.db.take_reads(), Reads { blocks: 0, metadata: 3, history: 1 });
         assert!(store.next_best_chain_header(&Point::Origin).is_err());
         assert_eq!(store.db.take_reads(), Reads { blocks: 0, metadata: 3, history: 1 });
@@ -1360,26 +1363,28 @@ fn read_snapshot_supports_find_intersect_point_queries() {
 
                 // intersect one point
                 assert_eq!(
-                    store.find_intersect_point(vec![chain[5].point().to_network_point()]),
+                    store.find_intersect_point(vec![chain[5].point().to_network_point()]).unwrap(),
                     Some(chain[5].point())
                 );
                 // intersect the most recent point
                 assert_eq!(
-                    store.find_intersect_point(vec![
-                        chain[3].point().to_network_point(),
-                        chain[7].point().to_network_point()
-                    ]),
+                    store
+                        .find_intersect_point(vec![
+                            chain[3].point().to_network_point(),
+                            chain[7].point().to_network_point(),
+                        ])
+                        .unwrap(),
                     Some(chain[7].point())
                 );
                 // intersect the most recent point
                 assert_eq!(
-                    store.find_intersect_point(vec![chain[2].point().to_network_point()]),
+                    store.find_intersect_point(vec![chain[2].point().to_network_point()]).unwrap(),
                     Some(chain[2].point())
                 );
                 // intersect with no points
-                assert_eq!(store.find_intersect_point(vec![]), None);
+                assert_eq!(store.find_intersect_point(vec![]).unwrap(), None);
                 // intersect with an unknown point
-                assert_eq!(store.find_intersect_point(vec![unknown]), None);
+                assert_eq!(store.find_intersect_point(vec![unknown]).unwrap(), None);
             }
         },
     );
@@ -1390,7 +1395,7 @@ fn find_intersect_point_returns_origin_when_best_chain_is_non_empty() {
     with_db(|store| {
         let _chain = populate_db(store.clone());
 
-        assert_eq!(store.find_intersect_point(vec![NetworkPoint::Origin]), Some(Point::Origin));
+        assert_eq!(store.find_intersect_point(vec![NetworkPoint::Origin]).unwrap(), Some(Point::Origin));
     });
 }
 

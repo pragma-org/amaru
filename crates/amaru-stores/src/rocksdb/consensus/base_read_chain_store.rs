@@ -34,13 +34,7 @@ where
     T: DbOps + Send + Sync,
 {
     fn load_header(&self, hash: &HeaderHash) -> Option<Header> {
-        let prefix = [&HEADER_PREFIX[..], &hash[..]].concat();
-        self.db
-            .get_pinned(&prefix, ReadOptions::default())
-            .ok()
-            .flatten()
-            .and_then(|bytes| from_cbor(bytes.as_ref()))
-            .map(|header| verify_header_integrity(header, hash))
+        self.read_header(hash).ok().flatten()
     }
 
     fn load_header_with_validity(&self, hash: &HeaderHash) -> Option<(Header, Option<bool>)> {
@@ -124,15 +118,16 @@ where
         }
     }
 
-    fn find_historical_intersect(&self, point: Point) -> Option<Point> {
+    fn find_historical_intersect(&self, point: Point) -> Result<Option<Point>, StoreError> {
         let key = historical_block_key(point.slot());
-        let bytes = self.db.get_pinned(&key, ReadOptions::default()).ok()??;
-        let (stored, _) = self
-            .historical_slot(&key, &bytes)
-            .ok()?
+        let Some(bytes) = self.db.get_pinned(&key, ReadOptions::default())? else {
+            return Ok(None);
+        };
+        self.historical_slot(&key, &bytes)?
             .into_iter()
-            .find(|(stored, _)| point.matches_network_point(*stored))?;
-        self.read_historical_header(stored).ok().map(|(point, _)| point)
+            .find(|(stored, _)| point.matches_network_point(*stored))
+            .map(|(stored, _)| self.read_historical_header(stored).map(|(point, _)| point))
+            .transpose()
     }
 
     fn next_historical_header(&self, pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError> {
@@ -314,9 +309,18 @@ impl<T: DbOps + Send + Sync> RocksDBStore<T> {
         self.db.get_pinned(&[&BLOCK_PREFIX[..], &hash[..]].concat(), ReadOptions::default())
     }
 
+    fn read_header(&self, hash: &HeaderHash) -> Result<Option<Header>, StoreError> {
+        let key = [&HEADER_PREFIX[..], &hash[..]].concat();
+        Ok(self
+            .db
+            .get_pinned(&key, ReadOptions::default())?
+            .and_then(|bytes| from_cbor(bytes.as_ref()))
+            .map(|header| verify_header_integrity(header, hash)))
+    }
+
     /// Copy only the header out of the pinned block value, and read each block at most once.
     fn read_historical_header(&self, point: NetworkPoint) -> Result<(Point, HeaderContent), StoreError> {
-        if let Some(header) = self.load_header(&point.hash()) {
+        if let Some(header) = self.read_header(&point.hash())? {
             return Ok((header.point(), HeaderContent::new(&header, EraName::Conway)));
         }
         let bytes = self

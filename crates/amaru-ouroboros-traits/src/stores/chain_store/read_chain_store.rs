@@ -251,15 +251,23 @@ pub trait ReadChainStore: BaseReadChainStore {
     }
 
     /// Find the latest intersection with the best chain or imported history, including origin.
-    fn find_intersect_point(&self, mut points: Vec<NetworkPoint>) -> Option<Point> {
+    /// A failed historical lookup stops the search and returns the store error.
+    fn find_intersect_point(&self, mut points: Vec<NetworkPoint>) -> Result<Option<Point>, StoreError> {
         let snapshot = self.snapshot();
         points.sort_unstable_by_key(|p| Reverse(*p));
         points.dedup();
-        points.into_iter().find_map(|point| match point {
-            NetworkPoint::Origin => Some(Point::Origin),
-            NetworkPoint::Specific(_, hash) if snapshot.is_on_best_chain(point) => snapshot.load_point(&hash),
-            NetworkPoint::Specific(..) => snapshot.find_historical_intersect(point.with_height(BlockHeight::from(0))),
-        })
+        points
+            .into_iter()
+            .find_map(|point| match point {
+                NetworkPoint::Origin => Some(Ok(Point::Origin)),
+                NetworkPoint::Specific(_, hash) if snapshot.is_on_best_chain(point) => {
+                    snapshot.load_point(&hash).map(Ok)
+                }
+                NetworkPoint::Specific(..) => {
+                    snapshot.find_historical_intersect(point.with_height(BlockHeight::from(0))).transpose()
+                }
+            })
+            .transpose()
     }
 
     /// Return a sparse sample of points from the best chain, starting at the tip, with
@@ -538,7 +546,7 @@ impl<T: BaseReadChainStore + ?Sized> BaseReadChainStore for Arc<T> {
         self.as_ref().load_header(hash)
     }
 
-    fn find_historical_intersect(&self, point: Point) -> Option<Point> {
+    fn find_historical_intersect(&self, point: Point) -> Result<Option<Point>, StoreError> {
         self.as_ref().find_historical_intersect(point)
     }
 

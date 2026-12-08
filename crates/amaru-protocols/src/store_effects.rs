@@ -308,7 +308,10 @@ impl<S> Store<S> {
         self.effects.external(StoreEffect::find_common_ancestor(hash_a, hash_b))
     }
 
-    pub fn find_intersect_point(&self, points: Vec<NetworkPoint>) -> BoxFuture<'static, Option<Point>> {
+    pub fn find_intersect_point(
+        &self,
+        points: Vec<NetworkPoint>,
+    ) -> BoxFuture<'static, Result<Option<Point>, StoreError>> {
         self.effects.external(StoreEffect::find_intersect_point(points))
     }
 
@@ -1095,7 +1098,7 @@ impl FindIntersectPointEffect {
 }
 
 impl ExternalEffectAPI for FindIntersectPointEffect {
-    type Response = Option<Point>;
+    type Response = Result<Option<Point>, StoreError>;
     // const SIMULATED_DURATION: DurationDist = effect_timings::store_effects__FindIntersectPointEffect;
 
     #[expect(clippy::expect_used)]
