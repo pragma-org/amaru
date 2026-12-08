@@ -142,7 +142,7 @@ pub trait ReadChainStore: BaseReadChainStore {
         &'a self,
         from: &Point,
         to: &Point,
-    ) -> (Point, Box<dyn Iterator<Item = Point> + 'a>) {
+    ) -> (Point, Box<dyn Iterator<Item = Result<Point, StoreError>> + 'a>) {
         let snapshot = self.snapshot();
         let anchor = snapshot.get_anchor_point();
         (anchor, block_points_in_range_on(snapshot, from, to, &anchor))
@@ -151,7 +151,7 @@ pub trait ReadChainStore: BaseReadChainStore {
     /// The points of the blocks from `from` to `to`, both inclusive, in parent -> child order.
     ///
     /// The chain is read in two parts, split at the given `anchor` point:
-    ///  - The points up to the anchor follow the best chain forward from `from`.
+    ///  - The points up to the anchor follow imported history and the best chain forward from `from`.
     ///  - The points after the anchor are found by walking back, by parent, from `to` to `from`.
     ///
     /// The points after the anchor are held in memory, so they are bounded by the size of the volatile chain.
@@ -166,15 +166,17 @@ pub trait ReadChainStore: BaseReadChainStore {
     /// An anchor read after the snapshot could be ahead of the snapshot and truncate the points read along the best chain.
     ///
     /// The iterator is empty when:
-    ///  - A header or a block is missing from the store.
+    ///  - An endpoint is absent, or a header or block after the anchor is missing from the store.
     ///  - `from` is not an ancestor of `to`.
     ///  - The points after the anchor do not lead back to the anchor, because they follow a fork that bypasses it.
+    ///
+    /// A gap or read error during the forward walk is returned by the iterator.
     fn get_block_points_in_range_with_anchor<'a>(
         &'a self,
         from: &Point,
         to: &Point,
         anchor: &Point,
-    ) -> Box<dyn Iterator<Item = Point> + 'a> {
+    ) -> Box<dyn Iterator<Item = Result<Point, StoreError>> + 'a> {
         block_points_in_range_on(self.snapshot(), from, to, anchor)
     }
 
@@ -441,16 +443,30 @@ fn block_points_in_range_on<'a>(
     from: &Point,
     to: &Point,
     anchor: &Point,
-) -> Box<dyn Iterator<Item = Point> + 'a> {
+) -> Box<dyn Iterator<Item = Result<Point, StoreError>> + 'a> {
     // The origin point doesn't have a a block, so a range that starts or ends there has no blocks.
-    if *from == Point::Origin || *to == Point::Origin {
+    if *from == Point::Origin || *to == Point::Origin || from.slot() > to.slot() {
         return Box::new(std::iter::empty());
     }
 
-    // Any point below the anchor must be on the best chain
-    let off_best_chain = |point: &Point| point <= anchor && !snapshot.is_on_best_chain(point.into());
-    if off_best_chain(from) || off_best_chain(to) {
-        return Box::new(std::iter::empty());
+    // At a Byron epoch boundary, the regular block can immediately follow a boundary block in the same slot.
+    if from != to && from.slot() == to.slot() {
+        match snapshot.load_block_metadata(&to.hash()) {
+            Ok(Some((_, Some(parent)))) if parent == from.hash() => {}
+            Ok(_) => return Box::new(std::iter::empty()),
+            Err(error) => return Box::new(std::iter::once(Err(error))),
+        }
+    }
+
+    // Any point below the anchor must be on the best chain or in imported history.
+    for point in [from, to] {
+        if point <= anchor && !snapshot.is_on_best_chain(point.into()) {
+            match snapshot.find_historical_intersect(*point) {
+                Ok(Some(_)) => {}
+                Ok(None) => return Box::new(std::iter::empty()),
+                Err(error) => return Box::new(std::iter::once(Err(error))),
+            }
+        }
     }
 
     // Get the points after the anchor, by walking back from `to`.
@@ -463,26 +479,41 @@ fn block_points_in_range_on<'a>(
     let best = best_chain_points_in_range(snapshot, from, to, *anchor);
 
     // Return the concatenation of the two iterators
-    Box::new(best.chain(parents))
+    Box::new(best.chain(parents.map(Ok)))
 }
 
-/// Return the points between `from` and `to` (both inclusive) up to the anchor point, following the best chain
-/// forward from `from`.
+/// Return the points between `from` and `to` (both inclusive) up to the anchor point, following imported history
+/// and the best chain forward from `from`.
 fn best_chain_points_in_range<'a>(
     snapshot: Box<dyn BaseReadChainStore + 'a>,
     from: &Point,
     to: &Point,
     anchor: Point,
-) -> Box<dyn Iterator<Item = Point> + 'a> {
+) -> Box<dyn Iterator<Item = Result<Point, StoreError>> + 'a> {
     if from.gt(&anchor) {
         return Box::new(std::iter::empty());
     }
-    let to_point = *to;
+    let end = (*to).min(anchor);
     // points up to the anchor necessarily have a corresponding block, so
     // we don't need to check that here.
-    let points = successors(Some(*from), move |p| snapshot.next_best_chain(p))
-        .take_while(move |p| *p <= to_point && *p <= anchor);
-    Box::new(points)
+    let mut historical = true;
+    Box::new(successors(Some(Ok(*from)), move |result| {
+        let point = result.as_ref().ok()?;
+        if *point == end {
+            return None;
+        }
+        historical = historical && !snapshot.is_on_best_chain(point.into());
+        let next = if historical {
+            snapshot.next_historical_header(*point).map(|header| header.map(|(point, _)| point))
+        } else {
+            Ok(snapshot.next_best_chain(point))
+        };
+        Some(next.and_then(|next| {
+            next.filter(|next| next.slot() <= end.slot()).ok_or_else(|| StoreError::ReadError {
+                error: format!("missing block after {point} in range ending at {end}"),
+            })
+        }))
+    }))
 }
 
 /// Return the points after the anchor between `from` and `to` inclusive in a parent -> child order, found by walking

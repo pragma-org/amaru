@@ -778,6 +778,7 @@ fn chainsync_traverses_imported_blocks_and_the_live_chain() {
     let tip = store.get_best_chain_tip();
     let mut pointer = store.find_intersect_point(vec![NetworkPoint::Origin]).unwrap().unwrap();
     archive.push(archive_entry(&live));
+    let mut expected_range = Vec::new();
     for ((expected, _, block), height) in archive.iter().zip([0, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9]) {
         let NextBestChainHeader::RollForward { point, header } = store.next_best_chain_header(&pointer).unwrap() else {
             panic!("expected a header after {pointer}");
@@ -791,12 +792,22 @@ fn chainsync_traverses_imported_blocks_and_the_live_chain() {
             store.find_intersect_point(vec![NetworkPoint::Specific(999999.into(), expected.hash())]).unwrap(),
             None
         );
+        expected_range.push(point);
         pointer = point;
     }
     assert_eq!(store.next_best_chain_header(&pointer).unwrap(), NextBestChainHeader::AtTip);
     assert_eq!(store.get_anchor_point(), anchor);
     assert_eq!(store.get_best_chain_tip(), tip);
     assert!(!store.has_header(&archive[0].0.hash()));
+
+    let range = |from: &Point, to: &Point| {
+        store.get_block_points_in_range_with_anchor(from, to, &anchor).collect::<Result<Vec<_>, _>>().unwrap()
+    };
+    assert_eq!(range(&expected_range[0], &tip), expected_range);
+    for [boundary, regular] in expected_range.as_chunks::<2>().0.iter().take(2) {
+        assert_eq!(range(boundary, regular), [*boundary, *regular]);
+        assert!(range(regular, boundary).is_empty());
+    }
 }
 
 #[test]
@@ -806,9 +817,17 @@ fn chainsync_does_not_skip_missing_history_or_accept_unindexed_blocks() {
     let blocks = make_linear_blocks(4);
     store.store_historical_blocks(&blocks.iter().map(archive_entry).collect::<Vec<_>>()).unwrap();
     append_best_chain(store.clone(), [&blocks[3].header]);
+    store.set_anchor_point(&blocks[3].header.point()).unwrap();
     store.remove_block(&blocks[1].header.hash()).unwrap();
     assert_eq!(store.next_best_chain(&blocks[0].header.point()), None);
     assert!(store.next_best_chain_header(&blocks[0].header.point()).is_err());
+    assert!(
+        store
+            .get_block_points_in_range_and_anchor(&blocks[0].header.point(), &blocks[3].header.point())
+            .1
+            .collect::<Result<Vec<_>, _>>()
+            .is_err()
+    );
     assert_eq!(store.find_intersect_point(vec![blocks[1].header.point().into()]).unwrap(), None);
     let other = encoded(&make_header(2, 2, Some(blocks[0].header.hash())));
     store.store_block(&other.header.hash(), &other.raw).unwrap();
@@ -2393,5 +2412,9 @@ pub fn copy_recursively(source: impl AsRef<Path>, destination: impl AsRef<Path>)
 }
 
 fn points_in_range(store: &Arc<dyn FullChainStore>, from: &Header, through: &Header) -> Vec<Point> {
-    store.get_block_points_in_range_and_anchor(&from.point(), &through.point()).1.collect()
+    store
+        .get_block_points_in_range_and_anchor(&from.point(), &through.point())
+        .1
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
 }
