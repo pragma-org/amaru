@@ -217,7 +217,98 @@ peer churn or SIGQUIT to log current consensus/ledger/mempool statistics.
 <!-- Describe the result/consequences of applying that decision; both positive and negative outcomes -->
 
 - To ensure a consistent `value_names` and `env` across all commands, we have factored them into dedicated modules under [amaru's lib](https://github.com/pragma-org/amaru/blob/main/crates/amaru/src/lib.rs).
-- Various command-line changes introduced via [amaru#636](https://github.com/pragma-org/amaru/pull/636) to comply with these guidelines.
+- The CLI migration introduced by [amaru#636](https://github.com/pragma-org/amaru/pull/636) and the subsequent logging and boolean-option changes have the following compatibility map. The canonical spelling is in the right-hand column. Entries marked **automatic** are still accepted by the CLI or remapped during startup; entries marked **manual** must be changed in deployment scripts.
+
+  **Commands**
+
+  | Deprecated invocation                                                             | Canonical invocation                |
+  | :---                                                                              | :---                                |
+  | ~~`amaru bootstrap`~~ <br><sup>removed since v10.11.20261022</sup>                | `amaru node bootstrap`              |
+  | ~~`amaru create-snapshots`~~ <br><sup>removed since v10.11.20261022</sup>         | `amaru snapshot create`             |
+  | ~~`amaru daemon`~~ <br><sup>removed since v10.11.20261022</sup>                   | `amaru node run`                    |
+  | ~~`amaru dump-chain-db`~~ <br><sup>removed since v10.11.20261022</sup>            | `amaru dev chain dump`              |
+  | ~~`amaru dump-traces-schema`~~ <br><sup>removed since v10.11.20261022</sup>       | `amaru dev traces dump`             |
+  | ~~`amaru fetch-chain-headers`~~ <br><sup>removed since v10.11.20261022</sup>      | `amaru dev chain fetch`             |
+  | ~~`amaru keys kes create`~~ <br><sup>removed since v10.11.20261029</sup>          | `amaru pool kes create`             |
+  | ~~`amaru keys kes period`~~ <br><sup>removed since v10.11.20261029</sup>          | `amaru pool kes period`             |
+  | ~~`amaru keys opcert inspect`~~ <br><sup>removed since v10.11.20261029</sup>      | `amaru pool cert inspect`           |
+  | ~~`amaru keys pool-id`~~ <br><sup>removed since v10.11.20261029</sup>             | `amaru pool id inspect`             |
+  | ~~`amaru migrate-chain-db`~~ <br><sup>removed since v10.11.20261022</sup>         | `amaru dev chain migrate`           |
+  | ~~`amaru remove-chain`~~ <br><sup>removed since v10.11.20261022</sup>             | `amaru dev chain remove`            |
+  | ~~`amaru remove-validation-status`~~ <br><sup>removed since v10.11.20261022</sup> | `amaru dev chain clear-invalid`     |
+  | ~~`amaru reset-to-epoch EPOCH`~~ <br><sup>removed since v10.11.20261022</sup>     | `amaru node rollback --epoch EPOCH` |
+  | ~~`amaru run`~~ <br><sup>removed since v10.11.20261022</sup>                      | `amaru node run`                    |
+
+  **Options**
+
+  | Deprecated option                                                  | Canonical option                                            |
+  | :---                                                               | :---                                                        |
+  | `--cardano-node-config-dir`                                        | `--cardano-node-config`                                     |
+  | `--chain-dir`                                                      | `--db-chain`                                                |
+  | `--dist-dir`                                                       | `--dist`                                                    |
+  | `--downstream-peers`                                               | `--peers-max-downstream`                                    |
+  | `--dump-trace-buffer`                                              | `--trace-buffer-dump`                                       |
+  | `--headers-dir`                                                    | `--headers`                                                 |
+  | `--ingest-maximum-blocks`                                          | `--max-blocks`                                              |
+  | `--ingest-until-slot`                                              | `--until-slot`                                              |
+  | `--kes-signing-key-file`                                           | `--operator-kes`                                            |
+  | `--ledger-dir`                                                     | `--db-ledger`                                               |
+  | `--listen-address`                                                 | `--peers-listen-on`                                         |
+  | `--log-output`                                                     | `--log-export` (`node run` / `mithril sync` only)           |
+  | `--max-extra-ledger-snapshots`                                     | `--db-ledger-max-extra-snapshots`                           |
+  | `--migrate-chain-db`                                               | `--db-chain-automatic-migration`                            |
+  | `--no-tui`                                                         | `--tui false`                                               |
+  | `--operational-certificate`                                        | `--operator-cert`                                           |
+  | `--peer-address`                                                   | `--peer`                                                    |
+  | `--peer-mix`                                                       | `--peers-mix`                                               |
+  | `--peer-removal-cooldown-secs`                                     | `--peers-removal-cooldown`                                  |
+  | `--peer-snapshot`                                                  | `--peers-snapshot`                                          |
+  | `--pid-file`                                                       | `--pid-export`                                              |
+  | `--snapshot-dir`                                                   | `--snapshots`                                               |
+  | `--snapshots-dir`                                                  | `--snapshots`                                               |
+  | `--software-tag-off`                                               | `--software-tag false`                                      |
+  | `--submit-api-address`                                             | `--submit-api-listen-on`                                    |
+  | `--tui-off`                                                        | `--tui false`                                               |
+  | `--upstream-peers`                                                 | `--peers-max-upstream`                                      |
+  | `--vrf-signing-key-file`                                           | `--operator-vrf`                                            |
+  | `--with-json-traces`                                               | `--log-json` (`node run` / `mithril sync` only)             |
+  | `--with-open-telemetry[=<SIGNALS>]`                                | `--log-otlp[=<SIGNALS>]` (`node run` / `mithril sync` only) |
+
+  **Environment variables**
+
+  | Deprecated variable                                                                       | Canonical variable                    |
+  | :---                                                                                      | :---                                  |
+  | `AMARU_CARDANO_NODE_CONFIG_DIR`                                                           | `AMARU_CARDANO_NODE_CONFIG`           |
+  | `AMARU_CHAIN_DIR`                                                                         | `AMARU_DB_CHAIN`                      |
+  | `AMARU_DIST_DIR`                                                                          | `AMARU_DIST`                          |
+  | `AMARU_DOWNSTREAM_PEERS`                                                                  | `AMARU_PEERS_MAX_DOWNSTREAM`          |
+  | `AMARU_DUMP_TRACE_BUFFER`                                                                 | `AMARU_TRACE_BUFFER_DUMP`             |
+  | `AMARU_HEADERS_DIR`                                                                       | `AMARU_HEADERS`                       |
+  | `AMARU_INGEST_MAXIMUM_BLOCKS`                                                             | `AMARU_MITHRIL_MAX_BLOCKS`            |
+  | `AMARU_INGEST_UNTIL_SLOT`                                                                 | `AMARU_MITHRIL_UNTIL_SLOT`            |
+  | `AMARU_KES_SIGNING_KEY_FILE`                                                              | `AMARU_OPERATOR_KES`                  |
+  | `AMARU_LEDGER_DIR`                                                                        | `AMARU_DB_LEDGER`                     |
+  | `AMARU_LISTEN_ADDRESS`                                                                    | `AMARU_PEERS_LISTEN_ON`               |
+  | `AMARU_LOG_OUTPUT`                                                                        | `AMARU_LOG_EXPORT`                    |
+  | `AMARU_MAX_EXTRA_LEDGER_SNAPSHOTS`                                                        | `AMARU_DB_LEDGER_MAX_EXTRA_SNAPSHOTS` |
+  | `AMARU_MIGRATE_CHAIN_DB`                                                                  | `AMARU_DB_CHAIN_AUTOMATIC_MIGRATION`  |
+  | `AMARU_MITHRIL_SNAPSHOTS_DIR`                                                             | `AMARU_MITHRIL_SNAPSHOTS`             |
+  | `AMARU_NO_TUI=true`                                                                       | `AMARU_TUI=false`                     |
+  | `AMARU_OPERATIONAL_CERTIFICATE`                                                           | `AMARU_OPERATOR_CERT`                 |
+  | ~~`AMARU_OPERATOR_OPERATIONAL_CERTIFICATE`~~ <br><sup>removed since v10.11.20261022</sup> | `AMARU_OPERATOR_CERT`                 |
+  | `AMARU_PEER_ADDRESS`                                                                      | `AMARU_PEER`                          |
+  | `AMARU_PEER_MIX`                                                                          | `AMARU_PEERS_MIX`                     |
+  | `AMARU_PEER_REMOVAL_COOLDOWN_SECS`                                                        | `AMARU_PEERS_REMOVAL_COOLDOWN`        |
+  | `AMARU_PEER_SNAPSHOT`                                                                     | `AMARU_PEERS_SNAPSHOT`                |
+  | `AMARU_PID_FILE`                                                                          | `AMARU_PID_EXPORT`                    |
+  | `AMARU_SNAPSHOTS_DIR`                                                                     | `AMARU_SNAPSHOTS`                     |
+  | `AMARU_SOFTWARE_TAG_OFF=true`                                                             | `AMARU_SOFTWARE_TAG=false`            |
+  | `AMARU_SUBMIT_API_ADDRESS`                                                                | `AMARU_SUBMIT_API_LISTEN_ON`          |
+  | `AMARU_TUI_OFF=true`                                                                      | `AMARU_TUI=false`                     |
+  | `AMARU_UPSTREAM_PEERS`                                                                    | `AMARU_PEERS_MAX_UPSTREAM`            |
+  | `AMARU_VRF_SIGNING_KEY_FILE`                                                              | `AMARU_OPERATOR_VRF`                  |
+  | `AMARU_WITH_JSON_TRACES`                                                                  | `AMARU_LOG_JSON`                      |
+  | `AMARU_WITH_OPEN_TELEMETRY`                                                               | `AMARU_LOG_OTLP`                      |
 
 ## Discussion points
 
