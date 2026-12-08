@@ -451,8 +451,8 @@ fn block_points_in_range_on<'a>(
 
     // At a Byron epoch boundary, the regular block can immediately follow a boundary block in the same slot.
     if from != to && from.slot() == to.slot() {
-        match snapshot.load_block_metadata(&to.hash()) {
-            Ok(Some((_, Some(parent)))) if parent == from.hash() => {}
+        match snapshot.next_historical_header(*from) {
+            Ok(Some((next, _))) if next == *to => {}
             Ok(_) => return Box::new(std::iter::empty()),
             Err(error) => return Box::new(std::iter::once(Err(error))),
         }
@@ -611,10 +611,6 @@ impl<T: BaseReadChainStore + ?Sized> BaseReadChainStore for Arc<T> {
 
     fn load_block(&self, hash: &HeaderHash) -> Result<Option<RawBlock>, StoreError> {
         self.as_ref().load_block(hash)
-    }
-
-    fn load_block_metadata(&self, hash: &HeaderHash) -> Result<Option<(NetworkPoint, Option<HeaderHash>)>, StoreError> {
-        self.as_ref().load_block_metadata(hash)
     }
 
     fn has_block(&self, hash: &HeaderHash) -> Result<bool, StoreError> {

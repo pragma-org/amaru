@@ -24,7 +24,7 @@ pub use download::{
     MithrilDownloadStage, download_from_mithril, download_from_mithril_for_range_with_observer,
 };
 pub use immutable::{
-    ImmutableBlock, ImmutableChunkSize, first_missing_immutable_chunk, iter_immutable_blocks, last_immutable_point,
+    ImmutableBlock, chunk_for_slot, first_missing_immutable_chunk, iter_immutable_blocks, last_immutable_point,
     read_blocks_after_point,
 };
 pub use immutable_block_stream::HistoricalSnapshot;

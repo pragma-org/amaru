@@ -18,7 +18,7 @@ use amaru_kernel::{
     EraName, Hash, Header, HeaderContent, HeaderHash, IsHeader, NetworkPoint, NetworkTip, Point, PoolId, RawBlock,
     Slot, from_cbor, size, size::HEADER,
 };
-use amaru_ouroboros_traits::{BaseReadChainStore, Nonces, StoreError, verify_header_integrity};
+use amaru_ouroboros_traits::{BaseReadChainStore, Nonces, StoreError, header_addressed_by};
 use rocksdb::{DBPinnableSlice, Direction, IteratorMode, PrefixRange, ReadOptions};
 
 use crate::rocksdb::consensus::{
@@ -44,7 +44,7 @@ where
         let header = results
             .next()
             .and_then(|bytes| from_cbor(bytes.ok()??.as_ref()))
-            .map(|header| verify_header_integrity(header, hash));
+            .map(|header| header_addressed_by(header, hash));
         let validity = results.next().and_then(|bytes| {
             let bytes = bytes.ok()??;
             if bytes.len() == 1 { Some(bytes[0] == 1) } else { None }
@@ -171,20 +171,6 @@ where
 
     fn load_block(&self, hash: &HeaderHash) -> Result<Option<RawBlock>, StoreError> {
         Ok(self.pinned_block(hash)?.map(|bytes| bytes.as_ref().into()))
-    }
-
-    fn load_block_metadata(&self, hash: &HeaderHash) -> Result<Option<(NetworkPoint, Option<HeaderHash>)>, StoreError> {
-        if let Some((slot, parent)) = self.read_block_metadata(hash)? {
-            return Ok(Some((NetworkPoint::Specific(slot, *hash), parent)));
-        }
-        if !self.has_block(hash)? {
-            return Ok(None);
-        }
-        let header = match self.load_header(hash) {
-            Some(header) => Some(header),
-            None => self.load_block(hash)?.and_then(|block| block.decode_header().ok()),
-        };
-        Ok(header.map(|header| (header.point().into(), header.parent())))
     }
 
     fn has_block(&self, hash: &HeaderHash) -> Result<bool, StoreError> {
@@ -315,7 +301,7 @@ impl<T: DbOps + Send + Sync> RocksDBStore<T> {
             .db
             .get_pinned(&key, ReadOptions::default())?
             .and_then(|bytes| from_cbor(bytes.as_ref()))
-            .map(|header| verify_header_integrity(header, hash)))
+            .map(|header| header_addressed_by(header, hash)))
     }
 
     /// Copy only the header out of the pinned block value, and read each block at most once.

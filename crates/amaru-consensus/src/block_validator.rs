@@ -31,7 +31,7 @@ use amaru_observability::warn;
 use amaru_ouroboros_traits::{
     BlockBuilderConstraintsResponse, CanReadBlockBuilderConstraints, CanValidateBlocks, CanValidateTxs, ChainStore,
     ForkSwitchOutcome, HasStakePools, LedgerThreadTerminated, TransactionValidationError, ValidationMode,
-    can_validate_blocks::BlockValidationError, verify_block_integrity,
+    block_addressed_by, can_validate_blocks::BlockValidationError,
 };
 use amaru_uplc::arena_pool::ArenaPool;
 use anyhow::anyhow;
@@ -284,7 +284,7 @@ impl CanValidateBlocks for BlockValidator {
                     .load_block(&forward_tip.hash())
                     .map_err(|e| BlockValidationError::new(anyhow!(e)))?
                     .ok_or_else(|| BlockValidationError::new(anyhow!("block not found")))?;
-                verify_block_integrity(block, &forward_tip.hash())
+                block_addressed_by(block, &forward_tip.hash())
                     .decode()
                     .map_err(|e| BlockValidationError::new(anyhow!(e)))
             })

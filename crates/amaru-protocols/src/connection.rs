@@ -34,7 +34,7 @@ use crate::{
     peer_tracking_effects::PeerTrack,
     protocol::{
         PROTO_HANDSHAKE, PROTO_N2N_BLOCK_FETCH, PROTO_N2N_CHAIN_SYNC, PROTO_N2N_KEEP_ALIVE, PROTO_N2N_PEER_SHARE,
-        PROTO_N2N_TX_SUB, Role, early_mini_protocol_buffers,
+        PROTO_N2N_TX_SUB, Role, early_mini_protocol_buffers, ingress_limit,
     },
     protocol_messages::{
         handshake::HandshakeResult, version_data::VersionData, version_number::VersionNumber,
@@ -427,7 +427,11 @@ where
         Role::Initiator => PROTO_HANDSHAKE.erase(),
         Role::Responder => PROTO_HANDSHAKE.responder().erase(),
     };
-    eff.send(&muxer, MuxMessage::register_cbor(protocol, handler)).await;
+    eff.send(
+        &muxer,
+        MuxMessage::Register { protocol, frame: mux::Frame::OneCborItem, handler, max_buffer: ingress_limit(protocol) },
+    )
+    .await;
 
     State::Handshake { muxer, handshake }
 }
