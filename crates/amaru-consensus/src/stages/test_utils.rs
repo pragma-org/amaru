@@ -279,6 +279,10 @@ pub enum SimulationRunMode {
     /// stage timer without firing it. A sampled effect duration is not a stage sleep: the
     /// handler still has to finish, and only the timer the stage armed is left pending.
     UntilStageTimer,
+    /// Like [`Self::UntilStageTimer`], then fire that one timer and stop at the next.
+    ///
+    /// A stage that re-arms a timer on every wake would not terminate under [`Self::UntilBlocked`].
+    ThroughOneTimer,
 }
 
 /// Common simulation harness for stage unit tests.
@@ -363,33 +367,44 @@ where
                 rt.block_on(running.await_external_effect());
             }
         }
-        SimulationRunMode::UntilStageTimer => {
-            use amaru_pure_stage::simulation::Blocked;
-            loop {
-                match running.run(Run::default()) {
-                    Blocked::Busy { external_effects, .. } if external_effects > 0 => {
-                        // A not-yet-due effect is left unpolled, so this await returns None while
-                        // some other stage is busy. Elapse that effect unless a stage timer is sooner.
-                        if rt.block_on(running.await_external_effect()).is_none() && !running.elapse_effect_wakeups() {
-                            break;
-                        }
-                    }
-                    Blocked::Sleeping { .. } => {
-                        if !running.elapse_effect_wakeups() {
-                            break;
-                        }
-                    }
-                    Blocked::Idle
-                    | Blocked::Deadlock(_)
-                    | Blocked::Breakpoint(_)
-                    | Blocked::Busy { .. }
-                    | Blocked::Terminated(_) => break,
-                }
+        SimulationRunMode::UntilStageTimer => drive_until_stage_timer(rt, &mut running),
+        SimulationRunMode::ThroughOneTimer => {
+            drive_until_stage_timer(rt, &mut running);
+            if let Some(next_wakeup) = running.next_wakeup()
+                && running.skip_to_next_wakeup(Some(next_wakeup))
+            {
+                drive_until_stage_timer(rt, &mut running);
             }
         }
     }
 
     (running, guards, logs.logs())
+}
+
+/// Resolve effects and elapse their sampled durations, stopping when a stage timer is next.
+fn drive_until_stage_timer(rt: &Handle, running: &mut SimulationRunning) {
+    use amaru_pure_stage::simulation::Blocked;
+    loop {
+        match running.run(Run::default()) {
+            Blocked::Busy { external_effects, .. } if external_effects > 0 => {
+                // A not-yet-due effect is left unpolled, so this await returns None while
+                // some other stage is busy. Elapse that effect unless a stage timer is sooner.
+                if rt.block_on(running.await_external_effect()).is_none() && !running.elapse_effect_wakeups() {
+                    break;
+                }
+            }
+            Blocked::Sleeping { .. } => {
+                if !running.elapse_effect_wakeups() {
+                    break;
+                }
+            }
+            Blocked::Idle
+            | Blocked::Deadlock(_)
+            | Blocked::Breakpoint(_)
+            | Blocked::Busy { .. }
+            | Blocked::Terminated(_) => break,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

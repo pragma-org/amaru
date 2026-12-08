@@ -35,7 +35,7 @@ use amaru_protocols::{
     manager,
     manager::{Manager, ManagerConfig, ManagerMessage, inbound_hard_limit},
 };
-use amaru_pure_stage::{DEFAULT_MAILBOX_SIZE, Sender, StageGraph, StageRef};
+use amaru_pure_stage::{DEFAULT_MAILBOX_SIZE, StageGraph, StageRef};
 
 use crate::stages::config::Config;
 
@@ -236,7 +236,6 @@ pub fn build_stage_graph(
         track_peers,
         TrackPeers::new(era_history.clone(), peer_selection_ref, select_chain_input, max_peer_lead, max_epoch),
     );
-    let track_peers_stake_dist_sender = stage_graph.input(&track_peers_wired);
     let track_peers_input = track_peers_wired.contramap(TrackPeersMsg::FromUpstream);
 
     // Keep branch's peer_selection initialization preload (core to the peer_selection work)
@@ -259,7 +258,7 @@ pub fn build_stage_graph(
             .with_static_peers(static_sockets),
         )
         .without_state();
-    NodeStages { manager_stage, mempool_stage, forge_stage, track_peers_stake_dist_sender }
+    NodeStages { manager_stage, mempool_stage, forge_stage }
 }
 
 /// This data types encapsulates stage references that we need to export in order to
@@ -269,9 +268,6 @@ pub struct NodeStages {
     pub manager_stage: StageRef<ManagerMessage>,
     pub mempool_stage: StageRef<MempoolMsg>,
     pub forge_stage: Option<StageRef<ForgeBlockMsg>>,
-    /// Sender to notify track_peers when a new stake distribution becomes available in the ledger.
-    /// Created via stage_graph.input().
-    pub track_peers_stake_dist_sender: Sender<TrackPeersMsg>,
 }
 
 impl NodeStages {
@@ -285,10 +281,6 @@ impl NodeStages {
 
     pub fn forge_stage(&self) -> Option<StageRef<ForgeBlockMsg>> {
         self.forge_stage.clone()
-    }
-
-    pub fn track_peers_stake_dist_sender(&self) -> Sender<TrackPeersMsg> {
-        self.track_peers_stake_dist_sender.clone()
     }
 }
 

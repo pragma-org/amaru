@@ -22,7 +22,6 @@ use amaru_consensus::{
         StakeDistributionSource, find_best_candidate,
     },
     performance::{BlockDelayWindow, Performance},
-    stages::track_peers::TrackPeersMsg,
 };
 use amaru_kernel::{
     ConsensusParameters, EraHistory, GlobalParameters, HeaderHash, IsHeader, PeerCandidate, Point, Transaction,
@@ -509,19 +508,9 @@ pub fn build_node(
         stage_builder,
     );
 
-    let track_peers_sender = node_stages.track_peers_stake_dist_sender();
+    // Publish only. Sending into track_peers from this ledger-thread callback deadlocks the stage.
     block_validator.set_on_stake_dist_updated(Arc::new(move |new_summaries| {
-        let max_epoch = new_summaries.max_epoch();
         stake_distribution_publisher.publish(new_summaries);
-        let send = async {
-            if track_peers_sender.send(TrackPeersMsg::StakeDistUpdated(max_epoch)).await.is_err() {
-                amaru_observability::warn!(node::build::STAKE_DIST_NOTIFY_FAILED);
-            }
-        };
-        // The callback runs on the ledger thread; its join also covers notification delivery.
-        #[expect(clippy::expect_used)]
-        let rt = tokio::runtime::Builder::new_current_thread().build().expect("cannot build current thread runtime");
-        rt.block_on(send);
     }));
     block_validator.start_background_computations();
 

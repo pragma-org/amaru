@@ -42,8 +42,9 @@ use tokio::runtime::{Handle, Runtime};
 use super::{NewTip, TrackPeers, TrackPeersMsg, stage};
 use crate::{
     effects::{
-        ResourceBlockValidation, ResourceConsensusParameters, ResourceEraHistory, ResourceHasStakePools,
-        ResourcePoolSummaries, StakeDistributionSource, TipEffect, ValidateHeaderEffect, VolatileTipEffect,
+        MaxStakeEpochEffect, ResourceBlockValidation, ResourceConsensusParameters, ResourceEraHistory,
+        ResourceHasStakePools, ResourcePoolSummaries, StakeDistributionSource, TipEffect, ValidateHeaderEffect,
+        VolatileTipEffect,
     },
     stages::{
         peer_selection::PeerSelectionMsg,
@@ -239,6 +240,14 @@ pub fn tm_volatile_tip(at_stage: &str) -> TraceMatch<'static> {
     tm_external_effect::<VolatileTipEffect>(at_stage)
 }
 
+pub fn te_max_stake_epoch(at_stage: &str) -> TraceEntry {
+    TraceEntry::suspend(Effect::external(at_stage, Box::new(MaxStakeEpochEffect)))
+}
+
+pub fn tm_max_stake_epoch(at_stage: &str) -> TraceMatch<'static> {
+    tm_external_effect::<MaxStakeEpochEffect>(at_stage)
+}
+
 pub fn new_tip(tip: Point, parent: Point) -> NewTip {
     NewTip { tip, parent, trace_context: TraceContext::detached(), forward_context: TraceContext::detached() }
 }
@@ -264,6 +273,7 @@ fn register_guards() -> DeserializerGuards {
         amaru_pure_stage::register_effect_deserializer::<ValidateHeaderEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<TipEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<VolatileTipEffect>().boxed(),
+        amaru_pure_stage::register_effect_deserializer::<MaxStakeEpochEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<GetBestChainTipEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<crate::effects::QueryConsensusModeEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<crate::performance::SyncAdoptionPaceEffect>().boxed(),
@@ -348,7 +358,21 @@ pub fn setup_base(
     store: Arc<InMemoryChainStore>,
     overrides: impl FnOnce(&mut SimulationRunning),
 ) -> (SimulationRunning, DeserializerGuards, Logs) {
-    setup_inner(rt, state, msg, store, overrides, true)
+    setup_inner(rt, state, msg, store, overrides, SimulationRunMode::UntilBlocked)
+}
+
+/// Process preloaded messages, fire the first stage timer, then stop at the next one.
+///
+/// A stake-distribution defer re-arms the recheck while the epoch is still missing.
+/// Following every timer would not terminate.
+pub fn setup_base_through_one_timer(
+    rt: &Handle,
+    state: TrackPeers,
+    msg: impl IntoIterator<Item = TrackPeersMsg>,
+    store: Arc<InMemoryChainStore>,
+    overrides: impl FnOnce(&mut SimulationRunning),
+) -> (SimulationRunning, DeserializerGuards, Logs) {
+    setup_inner(rt, state, msg, store, overrides, SimulationRunMode::ThroughOneTimer)
 }
 
 fn setup_base_until_sleeping(
@@ -358,7 +382,7 @@ fn setup_base_until_sleeping(
     store: Arc<InMemoryChainStore>,
     overrides: impl FnOnce(&mut SimulationRunning),
 ) -> (SimulationRunning, DeserializerGuards, Logs) {
-    setup_inner(rt, state, msg, store, overrides, false)
+    setup_inner(rt, state, msg, store, overrides, SimulationRunMode::UntilStageTimer)
 }
 
 fn setup_inner(
@@ -367,11 +391,10 @@ fn setup_inner(
     msg: impl IntoIterator<Item = TrackPeersMsg>,
     store: Arc<InMemoryChainStore>,
     overrides: impl FnOnce(&mut SimulationRunning),
-    advance_wakeups: bool,
+    mode: SimulationRunMode,
 ) -> (SimulationRunning, DeserializerGuards, Logs) {
     use amaru_pure_stage::StageGraph;
 
-    let mode = if advance_wakeups { SimulationRunMode::UntilBlocked } else { SimulationRunMode::UntilStageTimer };
     run_simulation_with(
         rt,
         register_guards(),

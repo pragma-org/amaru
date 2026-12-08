@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use amaru_kernel::{Epoch, PoolId};
 use amaru_ouroboros_traits::{PoolSummaries, PoolSummary};
+use amaru_pure_stage::{BoxFuture, ExternalEffectAPI, Resources, SendData};
 use tokio::sync::watch;
 
 /// Read-only stake-distribution snapshots shared by consensus effects.
@@ -76,6 +77,27 @@ impl StakeDistributionPublisher {
 /// Resource name retained for consumers that require stake-distribution data.
 pub type ResourcePoolSummaries = StakeDistributionSource;
 
+/// Latest epoch whose stake distribution has been published.
+///
+/// A snapshot read of [`ResourcePoolSummaries`]. It does not call the ledger thread:
+/// the publisher updates the watch from that thread, and stages poll this effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MaxStakeEpochEffect;
+
+impl ExternalEffectAPI for MaxStakeEpochEffect {
+    type Response = Epoch;
+
+    #[expect(clippy::expect_used)]
+    fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
+        let epoch = resources
+            .get::<ResourcePoolSummaries>()
+            .expect("MaxStakeEpochEffect requires a ResourcePoolSummaries resource")
+            .snapshot()
+            .max_epoch();
+        self.wrap_sync(epoch)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -95,5 +117,16 @@ mod tests {
         publisher.publish(PoolSummaries::new(Epoch::from(2), BTreeMap::from([(pool, summary)])));
 
         assert_eq!(waiting.await.expect("stake-distribution task"), Some(summary));
+    }
+
+    #[tokio::test]
+    async fn max_stake_epoch_effect_reads_the_published_snapshot() {
+        let (publisher, source) = StakeDistributionSource::new(PoolSummaries::default());
+        let resources = amaru_pure_stage::Resources::default();
+        resources.put::<ResourcePoolSummaries>(source);
+        publisher.publish(PoolSummaries::new(Epoch::from(7), BTreeMap::new()));
+
+        let response = Box::new(MaxStakeEpochEffect).run(resources).await;
+        assert_eq!(response.cast_ref::<Epoch>().expect("epoch"), &Epoch::from(7));
     }
 }
