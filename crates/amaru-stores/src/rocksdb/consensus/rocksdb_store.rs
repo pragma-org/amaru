@@ -19,7 +19,7 @@ use std::{
 
 use amaru_kernel::{HeaderHash, IsHeader as _, NetworkPoint, RawBlock, Slot, from_cbor, to_cbor};
 use amaru_ouroboros_traits::{BaseReadChainStore, StoreError};
-use rocksdb::{DB, WriteBatch};
+use rocksdb::{DB, IteratorMode, PrefixRange, ReadOptions, WriteBatch};
 
 use crate::rocksdb::{
     RocksDbConfig,
@@ -28,8 +28,9 @@ use crate::rocksdb::{
         base_read_chain_store::opcert_key,
         check_db_version, migrate_db, set_version,
         util::{
-            BLOCK_METADATA_PREFIX, BLOCK_PREFIX, CHAIN_DB_VERSION, CHILD_PREFIX, HEADER_PREFIX, NONCES_PREFIX,
-            chain_readonly_opts, historical_block_key, open_db, open_or_create_db,
+            BLOCK_METADATA_PREFIX, BLOCK_PREFIX, CHAIN_DB_VERSION, CHILD_PREFIX, HEADER_PREFIX,
+            HISTORICAL_BLOCK_PREFIX, NONCES_PREFIX, chain_readonly_opts, historical_block_key, open_db,
+            open_or_create_db,
         },
     },
 };
@@ -125,6 +126,23 @@ impl RocksDBStore<DB> {
         self.db.write(batch).map_err(|e| StoreError::WriteError { error: e.to_string() })
     }
 
+    /// Return the last point in the historical block index with one bounded seek.
+    pub fn historical_tip(&self) -> Result<Option<NetworkPoint>, StoreError> {
+        let mut opts = ReadOptions::default();
+        opts.set_iterate_range(PrefixRange(HISTORICAL_BLOCK_PREFIX));
+        opts.set_total_order_seek(true);
+        self.db
+            .iterator_opt(IteratorMode::End, opts)
+            .next()
+            .transpose()
+            .map_err(|error| StoreError::ReadError { error: error.to_string() })?
+            .map(|(_, value)| {
+                from_cbor(&value)
+                    .ok_or_else(|| StoreError::ReadError { error: "invalid historical block point".into() })
+            })
+            .transpose()
+    }
+
     /// Store a bounded batch from a verified archive for serving to peers, including range links,
     /// without changing headers or chain selection. Blocks remain opaque in storage;
     /// ledger callers must check their integrity before processing them.
@@ -133,6 +151,11 @@ impl RocksDBStore<DB> {
         &self,
         blocks: &[(NetworkPoint, Option<HeaderHash>, RawBlock)],
     ) -> Result<(), StoreError> {
+        let Some(first_slot) = blocks.iter().map(|(point, _, _)| point.slot_or_default()).min() else {
+            return Ok(());
+        };
+        // A batch beyond the index cannot replace an already indexed same-slot successor.
+        let may_overlap_history = self.historical_tip()?.is_some_and(|tip| tip.slot_or_default() >= first_slot);
         self.with_batch(|batch| {
             for (point, parent, block) in blocks {
                 let hash = point.hash();
@@ -140,7 +163,8 @@ impl RocksDBStore<DB> {
                 batch
                     .put([&BLOCK_METADATA_PREFIX[..], &hash[..]].concat(), to_cbor(&(point.slot_or_default(), parent)));
                 let slot = point.slot_or_default();
-                if let Some(current) = self.read_historical_block(slot)?
+                if may_overlap_history
+                    && let Some(current) = self.read_historical_block(slot)?
                     && self.read_block_metadata(&current.hash())?.is_some_and(|(_, parent)| parent == Some(hash))
                 {
                     continue;

@@ -114,7 +114,7 @@ impl StageState<ResponderState, Responder> for ChainSyncResponder {
                 ResponderResult::FindIntersect(points) => {
                     let action = intersect(points, &Store::new(eff.clone()), self.upstream)
                         .await
-                        .context("failed to find intersection")?;
+                        .map_err(|error| anyhow!("failed to find intersection: {error:#}"))?;
                     if let ResponderAction::IntersectFound(point, _tip) = &action {
                         self.pointer = *point;
                     }
@@ -203,7 +203,7 @@ async fn next_header_rollback(
 }
 
 async fn intersect(points: Vec<NetworkPoint>, store: &Store, tip: Point) -> anyhow::Result<ResponderAction> {
-    Ok(match store.find_intersect_point(points).await {
+    Ok(match store.find_intersect_point(points).await? {
         Some(point) => ResponderAction::IntersectFound(point, tip),
         None => ResponderAction::IntersectNotFound(tip),
     })

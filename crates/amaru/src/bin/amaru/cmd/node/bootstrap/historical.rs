@@ -12,30 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::path::PathBuf;
+use std::{
+    io::{self, IsTerminal},
+    path::PathBuf,
+    time::Duration,
+};
 
-use amaru_bootstrap::{BootstrapObserver, BootstrapProgress};
+use amaru_bootstrap::{DownloadProgress, bootstrap::import_historical_blocks};
 use amaru_kernel::{NetworkName, Point};
 use amaru_ledger::store::ReadStore;
 use amaru_mithril::HistoricalSnapshot;
+use amaru_observability::info;
 use amaru_ouroboros::BaseReadChainStore;
-use amaru_progress_bar::{ProgressBar, TerminalProgressBar};
 use amaru_stores::rocksdb::{ReadOnlyRocksDB, RocksDbConfig, consensus::RocksDBStore};
 use anyhow::{Context, ensure};
 
-struct Progress {
-    bar: TerminalProgressBar,
-}
-
-impl Drop for Progress {
-    fn drop(&mut self) {
-        self.bar.clear_shared();
-    }
-}
-
-impl BootstrapObserver for Progress {
-    fn on_progress(&self, _: BootstrapProgress) {}
-}
+const LOG_INTERVAL: Duration = Duration::from_secs(30);
 
 pub(super) async fn bootstrap(network: NetworkName, chain_dir: PathBuf, ledger_dir: PathBuf) -> anyhow::Result<()> {
     let (store, through) = tokio::task::spawn_blocking(move || {
@@ -56,15 +48,27 @@ pub(super) async fn bootstrap(network: NetworkName, chain_dir: PathBuf, ledger_d
     })
     .await??;
     let snapshot = HistoricalSnapshot::fetch(network, through).await?;
-    let observer = Progress {
-        bar: TerminalProgressBar::new(
-            snapshot.chunk_count(),
-            "{spinner:.green} Downloading historical blocks {bar:40.green} [{human_pos}/{human_len} chunks] ({eta} remaining)",
-        ),
-    };
+    let total_chunks = snapshot.chunk_count();
+    let terminal = io::stdout().is_terminal() && io::stderr().is_terminal();
+    let mut progress = DownloadProgress::new(
+        terminal,
+        total_chunks,
+        "{spinner:.green} Downloading historical blocks {bar:40.green} [{human_pos}/{human_len} chunks] ({eta} remaining)",
+        LOG_INTERVAL,
+    );
     tokio::task::spawn_blocking(move || {
-        let blocks = snapshot.into_blocks_with_progress(|| observer.bar.increment())?;
-        amaru_bootstrap::bootstrap::import_historical_blocks(&store, blocks, through, &observer)
+        let report = |downloaded_chunks, completed| {
+            info!(bootstrap::progress::HISTORICAL_BLOCKS, downloaded_chunks, total_chunks, completed);
+        };
+        let blocks = snapshot.into_blocks_with_progress(|| {
+            progress.advance(1, false, |downloaded_chunks| report(downloaded_chunks, false));
+        });
+        let result = blocks.and_then(|blocks| import_historical_blocks(&store, blocks, through, &()));
+        let downloaded_chunks = progress.clear();
+        if !terminal && result.is_ok() {
+            report(downloaded_chunks, true);
+        }
+        result
     })
     .await?
 }

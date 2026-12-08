@@ -24,8 +24,8 @@ use amaru_consensus::{
     performance::{BlockDelayWindow, Performance},
 };
 use amaru_kernel::{
-    ConsensusParameters, EraHistory, GlobalParameters, HeaderHash, IsHeader, PeerCandidate, Point, Transaction,
-    cbor::WithOriginalBytes,
+    ConsensusParameters, EraHistory, GlobalParameters, HeaderHash, IsHeader, NetworkPoint, PeerCandidate, Point,
+    Transaction, cbor::WithOriginalBytes,
 };
 use amaru_ledger::{
     observers::LedgerObservers,
@@ -131,6 +131,10 @@ pub enum NodeStartError {
          to recover the stores, or rebootstrap the node if recovery is not possible."
     )]
     StorePairMismatch { ledger_tip: Point, best_chain: HeaderHash },
+    #[error(
+        "incomplete historical backfill ends at {historical_tip}. Expected bootstrap point {bootstrap_point}. {recovery}"
+    )]
+    IncompleteHistoricalBackfill { historical_tip: NetworkPoint, bootstrap_point: Point, recovery: &'static str },
     #[error("{source}")]
     Other {
         #[source]
@@ -432,7 +436,7 @@ pub fn build_node(
         .listen_address()
         .map_err(|error| NodeStartError::InvalidConfiguration { reason: format!("{error:#}") })?;
     // NOTE: Open the chain store first so incompatible DB versions fail before the slower ledger open.
-    let chain_store = make_chain_store(config)?;
+    let (chain_store, historical_tip) = make_chain_store(config)?;
 
     // Make the ledger state and get its tip
     let (state, pool_summaries) = make_state(
@@ -443,6 +447,21 @@ pub fn build_node(
     )?;
     let ledger_tip = state.tip().into_owned();
     amaru_observability::info!(node::build::LEDGER_OPENED, tip = ledger_tip);
+    if let Some(historical_tip) = historical_tip {
+        // Once the node has started, the first best-chain point records the original handoff.
+        let first_best_chain_point = chain_store.next_best_chain(&Point::Origin);
+        let bootstrap_point = first_best_chain_point.unwrap_or(ledger_tip);
+        if !bootstrap_point.matches_network_point(historical_tip) {
+            let recovery = if first_best_chain_point.is_some() || chain_store.get_anchor_point() != Point::Origin {
+                "Rebootstrap with `amaru node bootstrap --historical-blocks` using fresh database paths."
+            } else {
+                "Rerun `amaru node bootstrap --historical-blocks` with the same network and database paths."
+            };
+            return Err(
+                NodeStartError::IncompleteHistoricalBackfill { historical_tip, bootstrap_point, recovery }.into()
+            );
+        }
+    }
 
     let protocol_version = state.protocol_version();
 
@@ -626,16 +645,16 @@ fn collect_static_peers(config: &Config) -> BTreeSet<PeerCandidate> {
     parsed.into_iter().collect()
 }
 
-/// This function migrates the database if necessary
-fn make_chain_store(config: &Config) -> anyhow::Result<Arc<dyn ChainStore>> {
-    let chain_store: Arc<dyn ChainStore> = match config.chain_store {
-        StoreType::InMem(ref chain_store) => chain_store.clone(),
+/// Open the chain store, migrating if requested, and read the historical index tip.
+fn make_chain_store(config: &Config) -> anyhow::Result<(Arc<dyn ChainStore>, Option<NetworkPoint>)> {
+    match config.chain_store {
+        StoreType::InMem(ref chain_store) => Ok((chain_store.clone(), None)),
         StoreType::RocksDb(ref rocks_db_config) => {
-            Arc::new(open_chain_store(rocks_db_config, config.migrate_chain_db)?)
+            let chain_store = open_chain_store(rocks_db_config, config.migrate_chain_db)?;
+            let historical_tip = chain_store.historical_tip()?;
+            Ok((Arc::new(chain_store), historical_tip))
         }
-    };
-
-    Ok(chain_store)
+    }
 }
 
 pub(crate) fn open_chain_store(config: &RocksDbConfig, migrate: bool) -> Result<RocksDBStore, NodeStartError> {
