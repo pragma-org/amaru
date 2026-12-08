@@ -31,7 +31,7 @@ use amaru_observability::{TraceContext, amaru::consensus::node::INITIALIZE, debu
 use amaru_ouroboros::MempoolMsg;
 use amaru_protocols::{
     manager,
-    manager::{Manager, ManagerConfig, ManagerMessage},
+    manager::{Manager, ManagerConfig, ManagerMessage, inbound_hard_limit},
 };
 use amaru_pure_stage::{DEFAULT_MAILBOX_SIZE, Sender, StageGraph, StageRef};
 
@@ -56,8 +56,9 @@ pub struct OpenedLedger {
 
 /// Bulk mailbox for the connection manager and peer selection.
 ///
-/// [`DEFAULT_MAILBOX_SIZE`] plus one slot for each allowed upstream and downstream peer.
-/// At the production targets (3 upstream, 10 downstream) that is 23.
+/// [`DEFAULT_MAILBOX_SIZE`] plus one slot for each allowed upstream peer and each bearer
+/// the inbound hard limit allows. At the production targets (50 upstream, hard inbound
+/// limit 130) that is [`DEFAULT_MAILBOX_SIZE`] plus 180.
 ///
 /// Peer selection's bulk inbound is one `Adversarial` per offending peer (from
 /// track-peers, fetch-blocks, and block-source), one `Resolved` per in-flight upstream
@@ -87,7 +88,9 @@ pub fn build_stage_graph(
     let protocol_version = ProtocolVersion::new(opened.protocol_version.major(), u32::from(config.software_tag));
     let span = debug_span!(consensus::node::INITIALIZE);
     let trace_context: TraceContext<INITIALIZE> = (&span).into();
-    let peer_mailbox = peer_mailbox_size(config.target_upstream_peers, config.target_downstream_peers);
+    // The hard inbound limit is the most bearers that can be live at once.
+    let peer_mailbox =
+        peer_mailbox_size(config.target_upstream_peers, inbound_hard_limit(config.target_downstream_peers));
     let manager = stage_graph.stage_with_mailbox_size("manager", manager::stage::<VolatileFragment>, peer_mailbox);
     let peer_selection = stage_graph.stage_with_mailbox_size("peer_selection", peer_selection::stage, peer_mailbox);
     let peer_selection_ref = peer_selection.sender();
