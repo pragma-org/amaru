@@ -36,7 +36,7 @@ const METADATA_IN_AUXILIARY_DATA: u64 = 0;
 pub fn forgives_metadata_order(rule: &str) -> bool {
     matches!(
         rule,
-        "metadata" | "auxiliary_data" | "auxiliary_data_array" | "auxiliary_data_map" | "transaction" | "block"
+        "metadata" | "auxiliary-data" | "auxiliary-data-array" | "auxiliary-data-map" | "transaction" | "block"
     )
 }
 
@@ -51,7 +51,7 @@ pub fn sort_metadata_labels(rule: &str, bytes: &[u8]) -> Result<Vec<u8>, cbor::d
     match rule {
         "metadata" => labels(&mut d, &mut out)?,
 
-        "auxiliary_data" | "auxiliary_data_array" | "auxiliary_data_map" => auxiliary_data(&mut d, &mut out)?,
+        "auxiliary-data" | "auxiliary-data-array" | "auxiliary-data-map" => auxiliary_data(&mut d, &mut out)?,
 
         "transaction" => {
             for index in 0..copy_array_head(&mut d, &mut out)? {
@@ -229,7 +229,7 @@ mod tests {
         let input = "d90103a200a21bffffffffffffffff0100020280";
         let expected = "d90103a200a200021bffffffffffffffff010280";
 
-        let actual = sort_metadata_labels("auxiliary_data", &hex::decode(input).unwrap()).unwrap();
+        let actual = sort_metadata_labels("auxiliary-data", &hex::decode(input).unwrap()).unwrap();
 
         assert_eq!(hex::encode(&actual), expected);
     }
@@ -238,7 +238,7 @@ mod tests {
     #[test]
     fn sorts_the_labels_inside_allegra_auxiliary_data() {
         let actual =
-            sort_metadata_labels("auxiliary_data_array", &hex::decode("82a21bffffffffffffffff01000280").unwrap())
+            sort_metadata_labels("auxiliary-data-array", &hex::decode("82a21bffffffffffffffff01000280").unwrap())
                 .unwrap();
 
         assert_eq!(hex::encode(&actual), "82a200021bffffffffffffffff0180");

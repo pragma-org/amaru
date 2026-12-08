@@ -36,14 +36,14 @@ use crate::{
 ///     and we check that the computed value matches the one on the transaction. In order to recompute correctly
 ///     we need to keep the original bytes around.
 ///
-const MATCHES_INPUT_BYTES: &[&str] = &["transaction_body", "native_script", "plutus_data", "redeemers"];
+const MATCHES_INPUT_BYTES: &[&str] = &["transaction-body", "native-script", "plutus-data", "redeemers"];
 
 /// Rules whose re-encoding must reproduce the corpus reference exactly, with no normalisation.
 ///
 /// The Haskell node performs a KES verification over a block header by computing it over a re-encoding
 /// of the header body attributes. Hence Amaru must do the same and make sure that its HeaderBody encoding
 /// matching exactly the one done by the Haskell node regardless of the input data (definite vs indefinite for example).
-const MATCHES_EXPECTED_BYTES: &[&str] = &["header_body"];
+const MATCHES_EXPECTED_BYTES: &[&str] = &["header-body"];
 
 /// Recorded when amaru decodes a sample that should be rejected.
 const DECODED_BUT_SHOULD_BE_REJECTED: &str = "decoded successfully, should be rejected";

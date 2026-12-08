@@ -38,7 +38,7 @@ const WITNESS_SETS_IN_BLOCK: u64 = 2;
 pub fn forgives_optional_set_tags(rule: &str) -> bool {
     matches!(
         rule,
-        "transaction_witness_set" | "transaction" | "block" | "certificate" | "certificates" | "proposal_procedures"
+        "transaction-witness-set" | "transaction" | "block" | "certificate" | "certificates" | "proposal-procedures"
     )
 }
 
@@ -51,7 +51,7 @@ pub fn drop_optional_set_tags(rule: &str, bytes: &[u8]) -> Result<Vec<u8>, cbor:
     let mut out = Vec::with_capacity(bytes.len());
 
     match rule {
-        "transaction_witness_set" => witness_set(&mut d, &mut out)?,
+        "transaction-witness-set" => witness_set(&mut d, &mut out)?,
 
         "transaction" => {
             for index in 0..copy_array_head(&mut d, &mut out)? {
@@ -75,7 +75,7 @@ pub fn drop_optional_set_tags(rule: &str, bytes: &[u8]) -> Result<Vec<u8>, cbor:
             }
         }
 
-        "certificate" | "certificates" | "proposal_procedures" => copy_without_set_tags(&mut d, &mut out)?,
+        "certificate" | "certificates" | "proposal-procedures" => copy_without_set_tags(&mut d, &mut out)?,
 
         _ => {
             return Err(cbor::decode::Error::message(format!("rule `{rule}` carries no witness set")));
@@ -213,7 +213,7 @@ mod tests {
         let input = hex::decode(format!("{input}{}", witness())).unwrap();
         let expected = hex::decode(format!("{expected}{}", witness())).unwrap();
 
-        let actual = drop_optional_set_tags("transaction_witness_set", &input).unwrap();
+        let actual = drop_optional_set_tags("transaction-witness-set", &input).unwrap();
 
         assert_eq!(hex::encode(&actual), hex::encode(&expected));
     }
@@ -223,7 +223,7 @@ mod tests {
     fn another_tag_survives() {
         let input = hex::decode("a104d81e820102").unwrap();
 
-        let actual = drop_optional_set_tags("transaction_witness_set", &input).unwrap();
+        let actual = drop_optional_set_tags("transaction-witness-set", &input).unwrap();
 
         assert_eq!(hex::encode(&actual), "a104d81e820102");
     }
