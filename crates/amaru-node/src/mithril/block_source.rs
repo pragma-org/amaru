@@ -18,10 +18,11 @@ use amaru_consensus::{
     stages::{
         adopt_chain::{self, AdoptChain},
         select_chain::SelectChainMsg,
+        track_peers::LEDGER_RECHECK_INTERVAL,
         validate_block::{self, ValidateBlock, ValidateBlockMsg},
     },
 };
-use amaru_kernel::{Epoch, IsHeader, Point, RawBlock, Slot};
+use amaru_kernel::{IsHeader, Point, RawBlock, Slot};
 use amaru_protocols::{manager::ManagerMessage, store_effects::Store};
 use amaru_pure_stage::{Effects, Receiver, Sender, StageGraph, StageRef};
 
@@ -30,7 +31,6 @@ pub(crate) enum MithrilInput {
     Block(RawBlock),
     Validation { point: Point, valid: bool },
     Adopted(Point),
-    StakeDistUpdated(Epoch),
     Unexpected(String),
 }
 
@@ -50,7 +50,6 @@ pub(crate) struct MithrilBlockSource {
     pub(crate) events: StageRef<MithrilBlockEvent>,
     pub(crate) tip: Point,
     pub(crate) until_slot: Option<Slot>,
-    pub(crate) pending: Option<(Epoch, RawBlock)>,
 }
 
 pub(crate) async fn mithril_block_source(
@@ -61,13 +60,6 @@ pub(crate) async fn mithril_block_source(
     let store = Store::new(eff.clone());
     let raw = match msg {
         MithrilInput::Block(raw) => Some(raw),
-        MithrilInput::StakeDistUpdated(epoch) => {
-            if state.pending.as_ref().is_some_and(|(target, _)| epoch >= *target) {
-                state.pending.take().map(|(_, raw)| raw)
-            } else {
-                None
-            }
-        }
         MithrilInput::Validation { point, valid } => {
             match store.set_block_valid(&point.hash(), valid).await {
                 Ok(()) if valid => {}
@@ -125,7 +117,9 @@ pub(crate) async fn mithril_block_source(
     .await
     {
         match error.as_invalid_header().and_then(|source| source.missing_stake_distribution()) {
-            Some(epoch) => state.pending = Some((epoch, raw)),
+            Some(_) => {
+                eff.schedule_after(MithrilInput::Block(raw), LEDGER_RECHECK_INTERVAL).await;
+            }
             None => eff.send(&state.events, MithrilBlockEvent::Failed(point, error.to_string())).await,
         }
         return state;
@@ -166,9 +160,7 @@ pub(super) fn wire_mithril_stages(
             ValidateBlock::new(adopt_chain.without_state(), validation_results, None, security_param, ledger_tip),
         )
         .without_state();
-    let source = stage_graph.wire_up(
-        source,
-        MithrilBlockSource { validate_block, events: events_ref, tip: ledger_tip, until_slot, pending: None },
-    );
+    let source = stage_graph
+        .wire_up(source, MithrilBlockSource { validate_block, events: events_ref, tip: ledger_tip, until_slot });
     (stage_graph.input(source), events)
 }

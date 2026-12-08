@@ -30,8 +30,8 @@ use amaru_metrics::ledger::LedgerMetrics;
 use amaru_observability::warn;
 use amaru_ouroboros_traits::{
     BlockBuilderConstraintsResponse, CanReadBlockBuilderConstraints, CanValidateBlocks, CanValidateTxs, ChainStore,
-    ForkSwitchOutcome, HasStakePools, LedgerThreadTerminated, PoolSummaries, TransactionValidationError,
-    ValidationMode, can_validate_blocks::BlockValidationError,
+    ForkSwitchOutcome, HasStakePools, LedgerThreadTerminated, TransactionValidationError, ValidationMode,
+    can_validate_blocks::BlockValidationError,
 };
 use amaru_uplc::arena_pool::ArenaPool;
 use anyhow::anyhow;
@@ -68,8 +68,6 @@ enum LedgerRequest {
     ),
     RegisteredRelayCandidates(oneshot::Sender<Result<BTreeSet<PeerCandidate>, BlockValidationError>>),
     BlockBuilderConstraints(oneshot::Sender<BlockBuilderConstraintsResponse>),
-    SetOnStakeDistUpdated(Arc<dyn Fn(PoolSummaries) + Send + Sync>),
-    StartBackgroundComputations,
 }
 
 /// Worker activity reported when ledger cleanup is still pending.
@@ -84,7 +82,6 @@ pub enum LedgerThreadPhase {
     ValidatingTransaction,
     ReadingRelayCandidates,
     ReadingBlockBuilderConstraints,
-    UpdatingStakeDistributionCallback,
     JoiningRewards,
     ReleasingStores,
 }
@@ -205,17 +202,6 @@ impl BlockValidator {
     /// Shared stop-and-join handle for the ledger worker.
     pub fn thread_stop(&self) -> LedgerThreadStop {
         self.stop.clone()
-    }
-
-    /// Set callback invoked when a new stake distribution is computed/available.
-    /// The provided PoolSummaries should be used to update resources for header validation.
-    pub fn set_on_stake_dist_updated(&self, callback: Arc<dyn Fn(PoolSummaries) + Send + Sync>) {
-        self.send(LedgerRequest::SetOnStakeDistUpdated(callback)).unwrap_or(())
-    }
-
-    /// Start any rewards and stake-distribution work eligible at the current ledger tip.
-    pub fn start_background_computations(&self) {
-        self.send(LedgerRequest::StartBackgroundComputations).unwrap_or(())
     }
 
     fn send(&self, request: LedgerRequest) -> Result<(), LedgerThreadTerminated> {
@@ -373,13 +359,6 @@ impl<S: Store + Send, HS: HistoricalStores + Send + Sync + 'static> LedgerThread
                     tip: self.state.tip().into_owned(),
                     constraints: BlockBuilderConstraints::from(self.state.protocol_parameters()),
                 });
-            }
-            LedgerRequest::SetOnStakeDistUpdated(callback) => {
-                *phase.lock() = LedgerThreadPhase::UpdatingStakeDistributionCallback;
-                self.state.set_on_stake_dist_updated(callback);
-            }
-            LedgerRequest::StartBackgroundComputations => {
-                self.state.start_background_computations();
             }
         }
     }

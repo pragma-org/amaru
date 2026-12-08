@@ -2835,7 +2835,6 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | --- | --- | --- | --- | --- | --- | --- |
 | `forging` | `event` | info | public | Block forging is configured from key files. | pool_id, sequence, kes_period |  |
 | `ledger_opened` | `event` | info | public | Opened the ledger state; reports the ledger tip at startup | tip |  |
-| `stake_dist_notify_failed` | `event` | warn | public | Failed to notify the peer tracker of a stake distribution update |  |  |
 
 <details><summary>event: `forging`</summary>
 

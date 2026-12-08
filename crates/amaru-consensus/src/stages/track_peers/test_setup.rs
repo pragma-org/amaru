@@ -20,7 +20,7 @@ use amaru_kernel::{
 use amaru_observability::TraceContext;
 use amaru_ouroboros::ConnectionId;
 use amaru_ouroboros_traits::{
-    BaseReadChainStore, MockBlockValidator, Nonces, PoolSummaries, WriteChainStore, has_stake_pools::MockHasStakePools,
+    BaseReadChainStore, MockBlockValidator, Nonces, WriteChainStore, has_stake_pools::MockHasStakePools,
     in_memory_chain_store::InMemoryChainStore,
 };
 use amaru_protocols::{
@@ -416,8 +416,7 @@ fn setup_inner(
             let cp = Arc::new(ConsensusParameters::new(global, &era_history));
             resources.put::<ResourceConsensusParameters>(cp);
             resources.put::<ResourceEraHistory>(era_history);
-            let (_, summaries) = StakeDistributionSource::new(PoolSummaries::default());
-            resources.put::<ResourcePoolSummaries>(summaries);
+            resources.put::<ResourcePoolSummaries>(StakeDistributionSource::new().1);
         },
         overrides,
         mode,

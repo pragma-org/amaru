@@ -28,17 +28,14 @@ pub struct StakeDistributionSource {
     receiver: watch::Receiver<Arc<PoolSummaries>>,
 }
 
-/// Publishes projected stake distributions from the ledger worker.
-#[derive(Clone, Debug)]
-pub struct StakeDistributionPublisher {
-    sender: watch::Sender<Arc<PoolSummaries>>,
-}
-
 impl StakeDistributionSource {
-    /// Create a source and its ledger-side publisher from the initial snapshot.
-    pub fn new(initial: PoolSummaries) -> (StakeDistributionPublisher, Self) {
-        let (sender, receiver) = watch::channel(Arc::new(initial));
-        (StakeDistributionPublisher { sender }, Self { receiver })
+    /// Create a source and a non-blocking updater closure to hand directly to the ledger state.
+    pub fn new() -> (impl Fn(PoolSummaries) + Send + Sync + 'static, Self) {
+        let (sender, receiver) = watch::channel(Arc::new(PoolSummaries::default()));
+        let publish = move |update: PoolSummaries| {
+            sender.send_modify(|current| *current = Arc::new(current.update(update)));
+        };
+        (publish, Self { receiver })
     }
 
     /// Return the latest complete snapshot without waiting for another update.
@@ -64,13 +61,6 @@ impl StakeDistributionSource {
                 return None;
             }
         }
-    }
-}
-
-impl StakeDistributionPublisher {
-    /// Merge and publish a stake distribution computed by the ledger worker.
-    pub fn publish(&self, update: PoolSummaries) {
-        self.sender.send_modify(|current| *current = Arc::new(current.update(update)));
     }
 }
 
@@ -110,21 +100,22 @@ mod tests {
     async fn waits_for_the_requested_epoch() {
         let pool = PoolId::new([0; 28]);
         let summary = PoolSummary { vrf: Hash::new([0; 32]), active_stake: 2, stake: 1 };
-        let (publisher, source) = StakeDistributionSource::new(PoolSummaries::default());
+        let (publish, source) = StakeDistributionSource::new();
         let waiting = tokio::spawn(async move { source.wait_for_epoch(Epoch::from(2), pool).await });
 
         tokio::task::yield_now().await;
-        publisher.publish(PoolSummaries::new(Epoch::from(2), BTreeMap::from([(pool, summary)])));
+        publish(PoolSummaries::new(Epoch::from(2), BTreeMap::from([(pool, summary)])));
 
         assert_eq!(waiting.await.expect("stake-distribution task"), Some(summary));
     }
 
     #[tokio::test]
     async fn max_stake_epoch_effect_reads_the_published_snapshot() {
-        let (publisher, source) = StakeDistributionSource::new(PoolSummaries::default());
+        let (publish, source) = StakeDistributionSource::new();
         let resources = amaru_pure_stage::Resources::default();
         resources.put::<ResourcePoolSummaries>(source);
-        publisher.publish(PoolSummaries::new(Epoch::from(7), BTreeMap::new()));
+
+        publish(PoolSummaries::new(Epoch::from(7), BTreeMap::new()));
 
         let response = Box::new(MaxStakeEpochEffect).run(resources).await;
         assert_eq!(response.cast_ref::<Epoch>().expect("epoch"), &Epoch::from(7));
