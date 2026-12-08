@@ -20,7 +20,7 @@
 
 use std::time::Duration;
 
-use amaru_kernel::{NetworkPoint, Peer};
+use amaru_kernel::{NetworkPoint, Peer, RawBlock};
 use amaru_metrics::protocol::ServedBlockCountMetrics;
 use amaru_observability::{debug, error};
 use amaru_ouroboros::{ConnectionId, RemoteProtocol};
@@ -136,28 +136,23 @@ async fn instance(inst: Instance, mail: Mail, eff: Effects<Mail>) -> Instance {
                     session.send(&mux, WantNext).await.finish().into()
                 } else {
                     let untracked_eff = eff.clone();
-                    let metrics = Metrics::new(&eff);
+                    let metrics_eff = eff.clone();
+                    let metrics = Metrics::new(&metrics_eff);
                     let (_, mut session) = idle.receive(&range, eff).call(&mux, StartBatch).await;
                     loop {
-                        for point in &page.points {
-                            let block = match store.load_block(&point.hash()).await {
-                                Ok(Some(block)) => block,
-                                Ok(None) => {
-                                    let err = anyhow::anyhow!("block {} was pruned", point.hash());
-                                    return invalid(peer, "Streaming", err, untracked_eff).await;
-                                }
-                                Err(err) => return invalid(peer, "Streaming", err, untracked_eff).await,
-                            };
+                        let blocks = match load_blocks(&store, &page).await {
+                            Ok(blocks) => blocks,
+                            Err(err) => return invalid(peer, "Streaming", err, untracked_eff).await,
+                        };
+                        for block in blocks {
                             metrics.record(ServedBlockCountMetrics { count: 1 }.into()).await;
                             (_, session) = session.call(&mux, Block { body: block.to_vec() }).await;
                         }
-                        let Some(next) = page.next else { break };
-                        let request = RangeRequest::Next { page_size: BLOCK_POINTS_PAGE_SIZE, anchor: page.anchor };
-                        page = store.get_block_points_range(NetworkPoint::from(next), through, request).await;
-                        if page.points.is_empty() {
-                            let err = anyhow::anyhow!("the range ended before {next}");
-                            return invalid(peer, "Streaming", err, untracked_eff).await;
-                        }
+                        page = match next_page(&store, through, &page).await {
+                            Ok(Some(next)) => next,
+                            Ok(None) => break,
+                            Err(err) => return invalid(peer, "Streaming", err, untracked_eff).await,
+                        };
                     }
                     let (_, session) = session.discard_repeat().call(&mux, BatchDone).await;
                     session.send(&mux, WantNext).await.finish().into()
@@ -183,6 +178,36 @@ async fn instance(inst: Instance, mail: Mail, eff: Effects<Mail>) -> Instance {
         },
     };
     Instance { proto, mux, peer, conn_id, notify }
+}
+
+/// Load the blocks of the points of a page.
+async fn load_blocks(store: &Store, page: &BlockPointsPage) -> anyhow::Result<Vec<RawBlock>> {
+    let mut blocks = Vec::with_capacity(page.points.len());
+    for point in &page.points {
+        let block = store
+            .load_block(&point.hash())
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("block {} is missing", point.hash()))?;
+        blocks.push(block);
+    }
+    Ok(blocks)
+}
+
+/// Read the page that follows `page`, up to the point `through`.
+///
+/// The result is `None` when `page` is the last one. An empty next page is an error: the range must not end early.
+async fn next_page(
+    store: &Store,
+    through: NetworkPoint,
+    page: &BlockPointsPage,
+) -> anyhow::Result<Option<BlockPointsPage>> {
+    let Some(next) = page.next else { return Ok(None) };
+    let request = RangeRequest::Next { page_size: BLOCK_POINTS_PAGE_SIZE, anchor: page.anchor };
+    let next_page = store.get_block_points_range(NetworkPoint::from(next), through, request).await;
+    if next_page.points.is_empty() {
+        anyhow::bail!("the range ended before {next}");
+    }
+    Ok(Some(next_page))
 }
 
 async fn invalid(peer: Peer, state: &str, input: impl std::fmt::Debug, eff: Effects<Mail>) -> Instance {
