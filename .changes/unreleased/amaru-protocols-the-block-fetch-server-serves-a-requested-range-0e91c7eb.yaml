@@ -1,0 +1,6 @@
+kind: Fixed
+body: Allow clients to request more than 1000 blocks using the block fetch protocol
+time: 2026-12-02T10:32:52+01:00
+custom:
+  Area: amaru-protocols
+  Issues: "1565"
