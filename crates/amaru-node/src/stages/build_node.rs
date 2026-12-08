@@ -441,7 +441,6 @@ pub fn build_node(
     amaru_observability::info!(node::build::LEDGER_OPENED, tip = ledger_tip);
 
     let (stake_distribution_publisher, pool_summaries) = StakeDistributionSource::new(initial_pool_summaries);
-    let max_epoch = pool_summaries.snapshot().max_epoch();
     let protocol_version = state.protocol_version();
 
     // Production restarts drop the volatile ledger, so the chain store can be ahead of the
@@ -503,7 +502,6 @@ pub fn build_node(
         global_parameters,
         &OpenedLedger { tip: ledger_tip, parent: ledger_parent, protocol_version },
         recovery_best_hash,
-        max_epoch,
         &static_peers,
         stage_builder,
     );

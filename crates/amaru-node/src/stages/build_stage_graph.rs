@@ -26,7 +26,7 @@ use amaru_consensus::stages::{
     validate_block::{self, ValidateBlock, ValidateBlockMsg},
 };
 use amaru_kernel::{
-    ConsensusParameters, Epoch, EraHistory, GlobalParameters, HeaderHash, Peer, PeerCandidate, Point, ProtocolVersion,
+    ConsensusParameters, EraHistory, GlobalParameters, HeaderHash, Peer, PeerCandidate, Point, ProtocolVersion,
 };
 use amaru_ledger::state::volatile::VolatileFragment;
 use amaru_observability::{TraceContext, amaru::consensus::node::INITIALIZE, debug_span};
@@ -82,7 +82,6 @@ pub fn build_stage_graph(
     global_parameters: &GlobalParameters,
     opened: &OpenedLedger,
     recovery_best_hash: HeaderHash,
-    max_epoch: Epoch,
     static_peers: &BTreeSet<PeerCandidate>,
     stage_graph: &mut impl StageGraph,
 ) -> NodeStages {
@@ -234,7 +233,7 @@ pub fn build_stage_graph(
 
     let track_peers_wired = stage_graph.wire_up(
         track_peers,
-        TrackPeers::new(era_history.clone(), peer_selection_ref, select_chain_input, max_peer_lead, max_epoch),
+        TrackPeers::new(era_history.clone(), peer_selection_ref, select_chain_input, max_peer_lead),
     );
     let track_peers_input = track_peers_wired.contramap(TrackPeersMsg::FromUpstream);
 

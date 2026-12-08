@@ -37,7 +37,7 @@ use crate::{
         track_peers::{
             TrackPeers, TrackPeersMsg,
             test_setup::{
-                SIM_INITIAL_CLOCK_SECS, build_store, build_store_with_nonces, height_recheck_schedule_id,
+                SIM_INITIAL_CLOCK_SECS, build_store, build_store_with_nonces, ledger_recheck_schedule_id,
                 make_block_header, new_tip, setup, setup_base, setup_base_through_one_timer,
                 setup_with_ledger_tip_until_sleeping, slot_start_to_header_micros, te_clear_peer_availability,
                 te_clock_suspend, te_get_best_chain_tip, te_get_nonces, te_header_rejected, te_load_header,
@@ -1212,7 +1212,7 @@ fn test_roll_forward_header_slot_near_future_defers() {
             &["header.announced", r#"peer="127.0.0.1:3001""#, "rank=1", &format!(r#"header_hash="{}""#, header.hash())],
         )
         .assert_no_remaining_at([Level::DEBUG, Level::INFO, Level::WARN, Level::ERROR]);
-    // Clock-skew defers, then sim advances and RecheckLedgerHeight processes the header.
+    // Clock-skew defers, then sim advances and RecheckLedger processes the header.
     assert_trace_contains(
         &running,
         &[
@@ -1221,7 +1221,7 @@ fn test_roll_forward_header_slot_near_future_defers() {
             te_send("tp-1", &prep.handler, RequestNext).into(),
             te_clock_suspend("tp-1").into(),
             tm_state::<TrackPeers>("tp-1", |s| s.deferred.len() == 1, "clock skew deferred"),
-            te_input("tp-1", &TrackPeersMsg::RecheckLedgerHeight).into(),
+            te_input("tp-1", &TrackPeersMsg::RecheckLedger).into(),
             te_validate_header("tp-1", header.clone()).into(),
             te_store_validated_header("tp-1", header.clone()).into(),
             tm_state::<TrackPeers>("tp-1", |s| s.deferred.is_empty(), "processed after recheck"),
@@ -1249,7 +1249,7 @@ fn test_roll_forward_stake_dist_far_ahead_rejects() {
     let mut state = prep.state.clone();
     state.insert_peer(peer, prep.conn_id, parent.point(), header.point());
 
-    // More than one epoch beyond known max_epoch (start-2) → adversarial, not defer.
+    // The test snapshot has no published stake epoch, so this missing epoch is far ahead.
     let far_epoch = prep.start_times.epoch;
     let slot = header.slot();
     // Override to simulate far-ahead stake dist not available (distance >1 -> reject)
@@ -1413,7 +1413,7 @@ fn test_roll_forward_defers_request_next() {
     });
 
     let store = build_store(&[]);
-    let sid = height_recheck_schedule_id();
+    let sid = ledger_recheck_schedule_id();
 
     // Frozen ledger tip would poll forever if wakeups auto-advanced; stop at first sleep.
     let (running, _guards, mut logs) =
@@ -1434,7 +1434,7 @@ fn test_roll_forward_defers_request_next() {
             te_clock_suspend("tp-1").into(),
             tm_volatile_tip("tp-1"),
             te_clock_suspend("tp-1").into(),
-            te_schedule("tp-1", TrackPeersMsg::RecheckLedgerHeight, sid).into(),
+            te_schedule("tp-1", TrackPeersMsg::RecheckLedger, sid).into(),
             tm_state::<TrackPeers>(
                 "tp-1",
                 |s| s.deferred.len() == 1 && s.recheck_timer == Some(sid),
@@ -1471,7 +1471,7 @@ fn test_pipelined_headers_after_height_defer() {
     let mut state = prep.state.clone();
     state.insert_peer(peer, prep.conn_id, parent.point(), h2.point());
 
-    let sid = height_recheck_schedule_id();
+    let sid = ledger_recheck_schedule_id();
 
     // Forced ledger tip = origin so height defers apply; second header is FollowUp while peer deferred.
     // Stop at first sleep so the height-poll loop does not run forever under a frozen tip.
@@ -1496,7 +1496,7 @@ fn test_pipelined_headers_after_height_defer() {
             te_clock_suspend("tp-1").into(),
             tm_volatile_tip("tp-1"),
             te_clock_suspend("tp-1").into(),
-            te_schedule("tp-1", TrackPeersMsg::RecheckLedgerHeight, sid).into(),
+            te_schedule("tp-1", TrackPeersMsg::RecheckLedger, sid).into(),
             tm_state::<TrackPeers>("tp-1", |s| s.deferred.len() == 1, "first ledger-height deferred"),
             te_input("tp-1", &msg2).into(),
             te_clock_suspend("tp-1").into(),
@@ -1528,7 +1528,7 @@ fn test_height_defer_recheck_when_ledger_advances() {
         msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(&header, EraName::Conway), tip),
     });
 
-    let sid = height_recheck_schedule_id();
+    let sid = ledger_recheck_schedule_id();
     let advanced_tip = header.point();
 
     let (running, _guards, mut logs) =
@@ -1561,9 +1561,9 @@ fn test_height_defer_recheck_when_ledger_advances() {
             te_clock_suspend("tp-1").into(),
             tm_volatile_tip("tp-1"),
             te_clock_suspend("tp-1").into(),
-            te_schedule("tp-1", TrackPeersMsg::RecheckLedgerHeight, sid).into(),
+            te_schedule("tp-1", TrackPeersMsg::RecheckLedger, sid).into(),
             tm_state::<TrackPeers>("tp-1", |s| s.deferred.len() == 1, "height deferred"),
-            te_input("tp-1", &TrackPeersMsg::RecheckLedgerHeight).into(),
+            te_input("tp-1", &TrackPeersMsg::RecheckLedger).into(),
             tm_volatile_tip("tp-1"),
             te_clock_suspend("tp-1").into(),
             te_get_nonces("tp-1", header.hash()).into(),
@@ -1670,9 +1670,9 @@ fn test_pipelined_stake_defer_and_wake_sequence() {
     state.insert_peer(peer, prep.conn_id, parent.point(), h2.point());
 
     let slot1 = h1.slot();
-    // One epoch ahead of known max_epoch (start-2) → defer, not reject.
+    // One epoch behind the published epoch, so the miss is deferred rather than rejected.
     let target_epoch = prep.start_times.epoch.checked_sub(Epoch::ONE).unwrap();
-    let sid = height_recheck_schedule_id();
+    let sid = ledger_recheck_schedule_id();
 
     let (running, _guards, mut logs) = setup_base(
         &prep.rt_handle(),
@@ -1721,12 +1721,12 @@ fn test_pipelined_stake_defer_and_wake_sequence() {
             te_get_nonces("tp-1", h1.hash()).into(),
             te_validate_header("tp-1", h1.clone()).into(),
             tm_max_stake_epoch("tp-1"),
-            te_schedule("tp-1", TrackPeersMsg::RecheckLedgerHeight, sid).into(),
+            te_schedule("tp-1", TrackPeersMsg::RecheckLedger, sid).into(),
             tm_state::<TrackPeers>("tp-1", |s| s.deferred.len() == 1, "first stake deferred"),
             te_input("tp-1", &msg2).into(),
             te_clock_suspend("tp-1").into(),
             tm_state::<TrackPeers>("tp-1", |s| s.deferred.len() == 2, "follow-up queued"),
-            te_input("tp-1", &TrackPeersMsg::RecheckLedgerHeight).into(),
+            te_input("tp-1", &TrackPeersMsg::RecheckLedger).into(),
             tm_volatile_tip("tp-1"),
             tm_max_stake_epoch("tp-1"),
             te_clock_suspend("tp-1").into(),
@@ -1771,7 +1771,7 @@ fn test_recheck_deferred_survives_purge_shrinking_the_list() {
     state.push_deferred_for_tests(peer, prep.conn_id, prep.handler.clone(), h1.clone(), h1.point());
     state.push_deferred_for_tests(peer, prep.conn_id, prep.handler.clone(), h2.clone(), h2.point());
 
-    let msg = TrackPeersMsg::RecheckLedgerHeight;
+    let msg = TrackPeersMsg::RecheckLedger;
 
     let (running, _guards, mut logs) = setup(&prep.rt_handle(), state.clone(), msg.clone(), build_store(&[]));
     assert_trace_no_clock(
@@ -1819,7 +1819,7 @@ fn test_redeferred_header_keeps_blocking_follow_ups() {
         handler: prep.handler.clone(),
         msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(&h2, EraName::Conway), h2.point()),
     });
-    // One epoch ahead of known max_epoch (start-2). We defer the header.
+    // The first miss matches the published epoch, so the header is deferred.
     let first_target = prep.start_times.epoch.checked_sub(Epoch::ONE).unwrap();
     // The published epoch covers the first miss. Recheck retries, and the header now needs the
     // next epoch, so it stays deferred and keeps blocking its follow-up.
@@ -1870,11 +1870,11 @@ fn test_redeferred_header_keeps_blocking_follow_ups() {
             tm_state::<TrackPeers>("tp-1", |s| s.deferred.len() == 1, "first header deferred"),
             te_input("tp-1", &msg2).into(),
             tm_state::<TrackPeers>("tp-1", |s| s.deferred.len() == 2, "its follow-up is queued"),
-            te_input("tp-1", &TrackPeersMsg::RecheckLedgerHeight).into(),
+            te_input("tp-1", &TrackPeersMsg::RecheckLedger).into(),
             tm_max_stake_epoch("tp-1"),
             tm_state::<TrackPeers>(
                 "tp-1",
-                |s| s.deferred.len() == 2 && !s.upstream.is_empty() && s.max_epoch == published_epoch,
+                |s| s.deferred.len() == 2 && !s.upstream.is_empty(),
                 "both headers are still deferred after recheck. The connection is active",
             ),
         ],

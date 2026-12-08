@@ -15,8 +15,7 @@
 use std::{sync::Arc, time::Duration};
 
 use amaru_kernel::{
-    ConsensusParameters, Epoch, EraHistory, Header, HeaderHash, IsHeader, NetworkName, Peer, Point, make_header,
-    num::CheckedSub,
+    ConsensusParameters, EraHistory, Header, HeaderHash, IsHeader, NetworkName, Peer, Point, make_header,
 };
 use amaru_observability::TraceContext;
 use amaru_ouroboros::ConnectionId;
@@ -57,12 +56,12 @@ use crate::{
 /// Matches `run_simulation` initial clock (+10s) for schedule id expectations.
 pub const SIM_INITIAL_CLOCK_SECS: u64 = 10;
 
-/// Height recheck poll interval used by the stage (`HEIGHT_RECHECK_INTERVAL`).
-pub const HEIGHT_RECHECK_INTERVAL: Duration = Duration::from_millis(200);
+/// Ledger recheck poll interval used by the stage (`LEDGER_RECHECK_INTERVAL`).
+pub const LEDGER_RECHECK_INTERVAL: Duration = Duration::from_millis(200);
 
-pub fn height_recheck_schedule_id() -> ScheduleId {
+pub fn ledger_recheck_schedule_id() -> ScheduleId {
     let when = Instant::at_offset(
-        Duration::from_secs(SIM_INITIAL_CLOCK_SECS) + HEIGHT_RECHECK_INTERVAL,
+        Duration::from_secs(SIM_INITIAL_CLOCK_SECS) + LEDGER_RECHECK_INTERVAL,
         start_in_era().relative_time,
     );
     ScheduleIds::default().next_at(when)
@@ -130,7 +129,6 @@ pub fn test_prep_with_max_peer_lead(max_peer_lead: u64) -> TestPrep {
         StageRef::named_for_tests("peer_selection"),
         StageRef::named_for_tests("downstream"),
         max_peer_lead,
-        start_times.epoch.checked_sub(Epoch::TWO).unwrap(),
     );
     let rt = crate::stages::test_utils::test_runtime();
     let handler = StageRef::<InitiatorMessage>::named_for_tests("handler");
