@@ -22,11 +22,11 @@ use std::time::Duration;
 
 use amaru_pure_stage::DeserializerGuards;
 pub use initiator::{
-    BLOCKFETCH_PIPELINE_N, BlockFetchMessage, Blocks, MAX_MISSING_BLOCKS_PER_BATCH, blockfetch_pipeline_max_buffer,
-    register_blockfetch_initiator,
+    BLOCKFETCH_PIPELINE_N, BlockFetchMessage, Blocks, MAX_FETCHED_BLOCKS, MAX_MISSING_BLOCKS_PER_BATCH,
+    blockfetch_pipeline_max_buffer, register_blockfetch_initiator,
 };
 pub use messages::{BatchDone, Block, ClientDone, Message, NoBlocks, RequestRange, StartBatch};
-pub use responder::{MAX_FETCHED_BLOCKS, register_blockfetch_responder};
+pub use responder::register_blockfetch_responder;
 
 /// Receive timeout while the responder has agency (`StBusy` / `StStreaming`).
 ///
