@@ -228,7 +228,6 @@ pub(crate) struct LogOptions {
         long = "log-otlp",
         env = amaru::env_vars::LOG_OTLP,
         num_args = 0..=1,
-        require_equals = true,
         default_missing_value = "true",
         value_name = amaru::value_names::OTEL_SIGNALS
     )]
