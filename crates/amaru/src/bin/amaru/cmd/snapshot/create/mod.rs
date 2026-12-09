@@ -39,13 +39,14 @@ mod config;
 mod db_analyser;
 mod koios;
 
-use amaru::lifecycle::{Runnable, RuntimeKind};
+use amaru::{
+    default_data_dir, default_snapshots_dir,
+    lifecycle::{Runnable, RuntimeKind},
+};
 use archive::{archive_path_for_target, write_snapshot_archive};
 use config::resolve_config_dir;
 use db_analyser::{ensure_db_analyser_binary, exact_snapshot_dir, run_db_analyser, select_analyse_from_slot};
 use koios::{fetch_current_epoch, fetch_last_block_for_epoch};
-
-use super::{default_snapshot_output_dir, executable_dir};
 
 const PACKAGED_BLOCKS_FILE_NAME: &str = "bootstrap.blocks.json";
 
@@ -69,7 +70,7 @@ pub struct Args {
 
     /// Distribution directory used for metadata, caches and temporary work files.
     ///
-    /// Defaults to data/<NETWORK>/epoch-snapshots/ beside the `amaru` executable.
+    /// Defaults to data/<NETWORK>/epoch-snapshots/ in the working directory.
     #[arg(
         long,
         value_name = amaru::value_names::DIRECTORY,
@@ -80,7 +81,7 @@ pub struct Args {
 
     /// Directory where snapshot archives and materialized snapshot directories are written.
     ///
-    /// Defaults to snapshots/<NETWORK>/ beside the `amaru` executable.
+    /// Defaults to snapshots/<NETWORK>/ in the working directory.
     #[arg(
         long,
         value_name = amaru::value_names::DIRECTORY,
@@ -190,10 +191,6 @@ impl EpochTarget {
     }
 }
 
-fn default_dist_dir(network: NetworkName) -> anyhow::Result<PathBuf> {
-    Ok(executable_dir()?.join("data").join(network.to_string().to_lowercase()).join("epoch-snapshots"))
-}
-
 fn create_directory(path: &Path, purpose: &str) -> anyhow::Result<()> {
     fs::create_dir_all(path).with_context(|| format!("failed to create {purpose} directory at {}", path.display()))
 }
@@ -208,14 +205,8 @@ async fn run(args: Args) -> anyhow::Result<()> {
     let network = NetworkName::from(network);
 
     let client = reqwest::Client::new();
-    let dist_dir = match dist {
-        Some(path) => path,
-        None => default_dist_dir(network)?,
-    };
-    let snapshot_output_dir = match snapshots {
-        Some(path) => path,
-        None => default_snapshot_output_dir(network)?,
-    };
+    let dist_dir = dist.unwrap_or_else(|| PathBuf::from(default_data_dir(network)).join("epoch-snapshots"));
+    let snapshot_output_dir = snapshots.unwrap_or_else(|| default_snapshots_dir(network).into());
     let work_dir = dist_dir.join("work");
     let cardano_node_db = cardano_node_db.unwrap_or_else(|| work_dir.join("cardano-db"));
     let immutable_dir = cardano_node_db.join("immutable");
