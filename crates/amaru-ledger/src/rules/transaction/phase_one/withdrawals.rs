@@ -14,7 +14,10 @@
 
 use std::collections::BTreeMap;
 
-use amaru_kernel::{Credential, Lovelace, MemoizedDatum, Network, RedeemerTag, RequiredScript, RewardAccount};
+use amaru_kernel::{
+    Credential, Lovelace, MemoizedDatum, Network, ProtocolVersion, RedeemerTag, RequiredScript, RewardAccount,
+    protocol_version::PROTOCOL_VERSION_12,
+};
 use thiserror::Error;
 
 use crate::{
@@ -44,6 +47,7 @@ pub(crate) fn when_valid<C>(
     context: &mut C,
     withdrawals: Option<Vec<(RewardAccount, Lovelace)>>,
     network: Network,
+    protocol_version: ProtocolVersion,
 ) -> Result<(), InvalidWithdrawals>
 where
     C: WitnessSlice + AccountsSliceMut + BalanceSlice,
@@ -51,7 +55,12 @@ where
     for (position, (credential, amount)) in sorted_by_credential(withdrawals, network)?.into_iter().enumerate() {
         let account = context.lookup(&credential).ok_or(InvalidWithdrawals::AccountNotRegistered(credential))?;
 
-        if matches!(credential, Credential::KeyHash(_)) && account.drep.is_none() {
+        // CIP-181 removes the requirement that a stake credential delegate to a DRep before it can
+        // withdraw rewards, from the Dijkstra era (protocol version 12).
+        if protocol_version < PROTOCOL_VERSION_12
+            && matches!(credential, Credential::KeyHash(_))
+            && account.drep.is_none()
+        {
             return Err(InvalidWithdrawals::MissingAccountDRepDelegation(credential));
         }
 
@@ -136,13 +145,15 @@ where
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod test {
-    use amaru_kernel::{Credential, Hash, Network, RewardAccount};
+    use amaru_kernel::{
+        Credential, Hash, Network, PROTOCOL_VERSION_11, RewardAccount, protocol_version::PROTOCOL_VERSION_12,
+    };
     use dashu_int::IBig;
     use test_case::test_case;
 
     use super::InvalidWithdrawals;
     use crate::{
-        context::{BalanceSlice, DefaultValidationContext},
+        context::{AccountState, AccountsSliceMut, BalanceSlice, DefaultValidationContext},
         rules::TransactionField,
     };
 
@@ -153,7 +164,7 @@ mod test {
         let account = RewardAccount::new(Network::Mainnet, Credential::KeyHash(Hash::new([0; 28])));
 
         assert!(matches!(
-            super::when_valid(&mut context, Some(vec![(account, 1_000_000)]), Network::Testnet),
+            super::when_valid(&mut context, Some(vec![(account, 1_000_000)]), Network::Testnet, PROTOCOL_VERSION_11),
             Err(InvalidWithdrawals::NetworkMismatch {
                 expected: Network::Testnet,
                 received: Network::Mainnet,
@@ -172,12 +183,38 @@ mod test {
 
         let withdrawals = Some(vec![(account, 1_000_000)]);
         if is_valid {
-            super::when_valid(&mut context, withdrawals, Network::Testnet)?;
+            super::when_valid(&mut context, withdrawals, Network::Testnet, PROTOCOL_VERSION_11)?;
         } else {
             super::when_invalid(&mut context, withdrawals, Network::Testnet)?;
         }
 
         assert_eq!(context.balance().coin(), &IBig::from(1_000_000));
         Ok(())
+    }
+
+    fn registered_account_without_drep(context: &mut DefaultValidationContext) -> RewardAccount {
+        let credential = Credential::KeyHash(Hash::new([1; 28]));
+        context.register(credential, AccountState { deposit: 2_000_000, pool: None, drep: None, rewards: 0 }).unwrap();
+        RewardAccount::new(Network::Testnet, credential)
+    }
+
+    // A zero-value withdrawal isolates the DRep-delegation gate, which runs before the balance check.
+    #[test]
+    fn rejects_withdrawal_without_drep_delegation_before_dijkstra() {
+        let mut context = DefaultValidationContext::default();
+        let account = registered_account_without_drep(&mut context);
+
+        assert!(matches!(
+            super::when_valid(&mut context, Some(vec![(account, 0)]), Network::Testnet, PROTOCOL_VERSION_11),
+            Err(InvalidWithdrawals::MissingAccountDRepDelegation(_))
+        ));
+    }
+
+    #[test]
+    fn allows_withdrawal_without_drep_delegation_from_dijkstra() -> Result<(), InvalidWithdrawals> {
+        let mut context = DefaultValidationContext::default();
+        let account = registered_account_without_drep(&mut context);
+
+        super::when_valid(&mut context, Some(vec![(account, 0)]), Network::Testnet, PROTOCOL_VERSION_12)
     }
 }
