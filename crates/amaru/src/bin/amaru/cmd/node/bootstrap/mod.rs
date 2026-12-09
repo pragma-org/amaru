@@ -120,11 +120,19 @@ async fn run(args: Args) -> anyhow::Result<()> {
         anyhow::bail!("{}", messages.join("; "));
     }
 
+    let chain = db_chain.clone();
+    #[cfg(feature = "mithril")]
+    let chain = if args.historical_blocks {
+        amaru_bootstrap::bootstrap::BootstrapChain::WithHistory(chain)
+    } else {
+        chain.into()
+    };
+
     bootstrap(
         network,
         &global_parameters,
         db_ledger.clone(),
-        db_chain.clone(),
+        chain,
         default_snapshots_dir(network).into(),
         args.epoch,
         S3Config {
