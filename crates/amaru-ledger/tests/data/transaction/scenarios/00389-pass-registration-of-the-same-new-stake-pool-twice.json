@@ -1,6 +1,7 @@
 {
   "title": "registration of the same new stake pool twice",
   "description": "Two pool registration certificates with different costs for the same unregistered pool, paying the 500 ADA pool deposit once.",
+  "category": "certificates",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

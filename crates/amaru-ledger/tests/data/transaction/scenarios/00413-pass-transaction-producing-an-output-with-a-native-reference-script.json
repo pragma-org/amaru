@@ -1,6 +1,7 @@
 {
   "title": "transaction producing an output with a native reference script",
   "description": "A transaction spending a dev-key input into one output that carries a native script as its reference script.",
+  "category": "scripts",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

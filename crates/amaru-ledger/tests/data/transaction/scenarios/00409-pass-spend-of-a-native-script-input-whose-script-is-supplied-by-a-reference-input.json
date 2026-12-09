@@ -1,6 +1,7 @@
 {
   "title": "spend of a native script input whose script is supplied by a reference input",
   "description": "A transaction spending an input locked by a native script requiring the dev key, with that script supplied as a reference script on a reference input.",
+  "category": "reference inputs",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

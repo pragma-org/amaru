@@ -1,6 +1,7 @@
 {
   "title": "auxiliary data carrying a malformed plutus v2 script",
   "description": "A simple transfer whose auxiliary data carries a well-formed Plutus V1 script and a Plutus V2 script with an invalid flat term tag.",
+  "category": "auxiliary data",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

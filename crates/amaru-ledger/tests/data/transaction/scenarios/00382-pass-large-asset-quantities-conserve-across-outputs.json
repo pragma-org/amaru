@@ -1,6 +1,7 @@
 {
   "title": "large asset quantities conserve across outputs",
   "description": "Two inputs each carry the maximum positive asset quantity for the same asset, and the transaction preserves both quantities across two outputs. The aggregate quantity exceeds u64 while remaining valid because the quantities are kept in separate outputs.",
+  "category": "outputs",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

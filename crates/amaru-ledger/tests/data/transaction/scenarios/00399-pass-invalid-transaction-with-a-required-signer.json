@@ -1,6 +1,7 @@
 {
   "title": "invalid transaction with a required signer",
   "description": "An is_valid=false transaction spending a failing Plutus V3 input, listing the dev key as a required signer and carrying its witness.",
+  "category": "witnesses",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

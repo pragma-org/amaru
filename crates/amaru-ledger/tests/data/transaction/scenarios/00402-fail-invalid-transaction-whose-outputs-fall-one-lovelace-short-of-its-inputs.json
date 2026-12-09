@@ -1,6 +1,7 @@
 {
   "title": "invalid transaction whose outputs fall one lovelace short of its inputs",
   "description": "An is_valid=false transaction spending a failing Plutus V3 input, whose output and fee sum to one lovelace less than the input.",
+  "category": "outputs",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

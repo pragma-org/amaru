@@ -1,6 +1,7 @@
 {
   "title": "pool registration with a 33-byte metadata hash",
   "description": "A pool registration certificate for a new pool whose metadata hash is 33 bytes long.",
+  "category": "certificates",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

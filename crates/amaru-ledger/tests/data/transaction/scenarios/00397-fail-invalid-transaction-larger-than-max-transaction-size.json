@@ -1,6 +1,7 @@
 {
   "title": "invalid transaction larger than max transaction size",
   "description": "An is_valid=false transaction of 303 bytes spending a failing Plutus V3 input, under a maximum transaction size of 302 bytes.",
+  "category": "miscellaneous",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

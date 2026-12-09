@@ -1,6 +1,7 @@
 {
   "title": "invalid transaction withdrawing from an unregistered account",
   "description": "An is_valid=false transaction withdrawing 2 ADA from an unregistered reward account, spending a Plutus V3 input whose script fails, with the fee collected from the collateral input.",
+  "category": "withdrawals",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

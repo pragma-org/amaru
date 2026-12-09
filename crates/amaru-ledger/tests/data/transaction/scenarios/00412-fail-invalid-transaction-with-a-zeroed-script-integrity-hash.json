@@ -1,6 +1,7 @@
 {
   "title": "invalid transaction with a zeroed script integrity hash",
   "description": "An is_valid=false transaction spending a failing Plutus V3 input, whose script_data_hash is 32 zero bytes.",
+  "category": "scripts",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

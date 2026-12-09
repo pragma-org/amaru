@@ -1,6 +1,7 @@
 {
   "title": "invalid transaction withdrawing from a mainnet reward account",
   "description": "An is_valid=false transaction on preprod spending a failing Plutus V3 input, withdrawing zero from the dev key's mainnet reward account.",
+  "category": "withdrawals",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

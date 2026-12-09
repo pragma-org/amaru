@@ -1,6 +1,7 @@
 {
   "title": "invalid transaction proposing a parameter change under a failing guardrails script",
   "description": "An is_valid=false transaction with a ParameterChange proposal whose policy is the constitution's Plutus V3 guardrails script, which fails.",
+  "category": "governance proposals",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

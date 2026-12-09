@@ -1,6 +1,7 @@
 {
   "title": "invalid transaction with a mainnet output address",
   "description": "An is_valid=false transaction on preprod spending a failing Plutus V3 input, whose only output pays a mainnet enterprise address.",
+  "category": "network id",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"
