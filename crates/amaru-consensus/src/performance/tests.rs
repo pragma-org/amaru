@@ -337,10 +337,10 @@ fn outbound_selection_prefers_never_connected_over_fresh_failure() {
     let good = peer("good:1");
     let bad = peer("bad:1");
     let mut peers = PeerPerformance::with_sources(
+        BTreeSet::new(),
         BTreeSet::from([good, bad]).into_iter().map(amaru_kernel::PeerCandidate::from).collect(),
         BTreeSet::new(),
-        BTreeSet::new(),
-        PeerMix::parse("static~1").unwrap(),
+        PeerMix::parse("snapshot~1").unwrap(),
     );
     peers.record_connection_failure(bad, t(1));
 
@@ -435,10 +435,10 @@ fn outbound_selection_prefers_never_connected_over_uninteresting() {
     let fresh = peer("10.0.0.1:1");
     let dull = peer("10.0.0.2:2");
     let mut peers = PeerPerformance::with_sources(
+        BTreeSet::new(),
         BTreeSet::from([fresh, dull]).into_iter().map(PeerCandidate::from).collect(),
         BTreeSet::new(),
-        BTreeSet::new(),
-        PeerMix::parse("static~1").unwrap(),
+        PeerMix::parse("snapshot~1").unwrap(),
     );
     let (dull_id, _) = conn_ids();
     let at = observed(1, 0);
@@ -472,10 +472,10 @@ fn one_point_of_malus_is_the_next_outbound_bucket() {
     let clean = peer("10.0.0.1:1");
     let dull = peer("10.0.0.2:2");
     let mut peers = PeerPerformance::with_sources(
+        BTreeSet::new(),
         BTreeSet::from([clean, dull]).into_iter().map(PeerCandidate::from).collect(),
         BTreeSet::new(),
-        BTreeSet::new(),
-        PeerMix::parse("static~1").unwrap(),
+        PeerMix::parse("snapshot~1").unwrap(),
     );
     let (clean_id, dull_id) = conn_ids();
     let at = observed(1, 0);
@@ -523,10 +523,10 @@ fn half_a_point_stays_in_the_outbound_bucket() {
     let fresh = peer("10.0.0.1:1");
     let clean = peer("10.0.0.2:2");
     let mut peers = PeerPerformance::with_sources(
+        BTreeSet::new(),
         BTreeSet::from([fresh, clean]).into_iter().map(PeerCandidate::from).collect(),
         BTreeSet::new(),
-        BTreeSet::new(),
-        PeerMix::parse("static~1").unwrap(),
+        PeerMix::parse("snapshot~1").unwrap(),
     );
     let (clean_id, _) = conn_ids();
     let at = observed(1, 0);
@@ -604,10 +604,10 @@ fn outbound_selection_picks_unresolved_host() {
 
     let host = PeerCandidate::host("relay.example".parse().unwrap(), 3001);
     let peers = PeerPerformance::with_sources(
+        BTreeSet::new(),
         BTreeSet::from([host.clone()]),
         BTreeSet::new(),
-        BTreeSet::new(),
-        PeerMix::parse("static~1").unwrap(),
+        PeerMix::parse("snapshot~1").unwrap(),
     );
     let picked = peers.select_outbound(SelectOutboundParams {
         open: 1,
@@ -617,7 +617,7 @@ fn outbound_selection_picks_unresolved_host() {
         now: t(1),
     });
     assert_eq!(picked.inbound, 0);
-    assert_eq!(picked.outbound, vec![OutboundPick { candidate: host, origin: PeerSource::Static }]);
+    assert_eq!(picked.outbound, vec![OutboundPick { candidate: host, origin: PeerSource::Snapshot }]);
 }
 
 #[test]
@@ -630,10 +630,10 @@ fn outbound_selection_skips_excluded_unresolved_host() {
 
     let host = PeerCandidate::host("relay.example".parse().unwrap(), 3001);
     let peers = PeerPerformance::with_sources(
+        BTreeSet::new(),
         BTreeSet::from([host.clone()]),
         BTreeSet::new(),
-        BTreeSet::new(),
-        PeerMix::parse("static~1").unwrap(),
+        PeerMix::parse("snapshot~1").unwrap(),
     );
     let picked = peers.select_outbound(SelectOutboundParams {
         open: 1,
@@ -652,7 +652,7 @@ fn note_dial_keeps_hostname_in_pool_and_marks_origin() {
 
     use amaru_kernel::PeerCandidate;
 
-    use crate::performance::{OutboundPick, PeerMix, PeerSource, SelectOutboundParams};
+    use crate::performance::{PeerMix, PeerSource, SelectOutboundParams};
 
     let host = PeerCandidate::host("relay.example".parse().unwrap(), 3001);
     let resolved = peer("10.9.9.9:3001");
@@ -671,14 +671,14 @@ fn note_dial_keeps_hostname_in_pool_and_marks_origin() {
         seed: [0x42; 32],
         now: t(1),
     });
-    assert_eq!(picked.outbound, vec![OutboundPick { candidate: host, origin: PeerSource::Static }]);
+    assert!(picked.outbound.is_empty(), "a static hostname is not a mix dial");
 }
 
 #[test]
 fn inbound_mix_slots_are_allotted_not_dialed() {
     use std::collections::BTreeSet;
 
-    use crate::performance::{PeerMix, PeerSource, SelectOutboundParams};
+    use crate::performance::{PeerMix, SelectOutboundParams};
 
     let static_peer = peer("10.0.0.1:1");
     let peers = PeerPerformance::with_sources(
@@ -694,9 +694,8 @@ fn inbound_mix_slots_are_allotted_not_dialed() {
         seed: [0x11; 32],
         now: t(1),
     });
-    assert_eq!(picked.inbound, 1);
-    assert_eq!(picked.outbound.len(), 1);
-    assert_eq!(picked.outbound[0].origin, PeerSource::Static);
+    assert_eq!(picked.inbound, 2);
+    assert!(picked.outbound.is_empty(), "a static term does not allot a dial");
 }
 
 #[test]
@@ -1822,8 +1821,8 @@ fn select_outbound_is_stable_for_a_fixed_seed() {
     let left: Peer = "10.0.0.1:4001".parse().expect("peer");
     let right: Peer = "10.0.0.2:4002".parse().expect("peer");
     let peers = PeerPerformance::with_sources(
-        BTreeSet::from([PeerCandidate::from(left), PeerCandidate::from(right)]),
         BTreeSet::new(),
+        BTreeSet::from([PeerCandidate::from(left), PeerCandidate::from(right)]),
         BTreeSet::new(),
         PeerMix::default(),
     );
@@ -1834,6 +1833,34 @@ fn select_outbound_is_stable_for_a_fixed_seed() {
     assert_eq!(first, second);
     assert_eq!(first.outbound.len(), 1, "{first:?}");
     assert_eq!(first.outbound[0].candidate, PeerCandidate::from(right), "{first:?}");
+}
+
+#[test]
+fn a_configured_socket_does_not_take_a_ledger_slot() {
+    use std::collections::BTreeSet;
+
+    use amaru_kernel::PeerCandidate;
+
+    use super::{PeerMix, PeerSource, SelectOutboundParams};
+
+    let configured: Peer = "10.0.0.1:1".parse().expect("peer");
+    let ledger: Peer = "10.0.0.2:2".parse().expect("peer");
+    let peers = PeerPerformance::with_sources(
+        BTreeSet::from([PeerCandidate::from(configured)]),
+        BTreeSet::new(),
+        BTreeSet::from([PeerCandidate::from(ledger)]),
+        PeerMix::parse("ledger~1").expect("ledger mix"),
+    );
+    let picked = peers.select_outbound(SelectOutboundParams {
+        open: 1,
+        excluded: BTreeSet::new(),
+        eligible_inbound: 0,
+        seed: [0x42; 32],
+        now: t(1),
+    });
+    assert_eq!(picked.outbound.len(), 1, "{picked:?}");
+    assert_eq!(picked.outbound[0].candidate, PeerCandidate::from(ledger), "{picked:?}");
+    assert_eq!(picked.outbound[0].origin, PeerSource::Ledger);
 }
 
 /// The simulation clock does not advance while the performance worker runs, so a world

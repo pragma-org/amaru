@@ -60,6 +60,7 @@ A candidate peer only remembers the failure count and a cool-down period (stored
 The system is primed with a set of **static peers**.
 These are configured by the node admin and used for initial connections, i.e. they populate the initial candidate list.
 Static peers will also never be forgotten and cool-down periods are much shorter than for other nodes.
+They are kept up outside `target_upstream_peers`. An inbound from a static peer is admitted as durable above the soft downstream limit and refused past the hard limit. When the handshake agreed full duplex, that bearer is promoted; a one-way inbound is paired with an outbound dial.
 
 Nodes are discovered via any viable means, including stake pool registrations in the ledger, peer sharing from other nodes, well-known node lists, etc.
 

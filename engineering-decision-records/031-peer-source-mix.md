@@ -34,7 +34,9 @@ naked_decay = "@" duration                        # sets default half-life for *
 name     = static | shared | snapshot | ledger | inbound   # registry; unknown ⇒ config error
                                                  # inbound is Using slots filled by promoting
                                                  # duplex inbound connections, not a dial pool
+                                                 # static is parsed, then left out of allotment
 floor    = "!" uint                               # minimum slots if eligible peers exist
+                                                 # on static, !n caps the configured peer list
 weight   = "~" uint                               # proportionality (not numeric equality)
 decay    = "@" duration                           # malus half-life for this source only
 duration = N"s" | N"m" | N"h" | N"d"
@@ -151,10 +153,16 @@ After allotting `n` slots to a source:
 - Sharing rehab follows malus decay; adversarial peers stay non-shareable until a future explicit clear (not part of this decision).
 - Adding a source means a new registry name + pool wiring; old formulas remain valid if they omit the new name (weight 0 for absent names).
 
+### Configured peers
+
+A `static` term does not receive Using slots and does not spill. Startup logs that the term was ignored. `static!n` keeps the first `n` `--peer` addresses and drops the rest, with a second log line. `static~1` with no floor keeps every address. A formula that contains only `static` selects no dynamic peers. The `@` duration on the term is the malus half-life for those peers; with no term the half-life is 15 minutes.
+
+The kept addresses are dialled outside `target_upstream_peers`. They are excluded from churn and from dynamic sampling.
+
 ## Default formula
 
 ```text
-static!2@15m, inbound~6, shared~6, snapshot~3@1h, ledger~3@24h
+inbound~6, shared~6, snapshot~3@1h, ledger~3@24h
 ```
 
 ## Future work

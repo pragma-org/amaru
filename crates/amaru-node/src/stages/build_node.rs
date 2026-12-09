@@ -479,6 +479,8 @@ pub fn build_node(
 
     let consensus_parameters = Arc::new(ConsensusParameters::new(global_parameters.clone(), config.era_history()));
 
+    let static_peers = collect_static_peers(config);
+
     // Register resources
     let pool = register_resources(
         stage_builder,
@@ -492,6 +494,7 @@ pub fn build_node(
         meter,
         config.mempool.clone(),
         config,
+        &static_peers,
     );
 
     // Build the stage graph and return a reference to the stages that can be connected from outside this function
@@ -502,6 +505,7 @@ pub fn build_node(
         &OpenedLedger { tip: ledger_tip, parent: ledger_parent, protocol_version },
         recovery_best_hash,
         max_epoch,
+        &static_peers,
         stage_builder,
     );
 
@@ -561,6 +565,7 @@ fn register_resources(
     meter: Arc<Meter>,
     mempool_config: MempoolConfig,
     config: &Config,
+    static_peers: &BTreeSet<PeerCandidate>,
 ) -> Arc<Pool> {
     stage_graph.resources().put::<ResourceHeaderStore>(chain_store);
     stage_graph.resources().put::<ResourceParameters>(global_parameters.clone());
@@ -589,17 +594,6 @@ fn register_resources(
         .resources()
         .put::<amaru_consensus::stages::forge_block::ResourceForgingCredentials>(config.forging_credentials.clone());
 
-    let mut static_peers = BTreeSet::new();
-    for address in &config.upstream_peers {
-        match address.parse::<PeerCandidate>() {
-            Ok(candidate) => {
-                static_peers.insert(candidate);
-            }
-            Err(reason) => {
-                warn!(protocols::peer_selection::peer::ADDRESS_REJECTED, address, reason = reason.to_string());
-            }
-        }
-    }
     let snapshot_candidates = config
         .peer_snapshot_peers
         .iter()
@@ -608,7 +602,7 @@ fn register_resources(
         .chain(config.peer_snapshot_unresolved.iter().cloned())
         .collect();
     let performance = Performance::with_peer_sources(
-        static_peers,
+        static_peers.clone(),
         snapshot_candidates,
         Default::default(),
         config.peer_mix.clone(),
@@ -618,6 +612,34 @@ fn register_resources(
 
     stage_graph.resources().put(NodeLifecycle { ledger_thread, connections, performance: join_performance });
     mempool
+}
+
+/// Configured peers after the `static!n` cap.
+///
+/// A `static` term in the mix logs [`STATIC_IGNORED`] and does not select dynamic slots.
+/// [`STATIC_TRUNCATED`] logs when `!n` drops later addresses. The cap is applied to the
+/// configured list before duplicates collapse.
+fn collect_static_peers(config: &Config) -> BTreeSet<PeerCandidate> {
+    let mut parsed = Vec::new();
+    for address in &config.upstream_peers {
+        match address.parse::<PeerCandidate>() {
+            Ok(candidate) => parsed.push(candidate),
+            Err(reason) => {
+                warn!(protocols::peer_selection::peer::ADDRESS_REJECTED, address, reason = reason.to_string());
+            }
+        }
+    }
+    if let Some(term) = config.peer_mix.static_term() {
+        let term = term.to_string();
+        warn!(protocols::peer_selection::peer::STATIC_IGNORED, term);
+    }
+    let configured = parsed.len() as u64;
+    let dropped = config.peer_mix.trim_static_list(&mut parsed);
+    if dropped > 0 {
+        let kept = parsed.len() as u64;
+        warn!(protocols::peer_selection::peer::STATIC_TRUNCATED, kept, configured);
+    }
+    parsed.into_iter().collect()
 }
 
 /// This function migrates the database if necessary

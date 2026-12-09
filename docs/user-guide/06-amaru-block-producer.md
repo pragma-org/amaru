@@ -169,18 +169,20 @@ Keep your schedule private: it tells an attacker when your block producer must b
 `AMARU_PEERS_SHARING_OFF` exists only from release `v10.11.20261204`. Earlier releases ignore the variable, and reject the `--peers-sharing-off` flag.
 :::
 
-:::warning Your block producer can become isolated
-An Amaru relay that has reached `AMARU_PEERS_MAX_DOWNSTREAM` (10 by default) refuses new connections, including those from your own block producer. After a restart, a hidden block producer can then lose its relays, and its blocks don't reach the network.
+:::warning Releases through v10.11.20261204
+An Amaru relay that has reached `AMARU_PEERS_MAX_DOWNSTREAM` refuses new connections, including those from your own block producer. After a restart, a hidden block producer can then lose its relays, and its blocks do not reach the network.
 
-Until Amaru [always accepts its static peers](https://github.com/pragma-org/amaru/discussions/1721), keep at least one cardano-node relay, and check after every restart that each Amaru relay follows the block producer. On the relay, the last line must be newer than the restart and show `diffusion`:
+On those releases, keep at least one cardano-node relay, and check after every restart that each Amaru relay follows the block producer. If the check below is missing or older than the restart, restart the relay.
+:::
+
+A relay keeps an inbound connection whose source socket is exactly a `--peer` address, port included, even when `--peers-max-downstream` is full. That connection can negotiate full duplex. A block producer that connects from an ephemeral source port does not match, and that inbound is closed after one second once the soft limit is full. The relay still dials the configured socket. Connections past the hard limit (30% above the downstream limit, and at least one extra) are still refused, including a configured peer. Check after a restart that each Amaru relay follows the block producer. On the relay, the last line must be newer than the restart and show `diffusion`:
 
 ```bash
 $ journalctl -u amaru -o cat | grep local_use_applied | grep <block producer IP> | tail -1
 2026-12-02T16:06:55.631231Z  INFO amaru::protocols: manager.peer.local_use_applied peer="203.0.113.10:3001" conn_id=32 local_use="diffusion"
 ```
 
-If it doesn't, restart the relay.
-:::
+If that line is missing, older than the restart, or does not say `diffusion`, restart the relay.
 
 By default, the block producer gathers peers by itself and connects to them directly. As with cardano-node, you can hide it from the internet: it then only talks to your own relays, which talk to the rest of the network. The relays can be cardano-node or Amaru.
 
@@ -204,7 +206,7 @@ AMARU_PEERS_MAX_UPSTREAM=2
 AMARU_PEERS_SHARING_OFF=true
 ```
 
-A source left out of `AMARU_PEERS_MIX` gets no upstream slot, so `static~1` keeps the node on its `--peer` list.
+`static~1` selects no dynamic peers, so the node stays on its `--peer` list. Those addresses are always connected and are not counted toward `AMARU_PEERS_MAX_UPSTREAM`. `static!n` keeps only the first `n` addresses.
 
 Then allow the Amaru port only from the relays' IP addresses (see the [nftables example](04-amaru-advanced-hardening.md#firewall--nftables)):
 

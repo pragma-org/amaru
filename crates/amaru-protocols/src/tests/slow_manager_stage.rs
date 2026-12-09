@@ -41,6 +41,8 @@ pub async fn slow_manager_stage(manager: Manager, msg: ManagerMessage, eff: Effe
         ManagerMessage::FetchBlocks { .. } => {}
         ManagerMessage::ConnectionResult { .. } => {}
         ManagerMessage::SetLocalUse { .. } => {}
+        ManagerMessage::RememberStatic(_) => {}
+        ManagerMessage::ForgetStatic(_) => {}
     }
     manager::stage(manager, msg, eff).await
 }

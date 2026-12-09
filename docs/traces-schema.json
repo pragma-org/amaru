@@ -9690,6 +9690,52 @@
         "warn"
       ]
     },
+    "amaru::protocols::peer_selection::peer::STATIC_IGNORED": {
+      "type": "object",
+      "properties": {
+        "term": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "term"
+      ],
+      "optional": [],
+      "additionalProperties": false,
+      "name": "static_ignored",
+      "kind": "event",
+      "target": "amaru::protocols::peer_selection::peer",
+      "description": "A `static` term in `--peers-mix` is ignored for slot allotment. Kept `--peer` addresses are always connected and do not count toward the upstream cap.",
+      "public": true,
+      "levels": [
+        "warn"
+      ]
+    },
+    "amaru::protocols::peer_selection::peer::STATIC_TRUNCATED": {
+      "type": "object",
+      "properties": {
+        "kept": {
+          "type": "integer"
+        },
+        "configured": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kept",
+        "configured"
+      ],
+      "optional": [],
+      "additionalProperties": false,
+      "name": "static_truncated",
+      "kind": "event",
+      "target": "amaru::protocols::peer_selection::peer",
+      "description": "`static!n` kept the first `kept` configured peers and dropped the rest.",
+      "public": true,
+      "levels": [
+        "warn"
+      ]
+    },
     "amaru::protocols::peer_selection::sharing::RECEIVED": {
       "type": "object",
       "properties": {

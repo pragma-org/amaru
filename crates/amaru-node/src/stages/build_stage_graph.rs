@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use amaru_consensus::stages::{
     adopt_chain::{self, AdoptChain},
@@ -25,7 +25,9 @@ use amaru_consensus::stages::{
     track_peers::{self, TrackPeers, TrackPeersMsg},
     validate_block::{self, ValidateBlock, ValidateBlockMsg},
 };
-use amaru_kernel::{ConsensusParameters, Epoch, EraHistory, GlobalParameters, HeaderHash, Point, ProtocolVersion};
+use amaru_kernel::{
+    ConsensusParameters, Epoch, EraHistory, GlobalParameters, HeaderHash, Peer, PeerCandidate, Point, ProtocolVersion,
+};
 use amaru_ledger::state::volatile::VolatileFragment;
 use amaru_observability::{TraceContext, amaru::consensus::node::INITIALIZE, debug_span};
 use amaru_ouroboros::MempoolMsg;
@@ -56,24 +58,24 @@ pub struct OpenedLedger {
 
 /// Bulk mailbox for the connection manager and peer selection.
 ///
-/// [`DEFAULT_MAILBOX_SIZE`] plus one slot for each allowed upstream peer and each bearer
-/// the inbound hard limit allows. At the production targets (50 upstream, hard inbound
-/// limit 130) that is [`DEFAULT_MAILBOX_SIZE`] plus 180.
+/// [`DEFAULT_MAILBOX_SIZE`] plus one slot for each allowed upstream peer, each configured
+/// `--peer` address, and each bearer the inbound hard limit allows.
 ///
 /// Peer selection's bulk inbound is one `Adversarial` per offending peer (from
 /// track-peers, fetch-blocks, and block-source), one `Resolved` per in-flight upstream
 /// dial, and a single `Initialize` or `AddPeer`. `Tick` uses the priority mailbox.
 /// That burst is on the order of the allowed population, which the per-peer slots cover.
 ///
-/// One selection round sends at most `upstream + downstream` manager commands. Those
-/// slots hold that round. The [`DEFAULT_MAILBOX_SIZE`] headroom holds lifecycle from
+/// One selection round sends at most `upstream + configured + downstream` manager commands.
+/// Those slots hold that round. The [`DEFAULT_MAILBOX_SIZE`] headroom holds lifecycle from
 /// live connections (`HandshakeComplete`, `Accepted`, `ConnectionResult`,
 /// `ConnectionDied`) and `FetchBlocks`, `NewTip`, and `Listen`
 /// arriving in the same burst.
-fn peer_mailbox_size(upstream: usize, downstream: usize) -> usize {
-    DEFAULT_MAILBOX_SIZE.saturating_add(upstream).saturating_add(downstream)
+fn peer_mailbox_size(upstream: usize, downstream: usize, static_peers: usize) -> usize {
+    DEFAULT_MAILBOX_SIZE.saturating_add(upstream).saturating_add(downstream).saturating_add(static_peers)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_stage_graph(
     config: &Config,
     era_history: &EraHistory,
@@ -81,6 +83,7 @@ pub fn build_stage_graph(
     opened: &OpenedLedger,
     recovery_best_hash: HeaderHash,
     max_epoch: Epoch,
+    static_peers: &BTreeSet<PeerCandidate>,
     stage_graph: &mut impl StageGraph,
 ) -> NodeStages {
     let ledger_tip = opened.tip;
@@ -88,9 +91,14 @@ pub fn build_stage_graph(
     let protocol_version = ProtocolVersion::new(opened.protocol_version.major(), u32::from(config.software_tag));
     let span = debug_span!(consensus::node::INITIALIZE);
     let trace_context: TraceContext<INITIALIZE> = (&span).into();
-    // The hard inbound limit is the most bearers that can be live at once.
-    let peer_mailbox =
-        peer_mailbox_size(config.target_upstream_peers, inbound_hard_limit(config.target_downstream_peers));
+    // Configured peers sit outside the upstream cap. Their sockets are also admitted as durable
+    // inbounds above the soft downstream limit; the hard limit still counts them.
+    let static_sockets: BTreeSet<Peer> = static_peers.iter().filter_map(PeerCandidate::as_peer).collect();
+    let peer_mailbox = peer_mailbox_size(
+        config.target_upstream_peers,
+        inbound_hard_limit(config.target_downstream_peers),
+        static_peers.len(),
+    );
     let manager = stage_graph.stage_with_mailbox_size("manager", manager::stage::<VolatileFragment>, peer_mailbox);
     let peer_selection = stage_graph.stage_with_mailbox_size("peer_selection", peer_selection::stage, peer_mailbox);
     let peer_selection_ref = peer_selection.sender();
@@ -111,7 +119,8 @@ pub fn build_stage_graph(
             config.target_downstream_peers,
             config.peer_removal_cooldown,
         )
-        .with_connection_timeout(manager_config.connection_timeout),
+        .with_connection_timeout(manager_config.connection_timeout)
+        .with_static_candidates(static_peers.clone()),
     );
 
     let track_peers = stage_graph.stage("track_peers", track_peers::stage);
@@ -246,7 +255,8 @@ pub fn build_stage_graph(
                 Arc::new(era_history.clone()),
                 track_peers_input,
                 mempool_stage.clone(),
-            ),
+            )
+            .with_static_peers(static_sockets),
         )
         .without_state();
     NodeStages { manager_stage, mempool_stage, forge_stage, track_peers_stake_dist_sender }
@@ -290,7 +300,8 @@ mod tests {
 
     #[test]
     fn peer_mailbox_holds_one_message_per_allowed_peer() {
-        assert_eq!(peer_mailbox_size(40, 10), DEFAULT_MAILBOX_SIZE + 50);
-        assert_eq!(peer_mailbox_size(0, 0), DEFAULT_MAILBOX_SIZE);
+        assert_eq!(peer_mailbox_size(40, 10, 0), DEFAULT_MAILBOX_SIZE + 50);
+        assert_eq!(peer_mailbox_size(40, 10, 2), DEFAULT_MAILBOX_SIZE + 52);
+        assert_eq!(peer_mailbox_size(0, 0, 0), DEFAULT_MAILBOX_SIZE);
     }
 }

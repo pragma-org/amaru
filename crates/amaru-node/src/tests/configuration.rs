@@ -356,7 +356,7 @@ impl NodeTestConfig {
         self
     }
 
-    /// Restrict outbound candidate sources (e.g. `static~1` for a one-hop world test).
+    /// Restrict dynamic outbound sources. `static~1` keeps only the configured peers.
     pub fn with_peer_mix(mut self, mix: impl Into<String>) -> Self {
         self.peer_mix = Some(mix.into());
         self

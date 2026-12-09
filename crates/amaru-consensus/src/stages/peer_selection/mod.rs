@@ -38,6 +38,8 @@ use amaru_ouroboros::{ConnectionDirection, ConnectionId, ObservedAt};
 use amaru_protocols::{connection::MiniProtocolUse, manager::ManagerMessage};
 use amaru_pure_stage::{Effects, Instant, StageRef};
 
+mod static_peers;
+
 pub use crate::performance::{PeerMix, PeerMixParseError};
 use crate::{
     effects::{GenerateRandomSeed, Ledger, LedgerOps, ResolvePeerCandidate, ResolvePeerCandidateResult},
@@ -64,7 +66,8 @@ pub(crate) const CHURN_REPROMOTE_DELAY: Duration = Duration::from_secs(10);
 /// or not selection had adopted it, including the name it was resolved from.
 pub(crate) const UNINTERESTING_RETRY: Duration = Duration::from_secs(120);
 /// After a connect failure or a lost dial, do not dial that peer again until this elapses.
-/// Starting a dial, adopting it, or seeing the bearer close does not set this hold-off.
+/// A configured peer also waits this long after any close, so the same round does not redial it.
+/// Starting a dial or adopting it does not set this hold-off. An ordinary close of a dynamic peer clears it.
 const DIAL_HOLDOFF: Duration = Duration::from_secs(2);
 /// Upper bound on how often the timeout fires when nothing is due sooner.
 const TICK_INTERVAL: Duration = Duration::from_secs(1);
@@ -214,6 +217,10 @@ pub struct PeerSelection {
     next_sweep_at: Option<Instant>,
     /// Next retention batch. `None` until [`PeerSelectionMsg::Initialize`] or the first full round.
     next_evict_at: Option<Instant>,
+    /// Configured `--peer` addresses. They are dialled outside [`Self::target_upstream_peers`].
+    static_candidates: BTreeSet<PeerCandidate>,
+    /// Current socket of each configured hostname. A later lookup replaces the previous socket.
+    resolved_static: BTreeMap<PeerCandidate, Peer>,
 }
 
 impl PartialEq for PeerSelection {
@@ -237,6 +244,8 @@ impl PartialEq for PeerSelection {
             && self.seen_generation == other.seen_generation
             && self.next_sweep_at == other.next_sweep_at
             && self.next_evict_at == other.next_evict_at
+            && self.static_candidates == other.static_candidates
+            && self.resolved_static == other.resolved_static
     }
 }
 
@@ -295,7 +304,15 @@ impl PeerSelection {
             seen_generation: 0,
             next_sweep_at: None,
             next_evict_at: None,
+            static_candidates: BTreeSet::new(),
+            resolved_static: BTreeMap::new(),
         }
+    }
+
+    /// Configured peers that stay connected outside the upstream cap.
+    pub fn with_static_candidates(mut self, static_candidates: BTreeSet<PeerCandidate>) -> Self {
+        self.static_candidates = static_candidates;
+        self
     }
 
     /// Align lost-dial detection with the manager's connect timeout.
@@ -311,7 +328,10 @@ impl PeerSelection {
     }
 
     fn budget(&self) -> SendBudget {
-        SendBudget::new(self.target_upstream_peers, self.target_downstream_peers)
+        SendBudget::new(
+            self.target_upstream_peers.saturating_add(self.static_candidates.len()),
+            self.target_downstream_peers,
+        )
     }
 
     async fn ban_peer(&mut self, peer: Peer, eff: &Effects<PeerSelectionMsg>) {
@@ -438,7 +458,22 @@ impl PeerSelection {
         )
     }
 
+    /// Two seconds before the next dial of a configured peer, including names still bound to it.
+    ///
+    /// Call this before [`Self::unbind_peer`]. `ensure_static_peers` runs in the same round.
+    fn hold_static_close(&mut self, peer: Peer, now: Instant) {
+        if !self.is_static_peer(&peer) {
+            return;
+        }
+        let names = self.related_candidates(peer);
+        self.hold_dial_many(peer, names, now, DIAL_HOLDOFF);
+    }
+
     fn hold_uninteresting_close(&mut self, peer: Peer, now: Instant) {
+        if self.is_static_peer(&peer) {
+            self.hold_static_close(peer, now);
+            return;
+        }
         let names = self.related_candidates(peer);
         self.hold_dial_many(peer, names, now, UNINTERESTING_RETRY);
     }
@@ -448,23 +483,36 @@ impl PeerSelection {
     }
 
     fn using_occupancy(&self) -> usize {
-        self.pending_resolve.len()
+        self.pending_resolve.iter().filter(|candidate| !self.static_candidates.contains(*candidate)).count()
             + self
                 .outbound_peers
-                .values()
-                .filter(|state| match state {
-                    OutboundIntent::Dialing { .. } => true,
-                    OutboundIntent::Connected(bearer) => bearer.wanted == MiniProtocolUse::Diffusion,
+                .iter()
+                .filter(|(peer, state)| {
+                    if self.is_static_peer(peer) {
+                        return false;
+                    }
+                    match state {
+                        OutboundIntent::Dialing { .. } => true,
+                        OutboundIntent::Connected(bearer) => bearer.wanted == MiniProtocolUse::Diffusion,
+                    }
                 })
                 .count()
-            + self.inbound_peers.values().filter(|bearer| bearer.wanted == MiniProtocolUse::Diffusion).count()
+            + self
+                .inbound_peers
+                .iter()
+                .filter(|(peer, bearer)| !self.is_static_peer(peer) && bearer.wanted == MiniProtocolUse::Diffusion)
+                .count()
     }
 
     fn using_peers(&self) -> Vec<Peer> {
         self.outbound_peers
             .iter()
             .filter_map(|(peer, state)| match state {
-                OutboundIntent::Connected(bearer) if bearer.wanted == MiniProtocolUse::Diffusion => Some(*peer),
+                OutboundIntent::Connected(bearer)
+                    if bearer.wanted == MiniProtocolUse::Diffusion && !self.is_static_peer(peer) =>
+                {
+                    Some(*peer)
+                }
                 OutboundIntent::Dialing { .. } | OutboundIntent::Connected(_) => None,
             })
             .collect()
@@ -526,13 +574,27 @@ impl PeerSelection {
         eff: &Effects<PeerSelectionMsg>,
         budget: &mut SendBudget,
     ) {
+        if self.using_occupancy() >= self.target_upstream_peers {
+            return;
+        }
+        self.promote_to_diffusion(peer, conn_id, now, eff, budget).await;
+    }
+
+    /// Raise a bearer to Diffusion without consulting the upstream cap.
+    ///
+    /// A demotion deadline still blocks the raise. The deadline is cleared once it has passed.
+    async fn promote_to_diffusion(
+        &mut self,
+        peer: Peer,
+        conn_id: ConnectionId,
+        now: Instant,
+        eff: &Effects<PeerSelectionMsg>,
+        budget: &mut SendBudget,
+    ) {
         if self.demoted_until.get(&peer).is_some_and(|until| *until > now) {
             return;
         }
         self.demoted_until.remove(&peer);
-        if self.using_occupancy() >= self.target_upstream_peers {
-            return;
-        }
         let Some(bearer) = self.bearer_mut(peer, conn_id) else {
             return;
         };
@@ -560,12 +622,9 @@ impl PeerSelection {
         let want = (using.len() * CHURN_FRACTION_PERCENT / 100).max(1).min(using.len());
         let ranked = eff.external(Performance::rank_peers_for_churn(using, now)).await;
         let mut demoted = 0;
-        for ChurnRank { peer, is_static, .. } in ranked {
+        for ChurnRank { peer, .. } in ranked {
             if demoted >= want {
                 break;
-            }
-            if is_static {
-                continue;
             }
             let Some(OutboundIntent::Connected(bearer)) = self.outbound_peers.get(&peer) else {
                 continue;
@@ -584,6 +643,9 @@ impl PeerSelection {
         self.inbound_peers
             .iter()
             .filter_map(|(peer, bearer)| {
+                if self.is_static_peer(peer) {
+                    return None;
+                }
                 if bearer.full_duplex
                     && bearer.wanted != MiniProtocolUse::Diffusion
                     && !self.demoted_until.get(peer).is_some_and(|until| *until > now)
@@ -630,14 +692,19 @@ impl PeerSelection {
         let candidates: Vec<(Peer, ConnectionId)> = self
             .outbound_peers
             .iter()
-            .filter_map(|(peer, state)| match state {
-                OutboundIntent::Connected(bearer)
-                    if bearer.wanted == MiniProtocolUse::Maintenance
-                        && !self.demoted_until.get(peer).is_some_and(|until| *until > now) =>
-                {
-                    Some((*peer, bearer.id))
+            .filter_map(|(peer, state)| {
+                if self.is_static_peer(peer) {
+                    return None;
                 }
-                OutboundIntent::Dialing { .. } | OutboundIntent::Connected(_) => None,
+                match state {
+                    OutboundIntent::Connected(bearer)
+                        if bearer.wanted == MiniProtocolUse::Maintenance
+                            && !self.demoted_until.get(peer).is_some_and(|until| *until > now) =>
+                    {
+                        Some((*peer, bearer.id))
+                    }
+                    OutboundIntent::Dialing { .. } | OutboundIntent::Connected(_) => None,
+                }
             })
             .collect();
         for (peer, conn_id) in candidates {
@@ -677,6 +744,15 @@ impl PeerSelection {
         excluded.extend(self.resolve_backoff.keys().cloned());
         self.dial_holdoff.retain(|_, until| *until > now);
         excluded.extend(self.dial_holdoff.keys().cloned());
+        excluded.extend(self.static_candidates.iter().cloned());
+        for (candidate, peer) in &self.bound {
+            if self.static_candidates.contains(candidate) {
+                excluded.insert(PeerCandidate::from(*peer));
+            }
+        }
+        for peer in self.resolved_static.values() {
+            excluded.insert(PeerCandidate::from(*peer));
+        }
         let SelectUsing { inbound, outbound } = eff
             .external(Performance::select_outbound(SelectOutboundParams {
                 open,
@@ -732,23 +808,31 @@ impl PeerSelection {
             }
             // An inbound bearer for this peer means the dial is no longer needed. A failure
             // timestamp must not hold the live connection off; only the dial is dropped.
-            let inbound_live = view.is_some_and(|view| {
-                view.connections.iter().any(|conn| conn.peer == peer && conn.direction == ConnectionDirection::Inbound)
+            let inbound = view.and_then(|view| {
+                view.connections.iter().find(|conn| conn.peer == peer && conn.direction == ConnectionDirection::Inbound)
             });
-            if inbound_live {
+            // A duplex inbound already carries our initiators, so the dial is redundant.
+            // A one-way inbound from a configured peer does not: dropping the dial here would
+            // make the next round send `AddPeer` again while the manager still has the first.
+            if let Some(inbound) = inbound
+                && !(self.is_static_peer(&peer) && !inbound.full_duplex)
+            {
                 self.outbound_peers.remove(&peer);
                 self.unbind_peer(&peer);
                 continue;
             }
             // A close at or after the dial is the bearer ending, not a failed connect.
             // Apply each close once. An uninteresting bearer is held off, including the name
-            // it was dialled under; any other close clears hold-off so the round can refill.
+            // it was dialled under. A configured peer waits two seconds after any close.
+            // Any other close clears hold-off so the round can refill.
             // This dial was never adopted, so reconcile will not emit `disconnected` for it.
             // A dial started after that application is cancelled only by a strictly newer close.
             if let Some((at, conn_id, uninteresting)) = self.close_to_apply(view, peer, since) {
                 self.applied_close.insert(peer, at);
                 if uninteresting {
                     self.hold_uninteresting_close(peer, now);
+                } else if self.is_static_peer(&peer) {
+                    self.hold_static_close(peer, now);
                 } else {
                     self.clear_dial_holdoff(peer, &candidate);
                 }
@@ -796,9 +880,16 @@ impl PeerSelection {
         for (peer, conn_id) in dropped_in {
             if self.close_recorded_uninteresting(view, peer, conn_id) {
                 self.hold_uninteresting_close(peer, now);
+            } else {
+                self.hold_static_close(peer, now);
             }
             self.inbound_peers.remove(&peer);
             self.demoted_until.remove(&peer);
+            // An outbound still uses the bound name. With only this inbound, the name has to be
+            // free so a later round can dial.
+            if !self.outbound_peers.contains_key(&peer) {
+                self.unbind_peer(&peer);
+            }
             debug!(
                 protocols::peer_selection::peer::DISCONNECTED,
                 peer,
@@ -817,6 +908,8 @@ impl PeerSelection {
         for (peer, conn_id) in dropped_out {
             if self.close_recorded_uninteresting(view, peer, conn_id) {
                 self.hold_uninteresting_close(peer, now);
+            } else {
+                self.hold_static_close(peer, now);
             }
             self.outbound_peers.remove(&peer);
             self.unbind_peer(&peer);
@@ -878,13 +971,16 @@ impl PeerSelection {
     /// Keep an idle-closed peer out of the next outbound picks.
     ///
     /// An uninteresting mark demotes a live Using bearer for [`UNINTERESTING_RETRY`]. An idle
-    /// close has already dropped the bearer, so the same interval is a dial hold-off: that is
-    /// the set [`Self::regulate_peers`] excludes. A name that resolves to this peer is parked
-    /// on the same map until this deadline.
+    /// close has already dropped the bearer. A dynamic peer is held off for that same interval,
+    /// which is the set [`Self::regulate_peers`] excludes. A configured peer waits
+    /// [`DIAL_HOLDOFF`]. A name still bound to the peer is parked until the same deadline.
     fn apply_idle_closes(&mut self, peers: &[Peer], now: Instant) {
-        let until = now + UNINTERESTING_RETRY;
         for peer in peers {
-            self.push_dial_holdoff(PeerCandidate::from(*peer), until);
+            if self.is_static_peer(peer) {
+                self.hold_static_close(*peer, now);
+            } else {
+                self.push_dial_holdoff(PeerCandidate::from(*peer), now + UNINTERESTING_RETRY);
+            }
         }
     }
 
@@ -1169,6 +1265,7 @@ impl PeerSelection {
             self.consider_stored_cold(now, eff, &mut budget).await;
         }
         self.cooldowns.lift_due(now);
+        self.ensure_static_peers(now, eff, &mut budget).await;
         self.promote_eligible_maintenance(now, eff, &mut budget).await;
         if self.next_churn_at.is_some_and(|at| at <= now) {
             self.churn(now, eff, &mut budget).await;
@@ -1260,6 +1357,7 @@ pub async fn stage(mut state: PeerSelection, msg: PeerSelectionMsg, eff: Effects
             );
             let now = eff.clock().await;
             let mut budget = state.budget();
+            state.ensure_static_peers(now, &eff, &mut budget).await;
             state.regulate_peers(now, &eff, &mut budget).await;
             let seed: [u8; 32] = eff.external(GenerateRandomSeed).await;
             state.next_churn_at = Some(now + churn_interval(seed));
@@ -1311,17 +1409,51 @@ pub async fn stage(mut state: PeerSelection, msg: PeerSelectionMsg, eff: Effects
             );
             let now = eff.clock().await;
             let mut budget = state.budget();
-            // A live outbound keeps the name as its alias. A ban or hold-off parks the name
-            // until that deadline. Otherwise the name is dialled.
+            if origin == crate::performance::PeerSource::Static {
+                if let Some(previous) = state.replace_static_resolution(&candidate, peer) {
+                    state.retire_replaced_static(previous, &eff).await;
+                }
+                state.remember_static(peer, &eff).await;
+            }
+            // A live outbound keeps the name as its alias. A duplex inbound is the connection
+            // itself: bind the name and raise that bearer, instead of opening a second one.
+            // A ban or a live demotion parks the name. A one-way inbound cannot carry our
+            // initiators, so that name is dialled.
+            let duplex = state
+                .inbound_peers
+                .get(&peer)
+                .filter(|bearer| bearer.full_duplex)
+                .map(|bearer| (bearer.id, bearer.wanted));
             if state.outbound_peers.contains_key(&peer) {
                 eff.external(Performance::note_dial(origin, candidate.clone(), peer, now)).await;
                 if candidate.needs_resolution() {
-                    state.bound.insert(candidate, peer);
+                    state.bound.insert(candidate.clone(), peer);
+                }
+            } else if let Some((conn_id, wanted)) = duplex {
+                if let Some(until) = state.suppress_until(peer, now) {
+                    state.push_dial_holdoff(candidate, until);
+                } else if let Some(until) = state.demoted_until.get(&peer).copied().filter(|until| *until > now) {
+                    state.push_dial_holdoff(candidate, until);
+                } else {
+                    if wanted != MiniProtocolUse::Diffusion {
+                        state.promote_to_diffusion(peer, conn_id, now, &eff, &mut budget).await;
+                    }
+                    let raised = state
+                        .inbound_peers
+                        .get(&peer)
+                        .is_some_and(|bearer| bearer.wanted == MiniProtocolUse::Diffusion);
+                    if raised && candidate.needs_resolution() {
+                        eff.external(Performance::note_dial(origin, candidate.clone(), peer, now)).await;
+                        state.bound.insert(candidate, peer);
+                    }
                 }
             } else if let Some(until) = state.suppress_until(peer, now) {
                 state.push_dial_holdoff(candidate, until);
             } else {
                 state.start_dial(candidate, origin, peer, now, &eff, &mut budget).await;
+            }
+            if origin == crate::performance::PeerSource::Static {
+                state.ensure_static_peers(now, &eff, &mut budget).await;
             }
             state.regulate_peers(now, &eff, &mut budget).await;
         }

@@ -12,7 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{collections::BTreeMap, net::SocketAddr, num::NonZeroU8, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::SocketAddr,
+    num::NonZeroU8,
+    sync::Arc,
+    time::Duration,
+};
 
 use amaru_kernel::{EraHistory, NetworkMagic, Peer, Point};
 use amaru_metrics::protocol::ConnectionManagerMetrics;
@@ -92,6 +98,10 @@ pub enum ManagerMessage {
     },
     /// Ask a live connection to converge toward this local use.
     SetLocalUse { peer: Peer, conn_id: ConnectionId, local_use: MiniProtocolUse },
+    /// A configured peer's hostname resolved. Later inbounds from this socket stay durable.
+    RememberStatic(Peer),
+    /// A configured hostname resolved to a different socket. This address is no longer static.
+    ForgetStatic(Peer),
 }
 
 impl ManagerMessage {
@@ -108,6 +118,8 @@ impl ManagerMessage {
             ManagerMessage::Accepted(..) => "Accepted",
             ManagerMessage::HandshakeComplete { .. } => "HandshakeComplete",
             ManagerMessage::SetLocalUse { .. } => "SetLocalUse",
+            ManagerMessage::RememberStatic(_) => "RememberStatic",
+            ManagerMessage::ForgetStatic(_) => "ForgetStatic",
         }
     }
 
@@ -181,6 +193,8 @@ pub struct Manager<MempoolState = ()> {
     mempool: StageRef<MempoolMsg>,
     /// Port from the bound listener. The wildcard IP is not kept.
     listen_port: Option<u16>,
+    /// Configured peers admitted as durable inbounds above the soft downstream limit.
+    static_peers: BTreeSet<Peer>,
     mempool_state: std::marker::PhantomData<fn() -> MempoolState>,
 }
 
@@ -264,8 +278,15 @@ where
             chain_sync,
             mempool,
             listen_port: None,
+            static_peers: BTreeSet::new(),
             mempool_state: std::marker::PhantomData,
         }
+    }
+
+    /// Sockets that stay durable inbounds when the soft downstream limit is already full.
+    pub fn with_static_peers(mut self, peers: BTreeSet<Peer>) -> Self {
+        self.static_peers = peers;
+        self
     }
 
     pub fn config(&self) -> ManagerConfig {
@@ -531,7 +552,7 @@ where
             return;
         }
         self.supersede_inbound(peer, eff).await;
-        let admission = self.classify_inbound();
+        let admission = self.classify_inbound(peer);
         if matches!(admission, InboundAdmission::OverHard) {
             info!(protocols::manager::peer::INBOUND_REFUSED, peer, conn_id = conn_id.as_u64());
             close_connection(eff, &peer, conn_id).await;
@@ -583,11 +604,16 @@ where
     }
 
     /// Classify this accept. The previous inbound from this remote address has already been closed.
-    fn classify_inbound(&self) -> InboundAdmission {
+    ///
+    /// A configured static peer stays [`InboundAdmission::Durable`] above the soft limit so the
+    /// handshake can offer full duplex and the bearer is kept. The hard limit still refuses it.
+    fn classify_inbound(&self, peer: Peer) -> InboundAdmission {
         let occupied = self.reserved_inbound();
         let soft = self.config.max_inbound;
         if occupied >= inbound_hard_limit(soft) {
             InboundAdmission::OverHard
+        } else if self.static_peers.contains(&peer) {
+            InboundAdmission::Durable
         } else if occupied >= soft {
             InboundAdmission::Transient
         } else {
@@ -1060,6 +1086,12 @@ where
             }
             ManagerMessage::ConnectionResult { peer, attempt, result } => {
                 manager.connection_result(peer, attempt, result, &eff).await;
+            }
+            ManagerMessage::RememberStatic(peer) => {
+                manager.static_peers.insert(peer);
+            }
+            ManagerMessage::ForgetStatic(peer) => {
+                manager.static_peers.remove(&peer);
             }
             ManagerMessage::SetLocalUse { peer, conn_id, local_use } => {
                 let stage = manager

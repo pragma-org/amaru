@@ -1,0 +1,5 @@
+kind: Changed
+body: '`--peer` addresses stay connected when `--peers-max-upstream` is full and are not counted toward that limit. A `static` term in `--peers-mix` is ignored and logged; `static!n` keeps the first n addresses when more were configured. A one-way connection to such a peer is paired with an outbound dial, and a duplex connection is used in both directions. Above the soft downstream limit those peers stay connected instead of being closed after 1s. They are still refused past the hard limit.'
+time: 2026-12-07T16:42:42.887756+01:00
+custom:
+    Area: amaru, amaru-consensus, amaru-protocols, amaru-node

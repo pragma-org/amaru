@@ -111,7 +111,7 @@ AMARU_PEERS_MAX_DOWNSTREAM=10
 AMARU_PEERS_MAX_UPSTREAM=3
 
 # <([static|shared|snapshot|ledger|inbound](!|~)UINT[@DURATION][,])*> Using-slot mix formula (floors `!n`, weights `~n`, (optional) half-lives `@Nd`).
-AMARU_PEERS_MIX="static!2@15m, inbound~6, shared~6, snapshot~3@1h, ledger~3@24h"
+AMARU_PEERS_MIX="inbound~6, shared~6, snapshot~3@1h, ledger~3@24h"
 
 # <UINT[ms|s|min|h]> After removing a misbehaving upstream peer, wait this long before allowing it to be re-added.
 AMARU_PEERS_REMOVAL_COOLDOWN="10min"
@@ -250,7 +250,7 @@ You can get the full config list with the TUI under the config menu (press `ESC`
 ││--peers-max-upstream     AMARU_PEERS_MAX_UPSTREAM     3                                                                                         ││monetary expansion            3/1000                                                         ││
 ││--peers-removal-cooldown AMARU_PEERS_REMOVAL_COOLDOWN 10min                                                                                     ││treasury expansion            1/5                                                            ││
 ││--peers-snapshot         AMARU_PEERS_SNAPSHOT         embedded (16f0489218fe4c4605b24f28a9d5489f1ab808f2)                                       ││min pool cost                 170000000                                                      ││
-││--peers-mix              AMARU_PEERS_MIX              static!2@15m, inbound~6, shared~6, snapshot~3@1h, ledger~3@24h                            ││lovelace per UTxO byte        4310                                                           ││
+││--peers-mix              AMARU_PEERS_MIX              inbound~6, shared~6, snapshot~3@1h, ledger~3@24h                            ││lovelace per UTxO byte        4310                                                           ││
 │└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘│prices                        {mem=577/10000, cpu=721/10000000}                              ││
 │┌─ TUI options ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐│collateral percentage         150                                                            ││
 ││Option              Env                     Value                                                                                               ││ref script fee per byte       15/1                                                           ││

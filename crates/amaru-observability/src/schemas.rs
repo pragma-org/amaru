@@ -2633,6 +2633,18 @@ define_schemas! {
                         required address: String
                         required reason: String
                     }
+                    /// A `static` term in `--peers-mix` is ignored for slot allotment.
+                    /// Kept `--peer` addresses are always connected and do not count toward the upstream cap.
+                    public event STATIC_IGNORED {
+                        levels: warn
+                        required term: String
+                    }
+                    /// `static!n` kept the first `kept` configured peers and dropped the rest.
+                    public event STATIC_TRUNCATED {
+                        levels: warn
+                        required kept: u64
+                        required configured: u64
+                    }
                     /// A selected bootstrap name resolved to one peer.
                     public event RESOLVED {
                         levels: info

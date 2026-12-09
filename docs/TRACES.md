@@ -3387,6 +3387,8 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | `removed` | `event` | warn | public | A peer was removed after behaving adversarially | peer, direction, peer_state, is_static |  |
 | `resolve_failed` | `event` | warn | public | Name resolution for a bootstrap candidate failed (no viable address). | candidate, reason |  |
 | `resolved` | `event` | info | public | A selected bootstrap name resolved to one peer. | candidate, origin, peer |  |
+| `static_ignored` | `event` | warn | public | A \`static\` term in \`--peers-mix\` is ignored for slot allotment. Kept \`--peer\` addresses are always connected and do not count toward the upstream cap. | term |  |
+| `static_truncated` | `event` | warn | public | \`static!n\` kept the first \`kept\` configured peers and dropped the rest. | kept, configured |  |
 
 <details><summary>event: `add_skipped`</summary>
 
@@ -3485,6 +3487,23 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | `candidate` | `string` | ✓ |
 | `origin` | `string` | ✓ |
 | `peer` | `string` | ✓ |
+
+</details>
+
+<details><summary>event: `static_ignored`</summary>
+
+| field | type | required |
+| --- | --- | --- |
+| `term` | `string` | ✓ |
+
+</details>
+
+<details><summary>event: `static_truncated`</summary>
+
+| field | type | required |
+| --- | --- | --- |
+| `kept` | `integer` | ✓ |
+| `configured` | `integer` | ✓ |
 
 </details>
 

@@ -35,7 +35,10 @@ pub use claims::{BlockClaim, ClaimKind, FetchPeerSet, PeerSnapshot, SelectPeersP
 use claims::{ClaimMeta, ParentInfo};
 pub(crate) use connections::instant_of;
 pub use connections::{SHARE_REQUEST_WINDOW, ShareRequestRecord};
-pub use peer_mix::{DEFAULT_MALUS_HALF_LIFE, DEFAULT_PEERS_MIX, MixEntry, PeerMix, PeerMixParseError, PeerSource};
+pub use peer_mix::{
+    DEFAULT_MALUS_HALF_LIFE, DEFAULT_PEERS_MIX, MixEntry, PeerMix, PeerMixParseError, PeerSource,
+    STATIC_MALUS_HALF_LIFE,
+};
 pub use quality::{ChurnInput, ChurnRank, PeerScores, rank_churn};
 use record::PeerState;
 pub use reputation::{
