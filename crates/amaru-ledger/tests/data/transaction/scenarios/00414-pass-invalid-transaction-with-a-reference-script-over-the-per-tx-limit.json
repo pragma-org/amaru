@@ -1,6 +1,7 @@
 {
   "title": "invalid transaction with a reference script over the per-tx limit",
   "description": "An is_valid=false transaction whose reference input carries a 60-byte script, over the per-tx limit (50).",
+  "category": "reference inputs",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

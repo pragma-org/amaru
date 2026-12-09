@@ -1,6 +1,7 @@
 {
   "title": "registration of a new stake pool",
   "description": "A pool registration certificate for an unregistered pool, paying the 500 ADA pool deposit.",
+  "category": "certificates",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

@@ -1,6 +1,7 @@
 {
   "title": "re-registration of an existing stake pool",
   "description": "A pool registration certificate for an already registered pool, paying no deposit.",
+  "category": "certificates",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

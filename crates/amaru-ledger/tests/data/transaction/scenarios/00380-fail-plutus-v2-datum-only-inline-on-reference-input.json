@@ -1,6 +1,7 @@
 {
   "title": "plutus v2 spend whose datum preimage is only inline on a reference input",
   "description": "Spends an input locked by a PlutusV2 script with a datum hash, omitting the datum from the witness set while a reference input carries the same datum inline.",
+  "category": "scripts",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

@@ -1,6 +1,7 @@
 {
   "title": "plutus v1 reference script with a byte after its cbor envelope",
   "description": "The output carries a PlutusV1 reference script made of the byte string 4401000061, the program 1.0.0 (error), followed by the byte 00.",
+  "category": "scripts",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

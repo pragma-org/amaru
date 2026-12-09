@@ -1,6 +1,7 @@
 {
   "title": "plutus v2 spend without a plutus v2 cost model",
   "description": "A transaction spending an input locked by a Plutus V2 script, evaluated with protocol parameters that provide no Plutus V2 cost model.",
+  "category": "scripts",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

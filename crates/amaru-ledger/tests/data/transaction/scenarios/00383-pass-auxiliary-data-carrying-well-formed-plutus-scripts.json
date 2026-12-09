@@ -1,6 +1,7 @@
 {
   "title": "auxiliary data carrying well-formed plutus scripts",
   "description": "A simple transfer whose auxiliary data carries one well-formed Plutus V1, V2 and V3 script.",
+  "category": "auxiliary data",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

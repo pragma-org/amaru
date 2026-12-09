@@ -1,6 +1,7 @@
 {
   "title": "plutus v1 witness script that cannot be flat decoded",
   "description": "A transaction marked valid spending an input locked by a Plutus V1 script whose witness bytes are not a flat-encoded program.",
+  "category": "scripts",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

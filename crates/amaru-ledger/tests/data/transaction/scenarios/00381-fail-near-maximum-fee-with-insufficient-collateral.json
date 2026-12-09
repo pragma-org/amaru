@@ -1,6 +1,7 @@
 {
   "title": "near-maximum fee with insufficient collateral",
   "description": "A Plutus transaction spends a 2^64 - 1 lovelace input into a 1 ADA output and a fee of 2^64 - 1 lovelace minus 1 ADA, backed by a single 1 ADA collateral input.",
+  "category": "collateral",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

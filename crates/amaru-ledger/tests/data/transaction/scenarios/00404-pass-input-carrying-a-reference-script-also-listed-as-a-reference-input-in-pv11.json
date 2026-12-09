@@ -1,6 +1,7 @@
 {
   "title": "input carrying a reference script also listed as a reference input in pv11",
   "description": "A protocol version 11 transaction spending a dev-key input that carries a native reference script, listing the same input as a reference input.",
+  "category": "reference inputs",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

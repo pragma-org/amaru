@@ -1,6 +1,7 @@
 {
   "title": "stake unregistration with a refund above the recorded deposit",
   "description": "A Conway stake unregistration certificate declaring a 3 ADA refund for an account whose recorded deposit is 2 ADA.",
+  "category": "certificates",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

@@ -1,6 +1,7 @@
 {
   "title": "invalid transaction whose validity interval ends at the current slot",
   "description": "An is_valid=false transaction at slot 0 spending a failing Plutus V3 input, with invalid_hereafter set to slot 0.",
+  "category": "time validity",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

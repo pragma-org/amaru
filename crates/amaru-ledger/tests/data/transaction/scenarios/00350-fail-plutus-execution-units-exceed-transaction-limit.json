@@ -1,6 +1,7 @@
 {
   "title": "plutus execution units exceed the transaction limit",
   "description": "A Plutus V3 spend whose declared execution units exceed the protocol transaction limit.",
+  "category": "scripts",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

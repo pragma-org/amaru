@@ -1,6 +1,7 @@
 {
   "title": "collateral return datum hash allows its supplemental datum",
   "description": "An is_valid=false transaction spending a Plutus V3 input whose script fails, whose collateral return carries a datum hash and whose witness set carries the matching datum.",
+  "category": "collateral",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"

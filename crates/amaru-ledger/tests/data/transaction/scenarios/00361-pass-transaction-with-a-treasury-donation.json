@@ -1,6 +1,7 @@
 {
   "title": "transaction with a treasury donation",
   "description": "A transaction donating 1 ADA to the treasury from a single vkey-locked input.",
+  "category": "treasury",
   "network": "preprod",
   "era_history": {
     "$ref": "common/era-history/preprod-conway.json"
