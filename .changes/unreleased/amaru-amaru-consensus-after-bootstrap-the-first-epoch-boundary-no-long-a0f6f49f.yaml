@@ -1,0 +1,6 @@
+kind: Fixed
+body: After bootstrap, the first epoch boundary no longer stops header sync when many upstream peers are connected. Amaru keeps adopting blocks instead of sitting idle until restart.
+time: 2026-12-08T15:25:56.689497+01:00
+custom:
+    Area: amaru, amaru-consensus
+    Issues: "1762"

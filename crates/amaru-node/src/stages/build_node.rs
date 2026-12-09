@@ -22,13 +22,13 @@ use amaru_consensus::{
         StakeDistributionSource, find_best_candidate,
     },
     performance::{BlockDelayWindow, Performance},
-    stages::track_peers::TrackPeersMsg,
 };
 use amaru_kernel::{
     ConsensusParameters, EraHistory, GlobalParameters, HeaderHash, IsHeader, PeerCandidate, Point, Transaction,
     cbor::WithOriginalBytes,
 };
 use amaru_ledger::{
+    observers::LedgerObservers,
     startup::{StartupHook, with_startup_hook},
     state::{State, volatile::VolatileFragment},
     store::{OpenErrorKind, StoreError as LedgerStoreError},
@@ -38,7 +38,7 @@ use amaru_metrics::Meter;
 use amaru_network::{connection::TokioConnections, resolve::init_resolver};
 use amaru_observability::warn;
 use amaru_ouroboros::{
-    BaseReadChainStore, ChainStore, ConnectionsResource, PoolSummaries, ResourceMempool, StoreError as ChainStoreError,
+    BaseReadChainStore, ChainStore, ConnectionsResource, ResourceMempool, StoreError as ChainStoreError,
 };
 use amaru_ouroboros_traits::Mempool;
 use amaru_protocols::{
@@ -435,14 +435,15 @@ pub fn build_node(
     let chain_store = make_chain_store(config)?;
 
     // Make the ledger state and get its tip
-    let (mut state, initial_pool_summaries) =
-        make_state(&config.ledger_config, Some(with_startup_hook::<RocksDB>), chain_store.clone())?;
-    state.set_observers(config.observers.clone());
+    let (state, pool_summaries) = make_state(
+        &config.ledger_config,
+        Some(with_startup_hook::<RocksDB>),
+        config.observers.clone(),
+        chain_store.clone(),
+    )?;
     let ledger_tip = state.tip().into_owned();
     amaru_observability::info!(node::build::LEDGER_OPENED, tip = ledger_tip);
 
-    let (stake_distribution_publisher, pool_summaries) = StakeDistributionSource::new(initial_pool_summaries);
-    let max_epoch = pool_summaries.snapshot().max_epoch();
     let protocol_version = state.protocol_version();
 
     // Production restarts drop the volatile ledger, so the chain store can be ahead of the
@@ -504,26 +505,9 @@ pub fn build_node(
         global_parameters,
         &OpenedLedger { tip: ledger_tip, parent: ledger_parent, protocol_version },
         recovery_best_hash,
-        max_epoch,
         &static_peers,
         stage_builder,
     );
-
-    let track_peers_sender = node_stages.track_peers_stake_dist_sender();
-    block_validator.set_on_stake_dist_updated(Arc::new(move |new_summaries| {
-        let max_epoch = new_summaries.max_epoch();
-        stake_distribution_publisher.publish(new_summaries);
-        let send = async {
-            if track_peers_sender.send(TrackPeersMsg::StakeDistUpdated(max_epoch)).await.is_err() {
-                amaru_observability::warn!(node::build::STAKE_DIST_NOTIFY_FAILED);
-            }
-        };
-        // The callback runs on the ledger thread; its join also covers notification delivery.
-        #[expect(clippy::expect_used)]
-        let rt = tokio::runtime::Builder::new_current_thread().build().expect("cannot build current thread runtime");
-        rt.block_on(send);
-    }));
-    block_validator.start_background_computations();
 
     // Open a port to listen for downstream peers
     stage_builder
@@ -686,13 +670,15 @@ pub fn make_block_validator(
 pub fn make_state(
     config: &LedgerConfig,
     on_startup: Option<StartupHook<RocksDB>>,
+    observers: LedgerObservers,
     chain_store: Arc<dyn BaseReadChainStore>,
-) -> anyhow::Result<(State<RocksDB, RocksDBHistoricalStores>, PoolSummaries)> {
+) -> anyhow::Result<(State<RocksDB, RocksDBHistoricalStores>, StakeDistributionSource)> {
     let store = RocksDB::new(&config.ledger_store)
         .map_err(|error| ledger_store_error(error, StoreOpenOperation::LedgerWritable))?;
     store.set_chain_store(chain_store);
     let snapshots = RocksDBHistoricalStores::new(&config.ledger_store, u64::from(config.max_extra_ledger_snapshots));
-    Ok(State::new(
+    let (publish, pool_summaries) = StakeDistributionSource::new();
+    let state = State::new(
         store,
         snapshots,
         config.network,
@@ -700,7 +686,10 @@ pub fn make_state(
         config.global_parameters.clone(),
         config.emit_initial_stake_distribution_progress_ticks,
         on_startup,
-    )?)
+        observers,
+        publish,
+    )?;
+    Ok((state, pool_summaries))
 }
 
 pub(crate) fn ledger_store_error(error: LedgerStoreError, operation: StoreOpenOperation) -> NodeStartError {

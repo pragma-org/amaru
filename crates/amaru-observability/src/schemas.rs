@@ -3336,10 +3336,6 @@ define_schemas! {
                     required sequence: u64
                     required kes_period: %amaru_kernel::KesPeriod
                 }
-                /// Failed to notify the peer tracker of a stake distribution update
-                public event STAKE_DIST_NOTIFY_FAILED {
-                    levels: warn
-                }
             }
             metrics {
                 /// The metrics collector could not find Amaru's own process

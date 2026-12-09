@@ -8253,21 +8253,6 @@
         "info"
       ]
     },
-    "amaru::node::build::STAKE_DIST_NOTIFY_FAILED": {
-      "type": "object",
-      "properties": {},
-      "required": [],
-      "optional": [],
-      "additionalProperties": false,
-      "name": "stake_dist_notify_failed",
-      "kind": "event",
-      "target": "amaru::node::build",
-      "description": "Failed to notify the peer tracker of a stake distribution update",
-      "public": true,
-      "levels": [
-        "warn"
-      ]
-    },
     "amaru::node::metrics::PROCESS_NOT_FOUND": {
       "type": "object",
       "properties": {

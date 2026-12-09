@@ -171,6 +171,7 @@ pub fn make_state_in_epoch_with_snapshots_and_store(
         protocol_parameters,
         GovernanceActivity::default(),
         None,
+        |_stake_dist| {},
     );
     (state, stable)
 }

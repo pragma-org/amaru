@@ -27,12 +27,11 @@ use amaru_consensus::{
     block_validator::LedgerThreadStop,
     effects::{
         ConsensusMode, ResourceBlockValidation, ResourceConsensusParameters, ResourceEraHistory, ResourcePoolSummaries,
-        StakeDistributionSource,
     },
     performance::Performance,
 };
 use amaru_kernel::{IsHeader, NetworkName, NetworkPoint, ORIGIN_HASH, Point, RawBlock, Slot};
-use amaru_ledger::store::ReadStore;
+use amaru_ledger::{observers::LedgerObservers, store::ReadStore};
 use amaru_mithril::{
     MithrilDownloadError, MithrilDownloadObserver, MithrilDownloadProgress, MithrilDownloadReport,
     MithrilDownloadStage, download_from_mithril_for_range_with_observer, last_immutable_point, read_blocks_after_point,
@@ -711,9 +710,9 @@ impl MithrilSynchronizer {
             let mut stage_graph =
                 TokioBuilder::default().with_global_epoch_offset(config.compute_global_clock_offset());
             let ledger_config = &config.ledger_config;
-            let (state, initial_pool_summaries) = make_state(ledger_config, None, chain_store.clone())
-                .map_err(|source| MithrilSyncError::Startup(source.into()))?;
-            let (stake_distribution_publisher, pool_summaries) = StakeDistributionSource::new(initial_pool_summaries);
+            let (state, pool_summaries) =
+                make_state(ledger_config, None, LedgerObservers::default(), chain_store.clone())
+                    .map_err(|source| MithrilSyncError::Startup(source.into()))?;
             let ledger_tip = state.tip().into_owned();
             if NetworkPoint::from(ledger_tip) != NetworkPoint::from(resume_point) {
                 return Err(MithrilSyncError::ResumePointMismatch {
@@ -741,22 +740,6 @@ impl MithrilSynchronizer {
             let performance = Performance::new().install(stage_graph.resources());
             let (source, events) =
                 wire_mithril_stages(&mut stage_graph, ledger_tip, security_param, self.ingest_until_slot);
-            let stake_updates = source.clone();
-            validator.set_on_stake_dist_updated(Arc::new(move |new_summaries| {
-                let max_epoch = new_summaries.max_epoch();
-                stake_distribution_publisher.publish(new_summaries);
-                let send = async {
-                    if stake_updates.send(MithrilInput::StakeDistUpdated(max_epoch)).await.is_err() {
-                        amaru_observability::warn!(node::build::STAKE_DIST_NOTIFY_FAILED);
-                    }
-                };
-                // This runs on the ledger thread; its join also covers notification delivery.
-                #[expect(clippy::expect_used)]
-                let rt =
-                    tokio::runtime::Builder::new_current_thread().build().expect("cannot build current thread runtime");
-                rt.block_on(send);
-            }));
-            validator.start_background_computations();
             let running = stage_graph.run(tokio::runtime::Handle::current());
             (source, events, running, ledger_thread, performance)
         };
@@ -1157,11 +1140,11 @@ mod tests {
     use std::{fs::File, sync::Mutex, time::Duration};
 
     use amaru_consensus::{
-        effects::{ConsensusMode, ResourceBlockValidation, ResourceEraHistory},
+        effects::{ConsensusMode, ResourceBlockValidation, ResourceEraHistory, StakeDistributionSource},
         performance::{Performance, ResourcePerformance},
     };
     use amaru_kernel::{Epoch, EraHistory, Header, IsHeader, cardano::network_block::EncodedTestBlock, make_header};
-    use amaru_ledger::store::ReadStore;
+    use amaru_ledger::{observers::LedgerObservers, store::ReadStore};
     use amaru_ouroboros::{
         BaseReadChainStore, MockBlockValidator, Nonces, StoreError, WriteChainStore,
         in_memory_chain_store::InMemoryChainStore, overriding_chain_store::OverridingChainStore,
@@ -1362,7 +1345,8 @@ mod tests {
             let config = test_config.make_node_configuration().unwrap();
             let idle_references = Arc::strong_count(&test_config.chain_store);
             let (state, _pool_summaries) =
-                make_state(&config.ledger_config, None, test_config.chain_store.clone()).unwrap();
+                make_state(&config.ledger_config, None, LedgerObservers::default(), test_config.chain_store.clone())
+                    .unwrap();
             let validator =
                 Arc::new(make_block_validator(&config.ledger_config, state, test_config.chain_store.clone()).unwrap());
             let ledger_thread = validator.thread_stop();
@@ -1753,29 +1737,35 @@ mod tests {
 
     #[tokio::test]
     async fn replay_retries_a_pending_block_on_stake_distribution_update() {
-        let target = Epoch::from(1120);
-        let parent = make_header(1, 1, None);
-        let block = EncodedTestBlock::from_seed(&make_header(2, 2, Some(parent.hash())), &EraHistory::default());
+        let era_history = NetworkName::Preprod.as_era_history().unwrap().clone();
+        let global = NetworkName::Preprod.as_global_parameters().unwrap().clone();
+        let epoch_two_start = era_history.epoch_bounds(Epoch::from(2)).unwrap().start.as_u64();
+        let parent = make_header(1, epoch_two_start, None);
+        let block =
+            EncodedTestBlock::from_seed(&make_header(2, epoch_two_start + 1, Some(parent.hash())), &era_history);
         let store = Arc::new(InMemoryChainStore::new());
-        store.store_validated_header(&block.header, &Nonces::for_tests()).unwrap();
+        let parent_nonces = Nonces { epoch: Epoch::from(2), ..Nonces::for_tests() };
+        store.store_validated_header(&parent, &parent_nonces).unwrap();
         let mut builder = TokioBuilder::default();
         builder.resources().put::<ResourceHeaderStore>(store.clone());
+        builder.resources().put::<ResourcePoolSummaries>(StakeDistributionSource::new().1);
+        builder.resources().put::<ResourceEraHistory>(era_history.clone());
+        builder
+            .resources()
+            .put::<ResourceConsensusParameters>(Arc::new(amaru_kernel::ConsensusParameters::new(global, &era_history)));
         let (validate_block, mut validations) = builder.output("validate", 1);
-        let (events, _) = builder.output("events", 1);
+        let (events, mut event_rx) = builder.output("events", 1);
         let stage = builder.stage("source", mithril_block_source);
-        let stage = builder.wire_up(
-            stage,
-            MithrilBlockSource {
-                validate_block,
-                events,
-                tip: parent.point(),
-                until_slot: None,
-                pending: Some((target, block.raw)),
-            },
-        );
+        let stage = builder
+            .wire_up(stage, MithrilBlockSource { validate_block, events, tip: parent.point(), until_slot: None });
         let sender = builder.input(stage);
         let running = builder.run(tokio::runtime::Handle::current());
-        sender.send(MithrilInput::StakeDistUpdated(target)).await.unwrap();
+        sender.send(MithrilInput::Block(block.raw)).await.unwrap();
+        // First attempt defers because no stake distribution is published yet.
+        assert!(tokio::time::timeout(Duration::from_millis(50), validations.next()).await.is_err());
+        assert!(tokio::time::timeout(Duration::from_millis(10), event_rx.next()).await.is_err());
+        // Make validation succeed before the scheduled retry fires.
+        store.store_validated_header(&block.header, &parent_nonces).unwrap();
         let message = tokio::time::timeout(Duration::from_secs(5), validations.next()).await.unwrap().unwrap();
         assert_eq!(
             message,

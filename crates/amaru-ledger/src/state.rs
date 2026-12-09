@@ -117,9 +117,8 @@ where
     /// behavious that are network specifics (e.g. address discriminant).
     network: NetworkName,
 
-    /// Optional callback invoked whenever a new stake distribution snapshot is added.
-    /// Used to update resources and notify stages (e.g. track_peers) about fresh PoolSummaries.
-    on_stake_dist_updated: Option<Arc<dyn Fn(PoolSummaries) + Send + Sync>>,
+    /// Callback invoked whenever a new stake distribution snapshot becomes available.
+    on_stake_dist_updated: Arc<dyn Fn(PoolSummaries) + Send + Sync>,
 
     /// Optional embedder observers (adopted blocks, full ledger stake summaries).
     observers: LedgerObservers,
@@ -181,6 +180,7 @@ impl<S: Store, HS: HistoricalStores> State<S, HS> {
 }
 
 impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
+    #[expect(clippy::too_many_arguments)]
     pub fn new(
         stable: S,
         snapshots: HS,
@@ -189,7 +189,9 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         global_parameters: GlobalParameters,
         emit_initial_stake_distribution_progress_ticks: bool,
         on_startup: Option<StartupHook<S>>,
-    ) -> Result<(Self, PoolSummaries), StateError> {
+        observers: LedgerObservers,
+        on_stake_dist_updated: impl Fn(PoolSummaries) + Send + Sync + 'static,
+    ) -> Result<Self, StateError> {
         let protocol_parameters = stable.protocol_parameters()?;
 
         protocol_version::validate(protocol_parameters.protocol_version, protocol_version::MINIMUM_SUPPORTED)
@@ -215,11 +217,14 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             protocol_parameters,
             governance_activity,
             guardrail_script,
+            on_stake_dist_updated,
         );
+        state.observers = observers;
 
-        let pool_summaries = state.load_initial_stake_distribution(emit_initial_stake_distribution_progress_ticks)?;
+        state.load_initial_stake_distribution(emit_initial_stake_distribution_progress_ticks)?;
+        state.try_compute_rewards();
 
-        Ok((state, pool_summaries))
+        Ok(state)
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -233,6 +238,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         protocol_parameters: ProtocolParameters,
         governance_activity: GovernanceActivity,
         guardrail_script: Option<Hash<SCRIPT>>,
+        on_stake_dist_updated: impl Fn(PoolSummaries) + Send + Sync + 'static,
     ) -> Self {
         Self {
             stable,
@@ -257,7 +263,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
 
             network,
 
-            on_stake_dist_updated: None,
+            on_stake_dist_updated: Arc::new(on_stake_dist_updated),
 
             observers: LedgerObservers::default(),
 
@@ -268,12 +274,8 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         }
     }
 
-    // NOTE: load_initial_stake_distribution
-    //
-    // The distribution before the latest snapshot is needed immediately to validate headers in
-    // the current epoch. The node starts the later computation after installing the callback that
-    // publishes the next leader-schedule summary.
-    fn load_initial_stake_distribution(&mut self, emit_progress_ticks: bool) -> Result<PoolSummaries, StateError> {
+    /// Load and publish the stake distribution needed immediately to validate headers in the current epoch.
+    fn load_initial_stake_distribution(&mut self, emit_progress_ticks: bool) -> Result<(), StateError> {
         let mut pool_summaries = PoolSummaries::default();
 
         if let Some(epoch_for_leader_schedule) = self.most_recent_snapshot().checked_sub(Epoch::ONE) {
@@ -301,23 +303,11 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
 
         info!(ledger::stake_distribution::INITIAL_READY, epochs = display_collection(pool_summaries.keys()));
 
-        Ok(pool_summaries)
-    }
+        if pool_summaries.keys().next().is_some() {
+            (self.on_stake_dist_updated)(pool_summaries);
+        }
 
-    /// Set a callback to be invoked when a new stake distribution snapshot becomes available.
-    /// The callback receives the projected PoolSummaries.
-    pub fn set_on_stake_dist_updated(&mut self, cb: Arc<dyn Fn(PoolSummaries) + Send + Sync>) {
-        self.on_stake_dist_updated = Some(cb);
-    }
-
-    /// Install embedder observers (adopted blocks and optional full stake summaries).
-    pub fn set_observers(&mut self, observers: LedgerObservers) {
-        self.observers = observers;
-    }
-
-    /// Start the epoch's rewards and stake-distribution work when the current ledger point is eligible.
-    pub fn start_background_computations(&mut self) {
-        self.try_compute_rewards()
+        Ok(())
     }
 
     pub fn network(&self) -> NetworkName {
@@ -1204,7 +1194,7 @@ struct BackgroundTasks<HS> {
     global_parameters: GlobalParameters,
     protocol_parameters: ProtocolParameters,
     era_history: EraHistory,
-    on_stake_dist_updated: Option<Arc<dyn Fn(PoolSummaries) + Send + Sync>>,
+    on_stake_dist_updated: Arc<dyn Fn(PoolSummaries) + Send + Sync>,
     on_ledger_snapshot: Option<Arc<dyn Fn(&crate::observers::LedgerStateSnapshot) + Send + Sync>>,
     cancelled: Arc<AtomicBool>,
 }
@@ -1237,9 +1227,7 @@ impl<HS: HistoricalStores + Send + Sync + 'static> BackgroundTasks<HS> {
 
         self.check_cancelled()?;
 
-        if let Some(notify) = &self.on_stake_dist_updated {
-            notify((&distr).into());
-        }
+        (self.on_stake_dist_updated)((&distr).into());
 
         Ok(distr)
     }

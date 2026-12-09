@@ -42,13 +42,13 @@ use amaru_pure_stage::{Effects, Instant, OrTerminateWith, ScheduleId, StageRef};
 use super::peer_selection::PeerSelectionMsg;
 use crate::{
     consensus_mode::{ChainLag, ChainLagMonitor, ConsensusMode, LIVE_TIP_LAG, classify, tip_lateness},
-    effects::{Ledger, LedgerOps, VolatileTipEffect},
+    effects::{Ledger, LedgerOps, MaxStakeEpochEffect, VolatileTipEffect},
     errors::{ConsensusError, HeaderSlotTooFarInFuture, InvalidHeaderParentData, InvalidHeaderPoint},
     performance::{HeaderLifecycleOutcome, Performance},
 };
 
-/// Poll interval while headers are deferred on applied ledger height.
-pub const HEIGHT_RECHECK_INTERVAL: Duration = Duration::from_millis(200);
+/// Poll interval for [`TrackPeersMsg::RecheckLedger`] while headers wait on ledger height or stake.
+pub const LEDGER_RECHECK_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Permissible header clock skew: slots whose onset is at most this far in the future are deferred.
 /// Further ahead is treated as adversarial.
@@ -71,17 +71,16 @@ pub const MAX_HEADER_CLOCK_SKEW: Duration = Duration::from_secs(2);
 /// # Construction
 ///
 /// [`TrackPeers::new`] takes an [`EraHistory`], stage refs for peer selection and downstream,
-/// `max_peer_lead` (how many block heights a header may lead the applied ledger tip before
-/// RequestNext is withheld), and `max_epoch` (latest known stake-distribution epoch; updated by
-/// [`TrackPeersMsg::StakeDistUpdated`]).
+/// and `max_peer_lead` (how many block heights a header may lead the applied ledger tip before
+/// RequestNext is withheld). The latest published stake epoch is read from [`MaxStakeEpochEffect`]
+/// when a header is missing stake data and on each recheck that still has stake work.
 ///
 /// # Messages
 ///
 /// - **`FromUpstream`**: ChainSync initiator results (`Initialize`, intersect, roll forward/backward).
-/// - **`StakeDistUpdated(epoch)`**: ledger has a new stake distribution; set `max_epoch` and recheck
-///   deferred headers.
-/// - **`RecheckLedgerHeight`**: self-scheduled wake for deferred ledger-height / clock-skew work;
-///   recheck deferred headers against ledger height / time / stake epoch.
+/// - **`RecheckLedger`**: self-scheduled wake for deferred ledger-height, clock-skew, and
+///   stake-distribution work. Reads the applied ledger height and, when a header is waiting on
+///   stake, the latest published stake epoch, then rechecks deferred headers.
 ///
 /// # Roll-forward path
 ///
@@ -105,27 +104,32 @@ pub const MAX_HEADER_CLOCK_SKEW: Duration = Duration::from_secs(2);
 ///
 /// - **LedgerHeight** — header height exceeds applied ledger by more than `max_peer_lead`.
 ///   `RequestNext` is not sent until the ledger catches up. Arms a single coalesced
-///   `RecheckLedgerHeight` timer (poll interval [`HEIGHT_RECHECK_INTERVAL`]).
+///   `RecheckLedger` timer (poll interval [`LEDGER_RECHECK_INTERVAL`]).
 /// - **StakeDistribution** — pool stake for the header's epoch is not yet known (at most one
-///   epoch ahead of `max_epoch`). `RequestNext` may already have been pipelined before validation
-///   failed. Woken by [`TrackPeersMsg::StakeDistUpdated`] (no self-timer).
+///   epoch ahead of the latest published stake epoch). `RequestNext` may already have been
+///   pipelined before validation failed. Shares the [`TrackPeersMsg::RecheckLedger`] timer
+///   ([`LEDGER_RECHECK_INTERVAL`]). Each wake reads the published stake epoch and retries once
+///   that epoch covers the header. The ledger publishes the snapshot from its own thread and
+///   does not send into this stage.
 /// - **ClockSkew** — header slot onset is at most [`MAX_HEADER_CLOCK_SKEW`] in the future.
 ///   Contributes the header onset as the next recheck deadline; `RequestNext` may already have been sent.
 /// - **FollowUp** — further headers arrived while the peer was already deferred. Held until
 ///   earlier deferred items for that peer clear; no `RequestNext` from this path.
 ///
-/// Far-ahead stake (more than one epoch beyond `max_epoch`), far-future slots (onset more than
-/// [`MAX_HEADER_CLOCK_SKEW`] ahead of local time, or a slot so far ahead that onset cannot be
-/// computed), and other validation failures are adversarial (peer removed and `peer_selection`
-/// notified). Empty slots between consecutive headers are allowed as long as the header is not
-/// in the future.
+/// Far-ahead stake (more than one epoch beyond the latest published stake epoch) and far-future
+/// slots (onset more than [`MAX_HEADER_CLOCK_SKEW`] ahead of local time, or a slot so far ahead
+/// that onset cannot be computed) are adversarial, as are other validation failures. The peer is
+/// removed and `peer_selection` is notified. Empty slots between consecutive headers are allowed
+/// as long as the header is not in the future.
 ///
 /// # Recheck
 ///
-/// Time-based deferred work (ledger height + clock skew) shares **one** outstanding
-/// `RecheckLedgerHeight` schedule (`recheck_timer`). The earliest deadline among deferred items
-/// wins; a later arm does not replace an earlier timer; an earlier arm cancels and replaces a
-/// later one. After each recheck, the timer is re-armed only if height/clock work remains.
+/// Deferred work that cannot proceed yet (ledger height, clock skew, stake distribution) shares
+/// **one** outstanding `RecheckLedger` schedule (`recheck_timer`). The earliest deadline
+/// among deferred items wins; a later arm does not replace an earlier timer; an earlier arm
+/// cancels and replaces a later one. Height and stake poll at [`LEDGER_RECHECK_INTERVAL`]; clock
+/// skew waits until the header's onset. After each recheck, the timer is re-armed only if such
+/// work remains.
 ///
 /// `TrackPeers::recheck_deferred` walks `deferred` in order. A peer stays blocked while any
 /// earlier deferred item for that peer is still blocked (so FollowUps wait on prior
@@ -135,9 +139,10 @@ pub const MAX_HEADER_CLOCK_SKEW: Duration = Duration::from_secs(2);
 ///
 /// # Effects and sends
 ///
-/// - **Effects**: `VolatileTipEffect`, ledger `validate_header`, store load / has / store, `clock`,
-///   `schedule_at` / `cancel_schedule` (coalesced deferred recheck). Trace context is attached via
-///   [`TraceContext`] on ledger and store operations.
+/// - **Effects**: `VolatileTipEffect`, [`MaxStakeEpochEffect`]
+///   (published stake epoch; not a ledger-thread call), ledger `validate_header`, store load / has /
+///   store, `clock`, `schedule_at` / `cancel_schedule` (coalesced deferred recheck). Trace context is
+///   attached via [`TraceContext`] on ledger and store operations.
 /// - **Sends**: per-peer `RequestNext` / `Done`; `Adversarial(peer, TraceContext)` to peer selection;
 ///   [`NewTip`] to downstream when a new header is stored.
 ///
@@ -154,9 +159,8 @@ pub struct TrackPeers {
     max_peer_lead: u64,
     ledger_applied_block_height: BlockHeight,
     ledger_last_checked_at: Instant,
-    max_epoch: Epoch,
     deferred: Vec<DeferredHeader>,
-    /// Single outstanding self-schedule for height/clock deferred rechecks.
+    /// Single outstanding self-schedule for deferred rechecks.
     recheck_timer: Option<ScheduleId>,
     /// Compares near-now headers with the adopted tip.
     chain_lag: ChainLagMonitor,
@@ -192,7 +196,7 @@ enum DeferReason {
     /// Wait until the ledger has reached at least this applied block height before asking the peer for more.
     LedgerHeight { min_height: BlockHeight, header: Header, tip: Point, variant: EraName },
     /// The header's validation requires a stake distribution that is not yet available; hold the
-    /// data needed to re-validate and store once it arrives (via StakeDistUpdated).
+    /// data needed to re-validate and store once a published stake epoch covers it.
     StakeDistribution { epoch: Epoch, header: Header, tip: Point, variant: EraName, rn_sent: bool },
     /// Slot onset is in the near future (≤ [`MAX_HEADER_CLOCK_SKEW`]); defer validation until
     /// local time reaches it. Carries data to re-process later.
@@ -315,10 +319,8 @@ impl From<DeferredHeader> for RollForwardArgs {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TrackPeersMsg {
     FromUpstream(ChainSyncInitiatorMsg),
-    /// A new stake distribution is available; recheck any headers deferred for stake dist.
-    StakeDistUpdated(Epoch),
-    /// Self-scheduled message to check if ledger height has advanced enough for deferred headers.
-    RecheckLedgerHeight,
+    /// Self-scheduled wake for headers deferred on ledger height, clock skew, or stake distribution.
+    RecheckLedger,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
@@ -348,11 +350,7 @@ pub async fn stage(mut state: TrackPeers, msg: TrackPeersMsg, eff: Effects<Track
         TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg { peer, conn_id, handler, msg }) => {
             state.handle_from_upstream(peer, conn_id, handler, msg, eff).await;
         }
-        TrackPeersMsg::StakeDistUpdated(max_epoch) => {
-            state.max_epoch = max_epoch;
-            state.recheck_deferred(&eff).await;
-        }
-        TrackPeersMsg::RecheckLedgerHeight => {
+        TrackPeersMsg::RecheckLedger => {
             state.recheck_timer = None;
             state.recheck_deferred(&eff).await;
         }
@@ -366,7 +364,6 @@ impl TrackPeers {
         peer_selection: StageRef<PeerSelectionMsg>,
         downstream: StageRef<NewTip>,
         max_peer_lead: u64,
-        max_epoch: Epoch,
     ) -> Self {
         Self {
             era_history,
@@ -377,7 +374,6 @@ impl TrackPeers {
             deferred: Vec::new(),
             ledger_applied_block_height: BlockHeight::from(0),
             ledger_last_checked_at: Instant::at_offset(Duration::ZERO, Duration::ZERO),
-            max_epoch,
             recheck_timer: None,
             chain_lag: ChainLagMonitor::default(),
         }
@@ -603,15 +599,21 @@ impl TrackPeers {
     }
 
     /// Try to defer this header validation due to missing stake distribution.
-    /// Returns true if deferred (and not adversarial).
-    /// Rejects (returns false to let caller do adversarial) if the missing dist is >1 epoch ahead.
-    fn try_defer_for_stake(&mut self, args: &RollForwardArgs, error: &ConsensusError) -> Option<DeferredHeader> {
+    ///
+    /// Returns the deferred header when the missing epoch is at most one ahead of the latest
+    /// published stake epoch. Further ahead is adversarial (`None`).
+    async fn try_defer_for_stake(
+        args: &RollForwardArgs,
+        error: &ConsensusError,
+        eff: &Effects<TrackPeersMsg>,
+    ) -> Option<DeferredHeader> {
         let validate_error = error.as_invalid_header()?;
         let target = validate_error.missing_stake_distribution()?;
+        let known = eff.external(MaxStakeEpochEffect).await;
 
         // target more than one epoch ahead of known stake dists → adversarial; otherwise defer.
-        // Use checked_sub so target < max_epoch does not panic (treat as defer / retry).
-        if target.checked_sub(&self.max_epoch).is_some_and(|d| d > *Epoch::ONE) {
+        // Use checked_sub so target < known does not panic (treat as defer / retry).
+        if target.checked_sub(&known).is_some_and(|d| d > *Epoch::ONE) {
             return None;
         }
         Some(DeferredHeader {
@@ -663,24 +665,30 @@ impl TrackPeers {
         })
     }
 
-    /// Earliest instant at which height- or clock-deferred work should be rechecked.
+    /// Earliest instant at which deferred work should be rechecked.
     fn next_recheck_at(&self, now: Instant) -> Option<Instant> {
         self.deferred
             .iter()
             .filter_map(|d| match &d.reason {
-                DeferReason::LedgerHeight { .. } => Some(now + HEIGHT_RECHECK_INTERVAL),
+                DeferReason::LedgerHeight { .. } | DeferReason::StakeDistribution { .. } => {
+                    Some(now + LEDGER_RECHECK_INTERVAL)
+                }
                 DeferReason::ClockSkew { min_time, .. } => Some(*min_time),
-                DeferReason::StakeDistribution { .. } | DeferReason::FollowUp { .. } => None,
+                DeferReason::FollowUp { .. } => None,
             })
             .min()
     }
 
-    /// Ensure at most one outstanding `RecheckLedgerHeight` for time-based deferred work.
+    /// Ensure at most one outstanding `RecheckLedger` while deferred work still needs a wake.
     async fn ensure_recheck_armed(&mut self, eff: &Effects<TrackPeersMsg>) {
-        let needs_timer = self
-            .deferred
-            .iter()
-            .any(|d| matches!(d.reason, DeferReason::LedgerHeight { .. } | DeferReason::ClockSkew { .. }));
+        let needs_timer = self.deferred.iter().any(|d| {
+            matches!(
+                d.reason,
+                DeferReason::LedgerHeight { .. }
+                    | DeferReason::ClockSkew { .. }
+                    | DeferReason::StakeDistribution { .. }
+            )
+        });
         if !needs_timer {
             if let Some(id) = self.recheck_timer.take() {
                 eff.cancel_schedule(id).await;
@@ -695,11 +703,11 @@ impl TrackPeers {
             Some(id) if id.time() <= when => {}
             Some(id) => {
                 eff.cancel_schedule(id).await;
-                let id = eff.schedule_at(TrackPeersMsg::RecheckLedgerHeight, when).await;
+                let id = eff.schedule_at(TrackPeersMsg::RecheckLedger, when).await;
                 self.recheck_timer = Some(id);
             }
             None => {
-                let id = eff.schedule_at(TrackPeersMsg::RecheckLedgerHeight, when).await;
+                let id = eff.schedule_at(TrackPeersMsg::RecheckLedger, when).await;
                 self.recheck_timer = Some(id);
             }
         }
@@ -763,7 +771,7 @@ impl TrackPeers {
                 validated
             }
             Err(error) => {
-                if let Some(dh) = self.try_defer_for_stake(&args, &error) {
+                if let Some(dh) = Self::try_defer_for_stake(&args, &error, eff).await {
                     return Err(dh);
                 } else if let Some(dh) = self.try_defer_for_clock_skew(&args, &error, eff).await {
                     return Err(dh);
@@ -1073,6 +1081,14 @@ impl TrackPeers {
     async fn recheck_deferred(&mut self, eff: &Effects<TrackPeersMsg>) {
         let curr_height = eff.external(VolatileTipEffect).await.block_height();
         self.ledger_applied_block_height = curr_height;
+        // Read before the walk so a header stays deferred without another validation until this
+        // epoch covers it. A missing read keeps the header deferred.
+        let known_stake_epoch =
+            if self.deferred.iter().any(|d| matches!(d.reason, DeferReason::StakeDistribution { .. })) {
+                Some(eff.external(MaxStakeEpochEffect).await)
+            } else {
+                None
+            };
 
         let current_time = eff.clock().await;
 
@@ -1089,7 +1105,9 @@ impl TrackPeers {
             let defer = blocked.contains(&conn_id)
                 || match &d.reason {
                     DeferReason::LedgerHeight { min_height, .. } => curr_height < *min_height,
-                    DeferReason::StakeDistribution { epoch, .. } => self.max_epoch < *epoch,
+                    DeferReason::StakeDistribution { epoch, .. } => {
+                        known_stake_epoch.is_none_or(|known| known < *epoch)
+                    }
                     DeferReason::ClockSkew { min_time, .. } => current_time < *min_time,
                     DeferReason::FollowUp { .. } => false,
                 };
