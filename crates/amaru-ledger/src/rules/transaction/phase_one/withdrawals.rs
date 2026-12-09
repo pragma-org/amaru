@@ -146,7 +146,8 @@ where
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod test {
     use amaru_kernel::{
-        Credential, Hash, Network, PROTOCOL_VERSION_11, RewardAccount, protocol_version::PROTOCOL_VERSION_12,
+        Credential, Hash, Network, PROTOCOL_VERSION_11, ProtocolVersion, RewardAccount,
+        protocol_version::PROTOCOL_VERSION_12,
     };
     use dashu_int::IBig;
     use test_case::test_case;
@@ -198,23 +199,12 @@ mod test {
         RewardAccount::new(Network::Testnet, credential)
     }
 
-    // A zero-value withdrawal isolates the DRep-delegation gate, which runs before the balance check.
-    #[test]
-    fn rejects_withdrawal_without_drep_delegation_before_dijkstra() {
+    #[test_case(PROTOCOL_VERSION_11 => matches Err(InvalidWithdrawals::MissingAccountDRepDelegation(_)); "before dijkstra rejects a non-delegated withdrawal")]
+    #[test_case(PROTOCOL_VERSION_12 => matches Ok(()); "from dijkstra allows a non-delegated withdrawal")]
+    fn drep_delegation_gates_withdrawals(protocol_version: ProtocolVersion) -> Result<(), InvalidWithdrawals> {
         let mut context = DefaultValidationContext::default();
         let account = registered_account_without_drep(&mut context);
 
-        assert!(matches!(
-            super::when_valid(&mut context, Some(vec![(account, 0)]), Network::Testnet, PROTOCOL_VERSION_11),
-            Err(InvalidWithdrawals::MissingAccountDRepDelegation(_))
-        ));
-    }
-
-    #[test]
-    fn allows_withdrawal_without_drep_delegation_from_dijkstra() -> Result<(), InvalidWithdrawals> {
-        let mut context = DefaultValidationContext::default();
-        let account = registered_account_without_drep(&mut context);
-
-        super::when_valid(&mut context, Some(vec![(account, 0)]), Network::Testnet, PROTOCOL_VERSION_12)
+        super::when_valid(&mut context, Some(vec![(account, 0)]), Network::Testnet, protocol_version)
     }
 }
