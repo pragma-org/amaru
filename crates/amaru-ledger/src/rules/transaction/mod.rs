@@ -119,12 +119,9 @@ fn evaluate_scripts<C>(
 where
     C: ValidationContext + fmt::Debug,
 {
-    if matches!(environment.mode, ValidationMode::Revalidation) {
-        return Ok(Vec::new());
-    }
-
     phase_two::execute(
         context,
+        environment.mode,
         environment.arena_pool,
         environment.protocol_parameters,
         environment.era_history,

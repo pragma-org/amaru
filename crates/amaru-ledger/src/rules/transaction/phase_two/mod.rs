@@ -16,8 +16,8 @@ use std::{collections::BTreeMap, fmt, mem, time::Instant};
 
 use amaru_kernel::{
     BorrowedScript, EraHistory, GlobalParameters, HasScriptHash, HasTransactionId, Hash, PlutusVersion,
-    ProtocolParameters, RedeemerKey, Slot, TransactionBody, TransactionInput, TxInfo, TxInfoTranslationError, Utxos,
-    WitnessSet, cbor,
+    ProtocolParameters, RedeemerKey, Slot, TimeRange, TransactionBody, TransactionInput, TxInfo,
+    TxInfoTranslationError, Utxos, WitnessSet, cbor,
     size::SCRIPT,
     to_cbor,
     utils::{duration::elapsed_and_reset, string::display_collection},
@@ -40,7 +40,7 @@ use amaru_uplc::{
 use rayon::prelude::*;
 use thiserror::Error;
 
-use crate::context::UtxoSlice;
+use crate::{context::UtxoSlice, rules::transaction::ValidationMode};
 
 #[derive(Debug, Error)]
 pub enum PreparationError {
@@ -121,6 +121,7 @@ fn collect_failures(
 #[allow(clippy::too_many_arguments)]
 pub fn execute<C>(
     context: &mut C,
+    mode: ValidationMode,
     arena_pool: &ArenaPool,
     protocol_parameters: &ProtocolParameters,
     era_history: &EraHistory,
@@ -135,6 +136,20 @@ where
     use amaru_observability::amaru::ledger::rules::PHASE_TWO;
 
     if transaction_witness_set.redeemer.is_none() {
+        return Ok(Vec::new());
+    }
+
+    let time_range = TimeRange::new(
+        transaction_body.validity_interval_start,
+        transaction_body.validity_interval_end,
+        &tip,
+        era_history,
+        global_parameters,
+    )
+    .map_err(TxInfoTranslationError::from)
+    .map_err(PreparationError::from)?;
+
+    if matches!(mode, ValidationMode::Revalidation) {
         return Ok(Vec::new());
     }
 
@@ -164,16 +179,8 @@ where
     resolved_inputs.append(&mut resolved_reference_inputs);
     let utxos = Utxos::from(resolved_inputs);
 
-    let tx_info = TxInfo::new(
-        transaction_body,
-        transaction_witness_set,
-        transaction_body.tx_id(),
-        &utxos,
-        &tip,
-        era_history,
-        global_parameters,
-    )
-    .map_err(PreparationError::from)?;
+    let tx_info = TxInfo::new(transaction_body, transaction_witness_set, transaction_body.tx_id(), &utxos, time_range)
+        .map_err(PreparationError::from)?;
 
     let scripts_to_execute = tx_info.to_script_contexts();
 
@@ -343,7 +350,7 @@ mod tests {
     use test_case::test_case;
 
     use super::{PreparationError, UplcMachineError};
-    use crate::context::DefaultValidationContext;
+    use crate::{context::DefaultValidationContext, rules::transaction::ValidationMode};
 
     static ARENA_POOL: LazyLock<ArenaPool> = LazyLock::new(|| ArenaPool::new(1, 1_024_000));
 
@@ -394,6 +401,7 @@ mod tests {
 
         let failures = super::execute(
             &mut context,
+            ValidationMode::FullValidation,
             &ARENA_POOL,
             &protocol_parameters,
             network.as_era_history().expect("missing network defaults"),
@@ -476,6 +484,7 @@ mod tests {
         // TxInfo translation uses the ledger tip (slot 6), so upper_bound = 15 fails PastTimeHorizon.
         super::execute(
             &mut context,
+            ValidationMode::FullValidation,
             &ARENA_POOL,
             protocol_parameters,
             &era_history,
