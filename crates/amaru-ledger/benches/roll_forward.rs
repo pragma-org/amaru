@@ -118,6 +118,7 @@ impl Bench {
             PROTOCOL_PARAMETERS.clone(),
             GovernanceActivity::default(),
             None,
+            |_stake_dist| {},
         );
 
         let current_height = Self::warm_volatile(&mut state);

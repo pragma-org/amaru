@@ -217,9 +217,9 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             protocol_parameters,
             governance_activity,
             guardrail_script,
+            on_stake_dist_updated,
         );
         state.observers = observers;
-        state.on_stake_dist_updated = Arc::new(on_stake_dist_updated);
 
         state.load_initial_stake_distribution(emit_initial_stake_distribution_progress_ticks)?;
         state.try_compute_rewards();
@@ -238,6 +238,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         protocol_parameters: ProtocolParameters,
         governance_activity: GovernanceActivity,
         guardrail_script: Option<Hash<SCRIPT>>,
+        on_stake_dist_updated: impl Fn(PoolSummaries) + Send + Sync + 'static,
     ) -> Self {
         Self {
             stable,
@@ -262,7 +263,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
 
             network,
 
-            on_stake_dist_updated: Arc::new(|_| {}),
+            on_stake_dist_updated: Arc::new(on_stake_dist_updated),
 
             observers: LedgerObservers::default(),
 
