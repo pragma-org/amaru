@@ -117,6 +117,18 @@ pub struct BootstrapReport {
     pub point: NetworkPoint,
 }
 
+/// Choose whether to prepare the chain database for a historical import.
+pub enum BootstrapChain {
+    Snapshot(PathBuf),
+    WithHistory(PathBuf),
+}
+
+impl From<PathBuf> for BootstrapChain {
+    fn from(path: PathBuf) -> Self {
+        Self::Snapshot(path)
+    }
+}
+
 pub(crate) fn checkpoint(cancellation: &BootstrapCancellation) -> Result<(), BootstrapError> {
     if cancellation.is_cancelled() { Err(BootstrapError::Cancelled) } else { Ok(()) }
 }
@@ -523,7 +535,7 @@ pub async fn bootstrap(
     network: NetworkName,
     global_parameters: &GlobalParameters,
     ledger_dir: PathBuf,
-    chain_dir: PathBuf,
+    chain_dir: impl Into<BootstrapChain>,
     snapshots_dir: PathBuf,
     target_epoch: Option<Epoch>,
     s3_config: S3Config,
@@ -555,13 +567,17 @@ pub async fn bootstrap_with_observer(
     network: NetworkName,
     global_parameters: &GlobalParameters,
     ledger_dir: PathBuf,
-    chain_dir: PathBuf,
+    chain_dir: impl Into<BootstrapChain>,
     snapshots_dir: PathBuf,
     target_epoch: Option<Epoch>,
     s3_config: S3Config,
     cancellation: BootstrapCancellation,
     observer: &dyn BootstrapObserver,
 ) -> Result<BootstrapReport, BootstrapError> {
+    let (chain_dir, with_history) = match chain_dir.into() {
+        BootstrapChain::Snapshot(path) => (path, false),
+        BootstrapChain::WithHistory(path) => (path, true),
+    };
     let cancel_on_drop = cancellation.clone().drop_guard();
     let result = async {
         let started_at = Instant::now();
@@ -611,6 +627,9 @@ pub async fn bootstrap_with_observer(
                 imported.chain_state.ok_or_else(|| anyhow!("bootstrap import must produce chain state"))?;
             store_chain_state(&chain_db, chain_state)?;
             blocks.push(load_packaged_block_from_snapshot(&path, &snapshot.point)?);
+        }
+        if with_history && let Some((header, _)) = blocks.last() {
+            chain_db.prepare_historical_import(header).map_err(anyhow::Error::from)?;
         }
         for (header, block) in blocks {
             let hash = header.hash();

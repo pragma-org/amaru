@@ -436,7 +436,7 @@ pub fn build_node(
         .listen_address()
         .map_err(|error| NodeStartError::InvalidConfiguration { reason: format!("{error:#}") })?;
     // NOTE: Open the chain store first so incompatible DB versions fail before the slower ledger open.
-    let (chain_store, historical_tip) = make_chain_store(config)?;
+    let (chain_store, historical_progress) = make_chain_store(config)?;
 
     // Make the ledger state and get its tip
     let (state, pool_summaries) = make_state(
@@ -447,11 +447,11 @@ pub fn build_node(
     )?;
     let ledger_tip = state.tip().into_owned();
     amaru_observability::info!(node::build::LEDGER_OPENED, tip = ledger_tip);
-    if let Some(historical_tip) = historical_tip {
+    if let Some(historical_tip) = historical_progress {
         // Once the node has started, the first best-chain point records the original handoff.
         let first_best_chain_point = chain_store.next_best_chain(&Point::Origin);
         let bootstrap_point = first_best_chain_point.unwrap_or(ledger_tip);
-        if !bootstrap_point.matches_network_point(historical_tip) {
+        if historical_tip == NetworkPoint::Origin || !bootstrap_point.matches_network_point(historical_tip) {
             let recovery = if first_best_chain_point.is_some() || chain_store.get_anchor_point() != Point::Origin {
                 "Rebootstrap with `amaru node bootstrap --historical-blocks` using fresh database paths."
             } else {
@@ -645,14 +645,14 @@ fn collect_static_peers(config: &Config) -> BTreeSet<PeerCandidate> {
     parsed.into_iter().collect()
 }
 
-/// Open the chain store, migrating if requested, and read the historical index tip.
+/// Open the chain store, migrating if requested, and read the historical import progress.
 fn make_chain_store(config: &Config) -> anyhow::Result<(Arc<dyn ChainStore>, Option<NetworkPoint>)> {
     match config.chain_store {
         StoreType::InMem(ref chain_store) => Ok((chain_store.clone(), None)),
         StoreType::RocksDb(ref rocks_db_config) => {
             let chain_store = open_chain_store(rocks_db_config, config.migrate_chain_db)?;
-            let historical_tip = chain_store.historical_tip()?;
-            Ok((Arc::new(chain_store), historical_tip))
+            let historical_progress = chain_store.historical_import_progress()?;
+            Ok((Arc::new(chain_store), historical_progress))
         }
     }
 }

@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use amaru_kernel::{HeaderHash, IsHeader as _, NetworkPoint, RawBlock, Slot, from_cbor, to_cbor};
+use amaru_kernel::{Header, HeaderHash, IsHeader as _, NetworkPoint, RawBlock, Slot, from_cbor, to_cbor};
 use amaru_ouroboros_traits::{BaseReadChainStore, StoreError};
 use rocksdb::{DB, IteratorMode, PrefixRange, ReadOptions, WriteBatch};
 
@@ -28,7 +28,7 @@ use crate::rocksdb::{
         base_read_chain_store::opcert_key,
         check_db_version, migrate_db, set_version,
         util::{
-            BLOCK_METADATA_PREFIX, BLOCK_PREFIX, CHAIN_DB_VERSION, CHILD_PREFIX, HEADER_PREFIX,
+            BLOCK_METADATA_PREFIX, BLOCK_PREFIX, CHAIN_DB_VERSION, CHILD_PREFIX, CONSENSUS_PREFIX_LEN, HEADER_PREFIX,
             HISTORICAL_BLOCK_PREFIX, NONCES_PREFIX, chain_readonly_opts, historical_block_key, open_db,
             open_or_create_db,
         },
@@ -126,21 +126,33 @@ impl RocksDBStore<DB> {
         self.db.write(batch).map_err(|e| StoreError::WriteError { error: e.to_string() })
     }
 
-    /// Return the last point in the historical block index with one bounded seek.
-    pub fn historical_tip(&self) -> Result<Option<NetworkPoint>, StoreError> {
+    /// Return the last imported point, or origin if an import has started but no batch has committed.
+    pub fn historical_import_progress(&self) -> Result<Option<NetworkPoint>, StoreError> {
+        if let Some(value) = self.last_value_with_prefix(HISTORICAL_BLOCK_PREFIX)? {
+            return from_cbor(&value)
+                .map(Some)
+                .ok_or_else(|| StoreError::ReadError { error: "invalid historical block point".into() });
+        }
+        Ok(self.last_value_with_prefix(BLOCK_METADATA_PREFIX)?.map(|_| NetworkPoint::Origin))
+    }
+
+    fn last_value_with_prefix(&self, prefix: [u8; CONSENSUS_PREFIX_LEN]) -> Result<Option<Box<[u8]>>, StoreError> {
         let mut opts = ReadOptions::default();
-        opts.set_iterate_range(PrefixRange(HISTORICAL_BLOCK_PREFIX));
+        opts.set_iterate_range(PrefixRange(prefix));
         opts.set_total_order_seek(true);
         self.db
             .iterator_opt(IteratorMode::End, opts)
             .next()
             .transpose()
-            .map_err(|error| StoreError::ReadError { error: error.to_string() })?
-            .map(|(_, value)| {
-                from_cbor(&value)
-                    .ok_or_else(|| StoreError::ReadError { error: "invalid historical block point".into() })
-            })
-            .transpose()
+            .map(|entry| entry.map(|(_, value)| value))
+            .map_err(|error| StoreError::ReadError { error: error.to_string() })
+    }
+
+    /// Store the bootstrap block's metadata before its slot is indexed by the historical import.
+    pub fn prepare_historical_import(&self, header: &Header) -> Result<(), StoreError> {
+        self.db
+            .put([&BLOCK_METADATA_PREFIX[..], &header.hash()[..]].concat(), to_cbor(&(header.slot(), header.parent())))
+            .map_err(|error| StoreError::WriteError { error: error.to_string() })
     }
 
     /// Store a bounded batch from a verified archive for serving to peers, including range links,
@@ -155,7 +167,8 @@ impl RocksDBStore<DB> {
             return Ok(());
         };
         // A batch beyond the index cannot replace an already indexed same-slot successor.
-        let may_overlap_history = self.historical_tip()?.is_some_and(|tip| tip.slot_or_default() >= first_slot);
+        let may_overlap_history =
+            matches!(self.historical_import_progress()?, Some(NetworkPoint::Specific(slot, _)) if slot >= first_slot);
         self.with_batch(|batch| {
             for (point, parent, block) in blocks {
                 let hash = point.hash();

@@ -19,7 +19,7 @@ use std::{
 };
 
 use amaru_bootstrap::{DownloadProgress, bootstrap::import_historical_blocks};
-use amaru_kernel::{NetworkName, Point};
+use amaru_kernel::{IsHeader, NetworkName, Point};
 use amaru_ledger::store::ReadStore;
 use amaru_mithril::HistoricalSnapshot;
 use amaru_observability::info;
@@ -39,11 +39,13 @@ pub(super) async fn bootstrap(network: NetworkName, chain_dir: PathBuf, ledger_d
         let ledger =
             ReadOnlyRocksDB::new(&RocksDbConfig::new(ledger_dir)).context("open bootstrapped ledger database")?;
         let ledger_tip = ledger.tip().context("read the stored bootstrap point")?;
-        let through = store
-            .load_point(&ledger_tip.hash())
-            .filter(|point| *point != Point::Origin && point.slot() == ledger_tip.slot())
+        let header = store
+            .load_header(&ledger_tip.hash())
+            .filter(|header| header.slot() == ledger_tip.slot())
             .with_context(|| format!("the chain database is missing the bootstrap header at {ledger_tip}"))?;
+        let through = header.point();
         ensure!(store.has_block(&through.hash())?, "the chain database is missing the bootstrap block at {through}");
+        store.prepare_historical_import(&header)?;
         Ok::<_, anyhow::Error>((store, through))
     })
     .await??;

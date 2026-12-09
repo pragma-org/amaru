@@ -109,7 +109,7 @@ impl IndexedBlock {
         chunk_size: ImmutableChunkSize,
         previous: Option<HeaderHash>,
     ) -> ImmutableResult<NetworkPoint> {
-        let (era, header_slot) = verify_historical_header(&self.bytes, self.index.hash, previous)?;
+        let (era, header_slot) = verify_historical_header(&self.bytes, self.index.hash, previous, chunk_size)?;
         let slot = if era == BYRON_EBB_TAG {
             anyhow::ensure!(
                 self.index.slot_or_epoch == self.chunk,
@@ -120,9 +120,6 @@ impl IndexedBlock {
             chunk_size.first_slot(self.chunk)?
         } else {
             let slot = Slot::from(self.index.slot_or_epoch);
-            if let Some(header_slot) = header_slot {
-                anyhow::ensure!(slot == header_slot, "historical slot mismatch: indexed {slot}, header {header_slot}");
-            }
             anyhow::ensure!(
                 chunk_size.chunk_for_slot(slot) == self.chunk,
                 "indexed slot {slot} does not belong to chunk {} with layout {chunk_size:?}",
@@ -130,6 +127,7 @@ impl IndexedBlock {
             );
             slot
         };
+        anyhow::ensure!(slot == header_slot, "historical slot mismatch: indexed {slot}, header {header_slot}");
         Ok(NetworkPoint::Specific(slot, self.index.hash))
     }
 }
@@ -187,12 +185,13 @@ pub(crate) fn verify_indexed_blocks(
     })
 }
 
-/// Verify the header hash and parent link without interpreting the block body.
+/// Verify the header hash and parent link and read its absolute slot without decoding the block body.
 fn verify_historical_header(
     bytes: &[u8],
     hash: HeaderHash,
     previous: Option<HeaderHash>,
-) -> ImmutableResult<(u8, Option<Slot>)> {
+    chunk_size: ImmutableChunkSize,
+) -> ImmutableResult<(u8, Slot)> {
     let mut decoder = cbor::Decoder::new(bytes);
     decoder.array()?;
     let era = decoder.u8()?;
@@ -205,13 +204,32 @@ fn verify_historical_header(
         SHELLEY_BLOCK_TAG..=DIJKSTRA_BLOCK_TAG => None,
         _ => anyhow::bail!("unsupported historical block era"),
     };
-    let (position, parent) = decode_header_prefix(&mut cbor::Decoder::new(header), byron_tag.is_some())?;
+    let mut decoder = cbor::Decoder::new(header);
+    let (position, parent) = decode_header_prefix(&mut decoder, byron_tag.is_some())?;
     let actual_hash = hash_header(header, byron_tag);
     anyhow::ensure!(actual_hash == hash, "historical header hash mismatch: indexed {hash}, actual {actual_hash}");
     if let Some(previous) = previous {
         anyhow::ensure!(parent == Some(previous), "broken historical chain: expected parent {previous}");
     }
-    Ok((era, position.map(|(_, slot)| slot)))
+    let slot = if let Some((_, slot)) = position {
+        slot
+    } else {
+        let (epoch, relative_slot) = decode_byron_position(&mut decoder, era == BYRON_EBB_TAG)?;
+        anyhow::ensure!(relative_slot < chunk_size.0.get(), "invalid Byron slot in epoch {epoch}");
+        let first_slot = chunk_size.first_slot(epoch)?.as_u64();
+        Slot::from(first_slot.checked_add(relative_slot).context("Byron slot overflow")?)
+    };
+    Ok((era, slot))
+}
+
+/// Read the Byron epoch and slot-in-epoch from the header after the parent hash.
+fn decode_byron_position(
+    decoder: &mut cbor::Decoder<'_>,
+    is_epoch_boundary: bool,
+) -> Result<(u64, u64), cbor::decode::Error> {
+    decoder.skip()?; // Body proof.
+    decoder.array()?;
+    if is_epoch_boundary { Ok((decoder.u64()?, 0)) } else { decoder.decode() }
 }
 
 /// Iterates over every decodable block in immutable chunk order.
