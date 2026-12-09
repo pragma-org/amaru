@@ -42,7 +42,7 @@ pub struct Environment<'a> {
     pub global_parameters: &'a GlobalParameters,
     pub guardrail_script: Option<Hash<SCRIPT>>,
     pub pointer: TransactionPointer,
-    pub forecast_tip: Slot,
+    pub ledger_tip: Slot,
     pub mode: ValidationMode,
 }
 
@@ -129,7 +129,7 @@ where
         environment.protocol_parameters,
         environment.era_history,
         environment.global_parameters,
-        environment.pointer,
+        environment.ledger_tip,
         transaction.body,
         transaction.witnesses.deref(),
     )

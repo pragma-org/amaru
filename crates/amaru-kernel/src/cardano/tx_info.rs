@@ -89,7 +89,7 @@ impl<'a> TxInfo<'a> {
         witness_set: &'a WitnessSet,
         tx_id: TransactionId,
         utxos: &'a Utxos,
-        slot: &crate::Slot,
+        tip: &crate::Slot,
         era_history: &EraHistory,
         global_parameters: &GlobalParameters,
     ) -> Result<Self, TxInfoTranslationError> {
@@ -112,7 +112,7 @@ impl<'a> TxInfo<'a> {
         let withdrawals = tx.withdrawals.as_ref().map(PlutusWithdrawals::from).unwrap_or_default();
 
         let valid_range =
-            TimeRange::new(tx.validity_interval_start, tx.validity_interval_end, slot, era_history, global_parameters)?;
+            TimeRange::new(tx.validity_interval_start, tx.validity_interval_end, tip, era_history, global_parameters)?;
 
         let signatories =
             tx.required_signers.as_ref().map(|hashes| hashes.iter().copied().collect()).unwrap_or_default();

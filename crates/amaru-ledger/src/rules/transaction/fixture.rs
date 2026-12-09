@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use amaru_kernel::{
     CertificatePointer, ConstitutionalCommitteeMemberStatus, Credential, DRep, DRepRegistration, Epoch, EraHistory,
-    Hash, Lovelace, MemoizedTransactionOutput, NetworkName, PoolId, Pots, ProposalId, ProposalSlim, ProposalsRoots,
-    ProtocolParameters, TransactionInput, TransactionPointer, cbor, json,
+    EraHistoryError, Hash, Lovelace, MemoizedTransactionOutput, NetworkName, PoolId, Pots, ProposalId, ProposalSlim,
+    ProposalsRoots, ProtocolParameters, TransactionInput, TransactionPointer, TxInfoTranslationError, cbor, json,
     size::SCRIPT,
     utils::serde::{RefOrInline, deserialize_utxo, hex_to_bytes},
 };
@@ -408,7 +408,6 @@ impl From<PhaseOneError> for Predicate {
             PhaseOneError::ValidityInterval(InvalidValidityInterval::OutsideValidityInterval { .. }) => {
                 Predicate::OutsideValidityIntervalUTxO
             }
-            PhaseOneError::ValidityInterval(InvalidValidityInterval::OutsideForecast(_)) => Predicate::OutsideForecast,
             PhaseOneError::Certificates(InvalidCertificates::IncorrectStakeDeposit { .. }) => {
                 Predicate::IncorrectDepositDELEG
             }
@@ -504,6 +503,9 @@ impl From<PhaseOneError> for Predicate {
                 },
                 PlutusDataError::Custom(_) => unreachable!("no predicate mapping yet for {err}"),
             },
+            PhaseOneError::ScriptPreparation(PreparationError::TransactionTranslation(
+                TxInfoTranslationError::InvalidValidityInterval(EraHistoryError::PastTimeHorizon),
+            )) => Predicate::OutsideForecast,
             PhaseOneError::ScriptPreparation(
                 PreparationError::MissingInput(_)
                 | PreparationError::TransactionTranslation(_)

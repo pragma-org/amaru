@@ -204,7 +204,7 @@ pub fn execute<C, S: From<C>>(
     era_history: &EraHistory,
     global_parameters: &GlobalParameters,
     guardrail_script: Option<Hash<SCRIPT>>,
-    parent_slot: Slot,
+    ledger_tip: Slot,
     block: &Block,
 ) -> BlockValidation<(), anyhow::Error>
 where
@@ -253,7 +253,7 @@ where
                 global_parameters,
                 guardrail_script,
                 TransactionPointer { slot, transaction_index: i as usize },
-                parent_slot,
+                ledger_tip,
                 transaction,
                 ValidationMode::FullValidation,
             )
@@ -288,7 +288,7 @@ pub fn validate_transaction<C>(
     global_parameters: &GlobalParameters,
     guardrail_script: Option<Hash<SCRIPT>>,
     pointer: TransactionPointer,
-    forecast_tip: Slot,
+    ledger_tip: Slot,
     transaction: TransactionRef<'_>,
     mode: ValidationMode,
 ) -> Result<(), TransactionInvalid>
@@ -303,7 +303,7 @@ where
         global_parameters,
         guardrail_script,
         pointer,
-        forecast_tip,
+        ledger_tip,
         mode,
     };
 
