@@ -17,14 +17,13 @@ use std::{collections::BTreeSet, env, fs, path::PathBuf};
 use amaru::{
     aws::{S3Client, S3Config},
     bootstrap::validate_publishable_snapshot_archive,
+    default_snapshots_dir,
     lifecycle::{Runnable, RuntimeKind},
 };
 use amaru_kernel::{NetworkName, NetworkPoint, utils::path::relative_path};
 use amaru_observability::info;
 use anyhow::{Context, anyhow};
 use clap::Parser;
-
-use super::default_snapshot_output_dir;
 
 const ARCHIVE_EXTENSION: &str = ".tar.zst";
 const AWS_ACCESS_KEY_ID_ENV: &str = "AWS_ACCESS_KEY_ID";
@@ -37,7 +36,7 @@ pub struct Args {
 
     /// Directory containing the local snapshot archives to publish.
     ///
-    /// Defaults to snapshots/<NETWORK>/ beside the `amaru` executable.
+    /// Defaults to snapshots/<NETWORK>/ in the working directory.
     #[arg(
         long,
         value_name = amaru::value_names::DIRECTORY,
@@ -61,10 +60,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
     let aws_access_key_id = required_env(AWS_ACCESS_KEY_ID_ENV)?;
     let aws_secret_access_key = required_env(AWS_SECRET_ACCESS_KEY_ENV)?;
 
-    let snapshot_root = match snapshots {
-        Some(path) => path,
-        None => default_snapshot_output_dir(network)?,
-    };
+    let snapshot_root = snapshots.unwrap_or_else(|| default_snapshots_dir(network).into());
 
     let s3_config = S3Config { bucket: s3.bucket, endpoint: s3.endpoint, region: s3.region, public_url: s3.public_url };
     let s3 = S3Client::new_with_credentials(s3_config, &aws_access_key_id, &aws_secret_access_key);

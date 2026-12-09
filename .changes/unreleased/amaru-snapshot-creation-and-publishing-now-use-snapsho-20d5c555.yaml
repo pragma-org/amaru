@@ -1,0 +1,5 @@
+kind: Changed
+body: Snapshot creation and publishing now use `snapshots/<network>/` under the working directory. Creation keeps work files in `data/<network>/epoch-snapshots/` under the same directory. To reuse files beside the executable, point `--snapshots` and `--dist` at their previous locations.
+time: 2026-12-09T09:07:33.810899+01:00
+custom:
+    Area: amaru
