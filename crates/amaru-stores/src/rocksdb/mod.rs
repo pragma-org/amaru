@@ -19,19 +19,19 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use ::rocksdb::{self, OptimisticTransactionDB, Options, SliceTransform, checkpoint};
+use ::rocksdb::{self, BlockBasedOptions, Cache, OptimisticTransactionDB, Options, SliceTransform, checkpoint};
 use amaru_iter_borrow::{self, IterBorrow, borrowable_proxy::BorrowableProxy};
 use amaru_kernel::{
     BlockHeight, CertificatePointer, Constitution, ConstitutionalCommitteeStatus, Credential, Epoch, EraHistory,
-    Lovelace, MemoizedTransactionOutput, NetworkPoint, Point, PoolId, ProposalId, ProposalsRoots, ProtocolParameters,
-    RatificationStatus, StakeEntry, TransactionInput, cbor,
+    Lovelace, MemoizedTransactionOutput, NetworkPoint, Point, PoolId, Pots, ProposalId, ProposalsRoots,
+    ProtocolParameters, RatificationStatus, StakeEntry, TransactionInput, cbor,
 };
 use amaru_ledger::{
     epoch_transition::GovernanceActivity,
     state::volatile::{GovernanceActivityReset, Resettable},
     store::{
-        Columns, EpochTransitionProgress, HistoricalStores, OpenErrorKind, ReadStore, Snapshot, Store, StoreError,
-        TransactionalContext, columns as scolumns, columns::pots::Row as Pots,
+        CachePolicy, Columns, EpochTransitionProgress, HistoricalStores, OpenErrorKind, ReadStore, Snapshot, Store,
+        StoreError, TransactionalContext, columns as scolumns,
     },
 };
 use amaru_observability::{debug_span, info_span, trace_record, warn};
@@ -80,6 +80,25 @@ const KEY_GOVERNANCE_ACTIVITY: &str = "@governance-activity";
 
 /// Name of the directory containing the live ledger stable database.
 const DIR_LIVE_DB: &str = "live";
+
+/// Dedicated LRU block cache for the live ledger DB (SST indexes + reference inputs, proposals,
+/// and constitutional committee members).
+pub const LEDGER_BLOCK_CACHE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Memtable size per write buffer for the live ledger DB.
+pub const LEDGER_WRITE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum active + immutable memtables for the live ledger DB.
+pub const LEDGER_MAX_WRITE_BUFFERS: i32 = 2;
+
+/// Bound SST file handles in RocksDB's TableCache for the live ledger DB.
+pub const LEDGER_MAX_OPEN_FILES: i32 = 256;
+
+/// Bound SST file handles for read-only historical ledger snapshots and inspection handles.
+pub const SNAPSHOT_MAX_OPEN_FILES: i32 = 64;
+
+/// Sequential readahead applied to full-column prefix scans (e.g. stake distribution, rewards).
+pub const SCAN_READAHEAD_BYTES: usize = 256 * 1024;
 
 // RocksDB
 // ----------------------------------------------------------------------------
@@ -192,7 +211,7 @@ impl RocksDB {
         let dir = config.dir.clone();
         assert_sufficient_snapshots(&dir)?;
         let live_dir = dir.join(DIR_LIVE_DB);
-        let mut opts = set_default_opts(config.into());
+        let mut opts = ledger_live_opts(config.into());
         opts.create_if_missing(true);
         OptimisticTransactionDB::open(&opts, &live_dir)
             .map(|db| Self {
@@ -208,7 +227,7 @@ impl RocksDB {
     pub fn empty(config: &RocksDbConfig) -> Result<RocksDB, StoreError> {
         let dir = config.dir.clone();
         let live_dir = dir.join(DIR_LIVE_DB);
-        let mut opts = set_default_opts(config.into());
+        let mut opts = ledger_live_opts(config.into());
         opts.create_if_missing(true);
         OptimisticTransactionDB::open(&opts, &live_dir)
             .map(|db| Self {
@@ -281,7 +300,7 @@ impl ReadOnlyRocksDB {
         assert_sufficient_snapshots(&dir)?;
         let live_dir = dir.join(DIR_LIVE_DB);
         fs::metadata(&live_dir).map_err(|err| StoreError::Open(OpenErrorKind::io_with_file(&live_dir, err)))?;
-        let opts = set_default_opts(config.into());
+        let opts = snapshot_readonly_opts(config.into());
         rocksdb::DB::open_for_read_only(&opts, &live_dir, false)
             .map(|db| ReadOnlyRocksDB { db })
             .map_err(|err| map_rocksdb_open_error(&live_dir, err))
@@ -374,7 +393,7 @@ impl RocksDBHistoricalStores {
                 io::Error::new(io::ErrorKind::NotADirectory, "epoch snapshot path is not a directory"),
             )));
         }
-        let opts = set_default_opts(config.into());
+        let opts = snapshot_readonly_opts(config.into());
         DB::open_for_read_only(&opts, &snapshot_dir, false)
             .map_err(|err| map_rocksdb_open_error(&snapshot_dir, err))
             .map(|db| RocksDBSnapshot { epoch, db })
@@ -449,80 +468,112 @@ macro_rules! impl_ReadStore_body {
     ($($header:tt)*) => {
         $($header)* {
             fn tip(&self) -> Result<Point, StoreError> {
-                let tip = get_or_bail::<NetworkPoint>(|key| self.db.get_pinned(key), KEY_TIP)?;
+                let tip = get_or_bail::<NetworkPoint>(
+                    |key, opts| self.db.get_pinned_opt(key, opts),
+                    KEY_TIP,
+                    &read_opts_fill_cache(),
+                )?;
                 self.resolve_stored_tip(tip)
             }
 
             fn epoch_transition_progress(&self) -> Result<Option<EpochTransitionProgress>, StoreError> {
-                self.db
-                    .get_pinned(KEY_PROGRESS)
-                    .map_err(|err| StoreError::Internal(err.into()))?
-                    .map(|bytes| cbor::decode(&bytes))
-                    .transpose()
-                    .map_err(StoreError::Undecodable)
+                get(
+                    |key, opts| self.db.get_pinned_opt(key, opts),
+                    KEY_PROGRESS,
+                    &read_opts_no_cache(),
+                )
             }
 
             fn protocol_parameters(
                 &self,
             ) -> Result<ProtocolParameters, StoreError> {
-                get_or_bail(|key| self.db.get_pinned(key), &KEY_PROTOCOL_PARAMETERS)
-            }
-
-            fn constitutional_committee(&self) -> Result<ConstitutionalCommitteeStatus, StoreError> {
-                get_or_bail(|key| self.db.get_pinned(key), &KEY_CONSTITUTIONAL_COMMITTEE)
-            }
-
-            fn constitution(&self) -> Result<Constitution, StoreError> {
-                get_or_bail(|key| self.db.get_pinned(key), &KEY_CONSTITUTION)
-            }
-
-            fn governance_activity(&self) -> Result<GovernanceActivity, StoreError> {
-                Ok(get(|key| self.db.get_pinned(key), &KEY_GOVERNANCE_ACTIVITY)?
-                    .unwrap_or_else(|| GovernanceActivity { consecutive_dormant_epochs: 0 })
+                get_or_bail(
+                    |key, opts| self.db.get_pinned_opt(key, opts),
+                    KEY_PROTOCOL_PARAMETERS,
+                    &read_opts_fill_cache(),
                 )
             }
 
+            fn constitutional_committee(&self) -> Result<ConstitutionalCommitteeStatus, StoreError> {
+                get_or_bail(
+                    |key, opts| self.db.get_pinned_opt(key, opts),
+                    KEY_CONSTITUTIONAL_COMMITTEE,
+                    &read_opts_fill_cache(),
+                )
+            }
+
+            fn constitution(&self) -> Result<Constitution, StoreError> {
+                get_or_bail(
+                    |key, opts| self.db.get_pinned_opt(key, opts),
+                    KEY_CONSTITUTION,
+                    &read_opts_fill_cache(),
+                )
+            }
+
+            fn governance_activity(&self) -> Result<GovernanceActivity, StoreError> {
+                Ok(get(
+                    |key, opts| self.db.get_pinned_opt(key, opts),
+                    KEY_GOVERNANCE_ACTIVITY,
+                    &read_opts_fill_cache(),
+                )?
+                .unwrap_or(GovernanceActivity { consecutive_dormant_epochs: 0 }))
+            }
+
             fn proposals_roots(&self) -> Result<ProposalsRoots, StoreError> {
-                get_or_bail(|key| self.db.get_pinned(key), &KEY_PROPOSALS_ROOTS)
+                get_or_bail(
+                    |key, opts| self.db.get_pinned_opt(key, opts),
+                    KEY_PROPOSALS_ROOTS,
+                    &read_opts_fill_cache(),
+                )
             }
 
             fn pool(&self, pool: &PoolId) -> Result<Option<scolumns::pools::Row>, StoreError> {
-                pools::get(|key| self.db.get_pinned(key), pool)
+                let opts = read_opts_no_cache();
+                pools::get(|key| self.db.get_pinned_opt(key, &opts), pool)
             }
 
             fn account(
                 &self,
                 credential: &Credential,
             ) -> Result<Option<scolumns::accounts::Row>, StoreError> {
-                accounts::get(|key| self.db.get_pinned(key), credential)
+                let opts = read_opts_no_cache();
+                accounts::get(|key| self.db.get_pinned_opt(key, &opts), credential)
             }
 
             fn drep(
                 &self,
                 credential: &Credential,
             ) -> Result<Option<scolumns::dreps::Row>, StoreError> {
-                dreps::get(|key| self.db.get_pinned(key), credential)
+                let opts = read_opts_no_cache();
+                dreps::get(|key| self.db.get_pinned_opt(key, &opts), credential)
             }
 
             fn cc_member(
                 &self,
                 credential: &Credential,
             ) -> Result<Option<scolumns::cc_members::Row>, StoreError> {
-                cc_members::get(|key| self.db.get_pinned(key), credential)
+                let opts = read_opts_fill_cache();
+                cc_members::get(|key| self.db.get_pinned_opt(key, &opts), credential)
             }
 
             fn proposal(
                 &self,
                 id: &ProposalId,
             ) -> Result<Option<scolumns::proposals::Row>, StoreError> {
-                proposals::get(|key| self.db.get_pinned(key), id)
+                let opts = read_opts_fill_cache();
+                proposals::get(|key| self.db.get_pinned_opt(key, &opts), id)
             }
 
             fn utxo(
                 &self,
                 input: &TransactionInput,
+                cache_policy: CachePolicy,
             ) -> Result<Option<MemoizedTransactionOutput>, StoreError> {
-                utxo::get(|key| self.db.get_pinned(key), input)
+                let opts = match cache_policy {
+                    CachePolicy::Bypass => read_opts_no_cache(),
+                    CachePolicy::Fill => read_opts_fill_cache(),
+                };
+                utxo::get(|key| self.db.get_pinned_opt(key, &opts), input)
             }
 
             fn iter_utxos(
@@ -544,7 +595,8 @@ macro_rules! impl_ReadStore_body {
             }
 
             fn pots(&self) -> Result<Pots, StoreError> {
-                pots::get(|key| self.db.get_pinned(key))
+                let opts = read_opts_fill_cache();
+                pots::get(|key| self.db.get_pinned_opt(key, &opts))
             }
 
             fn iter_accounts(
@@ -754,8 +806,7 @@ impl TransactionalContext<'_> for RocksDBTransactionalContext<'_> {
     fn set_protocol_parameters(&self, protocol_parameters: &ProtocolParameters) -> Result<(), StoreError> {
         self.db
             .put(KEY_PROTOCOL_PARAMETERS, as_value(protocol_parameters))
-            .map_err(|err| StoreError::Internal(err.into()))?;
-        Ok(())
+            .map_err(|err| StoreError::Internal(err.into()))
     }
 
     fn update_constitutional_committee(
@@ -782,20 +833,17 @@ impl TransactionalContext<'_> for RocksDBTransactionalContext<'_> {
     }
 
     fn set_proposals_roots(&self, roots: &ProposalsRoots) -> Result<(), StoreError> {
-        self.db.put(KEY_PROPOSALS_ROOTS, as_value(roots)).map_err(|err| StoreError::Internal(err.into()))?;
-        Ok(())
+        self.db.put(KEY_PROPOSALS_ROOTS, as_value(roots)).map_err(|err| StoreError::Internal(err.into()))
     }
 
     fn set_constitution(&self, constitution: &Constitution) -> Result<(), StoreError> {
-        self.db.put(KEY_CONSTITUTION, as_value(constitution)).map_err(|err| StoreError::Internal(err.into()))?;
-        Ok(())
+        self.db.put(KEY_CONSTITUTION, as_value(constitution)).map_err(|err| StoreError::Internal(err.into()))
     }
 
     fn set_governance_activity(&self, governance_activity: GovernanceActivity) -> Result<(), StoreError> {
         self.db
             .put(KEY_GOVERNANCE_ACTIVITY, as_value(governance_activity))
-            .map_err(|err| StoreError::Internal(err.into()))?;
-        Ok(())
+            .map_err(|err| StoreError::Internal(err.into()))
     }
 
     fn set_recently_pruned_proposals<'iter>(
@@ -919,7 +967,8 @@ impl TransactionalContext<'_> for RocksDBTransactionalContext<'_> {
         mut with: impl FnMut(Box<dyn std::borrow::BorrowMut<scolumns::pots::Row> + '_>),
     ) -> Result<(), StoreError> {
         let mut err = None;
-        let proxy = Box::new(BorrowableProxy::new(pots::get(|key| self.db.get_pinned(key))?, |pots| {
+        let opts = read_opts_fill_cache();
+        let proxy = Box::new(BorrowableProxy::new(pots::get(|key| self.db.get_pinned_opt(key, &opts))?, |pots| {
             let put = pots::put(&self.db, pots);
             if let Err(e) = put {
                 err = Some(e);
@@ -996,29 +1045,68 @@ fn assert_sufficient_snapshots(dir: &Path) -> Result<(), StoreError> {
     })
 }
 
-fn set_default_opts(mut opts: Options) -> Options {
+/// Configure RocksDB options for the live read-write ledger DB.
+fn ledger_live_opts(mut opts: Options) -> Options {
     opts.set_prefix_extractor(SliceTransform::create_fixed_prefix(PREFIX_LEN));
+    opts.set_write_buffer_size(LEDGER_WRITE_BUFFER_BYTES);
+    opts.set_max_write_buffer_number(LEDGER_MAX_WRITE_BUFFERS);
+    opts.set_max_open_files(LEDGER_MAX_OPEN_FILES);
+
+    let cache = Cache::new_lru_cache(LEDGER_BLOCK_CACHE_BYTES);
+    let mut block_opts = BlockBasedOptions::default();
+    block_opts.set_block_cache(&cache);
+    block_opts.set_cache_index_and_filter_blocks(true);
+    block_opts.set_pin_l0_filter_and_index_blocks_in_cache(true);
+    opts.set_block_based_table_factory(&block_opts);
+    opts
+}
+
+/// Configure RocksDB options for read-only historical ledger snapshots and inspection handles.
+///
+/// Snapshots perform one-shot sequential scans asynchronously, so a block cache adds pure memory
+/// overhead and `max_open_files` is kept tight to prevent SST index blocks from accumulating.
+fn snapshot_readonly_opts(mut opts: Options) -> Options {
+    opts.set_prefix_extractor(SliceTransform::create_fixed_prefix(PREFIX_LEN));
+    opts.set_max_open_files(SNAPSHOT_MAX_OPEN_FILES);
+
+    let mut block_opts = BlockBasedOptions::default();
+    block_opts.disable_cache();
+    opts.set_block_based_table_factory(&block_opts);
+    opts
+}
+
+fn read_opts_no_cache() -> ReadOptions {
+    let mut opts = ReadOptions::default();
+    opts.fill_cache(false);
+    opts
+}
+
+fn read_opts_fill_cache() -> ReadOptions {
+    let mut opts = ReadOptions::default();
+    opts.fill_cache(true);
     opts
 }
 
 fn get_or_bail<'a, T>(
-    db_get: impl Fn(&str) -> Result<Option<DBPinnableSlice<'a>>, rocksdb::Error>,
+    db_get: impl Fn(&str, &ReadOptions) -> Result<Option<DBPinnableSlice<'a>>, rocksdb::Error>,
     key: &str,
+    opts: &ReadOptions,
 ) -> Result<T, StoreError>
 where
     T: std::fmt::Debug + for<'d> cbor::decode::Decode<'d, ()> + 'static,
 {
-    get(db_get, key)?.ok_or(StoreError::missing::<T>(key))
+    get(db_get, key, opts)?.ok_or(StoreError::missing::<T>(key))
 }
 
 fn get<'a, T>(
-    db_get: impl Fn(&str) -> Result<Option<DBPinnableSlice<'a>>, rocksdb::Error>,
+    db_get: impl Fn(&str, &ReadOptions) -> Result<Option<DBPinnableSlice<'a>>, rocksdb::Error>,
     key: &str,
+    opts: &ReadOptions,
 ) -> Result<Option<T>, StoreError>
 where
     T: std::fmt::Debug + for<'d> cbor::decode::Decode<'d, ()> + 'static,
 {
-    (db_get)(key)
+    (db_get)(key, opts)
         .map_err(|err| StoreError::Internal(err.into()))?
         .map(|b| cbor::decode(b.as_ref()))
         .transpose()
@@ -1032,6 +1120,8 @@ where
 {
     let mut opts = ReadOptions::default();
     opts.set_prefix_same_as_start(true);
+    opts.fill_cache(false);
+    opts.set_readahead_size(SCAN_READAHEAD_BYTES);
     (db_iter_opt)(IteratorMode::From(prefix, Direction::Forward), opts).into()
 }
 
@@ -1098,11 +1188,17 @@ fn with_prefix_iterator<
     mut with: impl FnMut(IterBorrow<'_, '_, K, Option<V>>),
 ) -> Result<(), StoreError> {
     debug_span!(stores::ledger::ITER_SCAN, db_collection_name = collection).in_scope(|| {
-        let mut iterator = amaru_iter_borrow::new::<PREFIX_LEN, _, _>(db.prefix_iterator(prefix).map(|item| {
-            // TODO: clarify what kind of errors can come from the database at this point.
-            // We are merely iterating over a collection.
-            item.unwrap_or_else(|e| panic!("unexpected database error: {e:?}"))
-        }));
+        let mut opts = ReadOptions::default();
+        opts.set_prefix_same_as_start(true);
+        opts.fill_cache(false);
+        opts.set_readahead_size(SCAN_READAHEAD_BYTES);
+        let mut iterator = amaru_iter_borrow::new::<PREFIX_LEN, _, _>(
+            db.iterator_opt(IteratorMode::From(&prefix, Direction::Forward), opts).map(|item| {
+                // TODO: clarify what kind of errors can come from the database at this point.
+                // We are merely iterating over a collection.
+                item.unwrap_or_else(|e| panic!("unexpected database error: {e:?}"))
+            }),
+        );
 
         with(iterator.as_iter_borrow());
 
@@ -1390,5 +1486,48 @@ mod tests {
         let input = vec![1, 2, 3, 5, 6, 10];
         let expected = vec![vec![1, 2, 3], vec![5, 6], vec![10]];
         assert_eq!(split_continuous(input), expected);
+    }
+
+    #[test]
+    fn utxo_cache_policy_controls_block_cache_fill() {
+        use amaru_kernel::{Address, Hash, MemoizedDatum, MemoizedTransactionOutput, TransactionInput, Value};
+        use amaru_ledger::store::{CachePolicy, ReadStore, TransactionalContext};
+
+        let tmp_dir = TempDir::new().unwrap();
+        let cfg = RocksDbConfig::new(tmp_dir.path().into());
+        let input = TransactionInput { transaction_id: Hash::new([0xAB; 32]), index: 0 };
+        let output = MemoizedTransactionOutput::new(
+            Address::from_bytes(&[0x61; 29]).unwrap(),
+            Value::Coin(2_000_000),
+            MemoizedDatum::None,
+            None,
+        );
+
+        {
+            let store = RocksDB::empty(&cfg).unwrap();
+            let tx = store.create_transaction();
+            crate::rocksdb::ledger::columns::utxo::add(&tx.db, std::iter::once((input, output.clone()))).unwrap();
+            tx.commit().unwrap();
+            store.db.flush().unwrap();
+        }
+
+        let store = RocksDB::empty(&cfg).unwrap();
+        // First read with `CachePolicy::Bypass` (`fill_cache = false`) loads the SST index block
+        // but not the data block.
+        assert!(store.utxo(&input, CachePolicy::Bypass).unwrap().is_some());
+        let usage_after_bypass = store.db.property_int_value("rocksdb.block-cache-usage").unwrap().unwrap_or(0);
+
+        // Repeated `CachePolicy::Bypass` read still does not populate the data block cache.
+        assert!(store.utxo(&input, CachePolicy::Bypass).unwrap().is_some());
+        let usage_after_second_bypass = store.db.property_int_value("rocksdb.block-cache-usage").unwrap().unwrap_or(0);
+        assert_eq!(usage_after_second_bypass, usage_after_bypass);
+
+        // Reading with `CachePolicy::Fill` (`fill_cache = true`) inserts the data block into the block cache.
+        assert!(store.utxo(&input, CachePolicy::Fill).unwrap().is_some());
+        let usage_after_fill = store.db.property_int_value("rocksdb.block-cache-usage").unwrap().unwrap_or(0);
+        assert!(
+            usage_after_fill > usage_after_second_bypass,
+            "expected CachePolicy::Fill to populate block cache ({usage_after_fill} <= {usage_after_second_bypass})"
+        );
     }
 }

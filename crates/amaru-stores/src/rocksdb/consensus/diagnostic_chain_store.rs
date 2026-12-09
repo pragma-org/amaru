@@ -14,57 +14,81 @@
 
 use amaru_kernel::{Hash, Header, HeaderHash, PoolId, RawBlock, Slot, from_cbor, size, size::HEADER};
 use amaru_ouroboros_traits::{DiagnosticChainStore, Nonces, block_addressed_by, header_addressed_by};
-use rocksdb::{IteratorMode, PrefixRange, ReadOptions};
+use rocksdb::{Direction, IteratorMode, PrefixRange, ReadOptions};
 
-use crate::rocksdb::consensus::{
-    OPCERT_PREFIX, RocksDBStore,
-    base_read_chain_store::decode_opcert_key,
-    util::{BLOCK_PREFIX, CHILD_PREFIX, CONSENSUS_PREFIX_LEN, HEADER_PREFIX, NONCES_PREFIX},
+use crate::rocksdb::{
+    SCAN_READAHEAD_BYTES,
+    consensus::{
+        OPCERT_PREFIX, RocksDBStore,
+        base_read_chain_store::decode_opcert_key,
+        util::{BLOCK_PREFIX, CHILD_PREFIX, CONSENSUS_PREFIX_LEN, HEADER_PREFIX, NONCES_PREFIX},
+    },
 };
+
+fn scan_opts(prefix: &[u8]) -> ReadOptions {
+    let mut opts = ReadOptions::default();
+    opts.set_prefix_same_as_start(true);
+    opts.fill_cache(false);
+    opts.set_readahead_size(SCAN_READAHEAD_BYTES);
+    opts.set_iterate_range(PrefixRange(prefix));
+    opts
+}
 
 impl DiagnosticChainStore for RocksDBStore {
     #[allow(clippy::panic)]
     fn load_headers(&self) -> Box<dyn Iterator<Item = Header> + '_> {
-        Box::new(self.db.prefix_iterator(HEADER_PREFIX).filter_map(|item| match item {
-            Ok((k, v)) => {
-                // Header values are keyed `heade || hash`; validity flags append an extra byte.
-                if k.len() != CONSENSUS_PREFIX_LEN + HEADER {
-                    return None;
+        let opts = scan_opts(&HEADER_PREFIX);
+        Box::new(self.db.iterator_opt(IteratorMode::From(&HEADER_PREFIX, Direction::Forward), opts).filter_map(
+            |item| match item {
+                Ok((k, v)) => {
+                    // Header values are keyed `heade || hash`; validity flags append an extra byte.
+                    if k.len() != CONSENSUS_PREFIX_LEN + HEADER {
+                        return None;
+                    }
+                    let hash = Hash::try_from(&k[CONSENSUS_PREFIX_LEN..]).ok()?;
+                    from_cbor(v.as_ref()).map(|header| header_addressed_by(header, &hash))
                 }
-                let hash = Hash::try_from(&k[CONSENSUS_PREFIX_LEN..]).ok()?;
-                from_cbor(v.as_ref()).map(|header| header_addressed_by(header, &hash))
-            }
-            Err(err) => panic!("error iterating over headers: {}", err),
-        }))
+                Err(err) => panic!("error iterating over headers: {}", err),
+            },
+        ))
     }
 
     #[allow(clippy::panic)]
     fn load_nonces(&self) -> Box<dyn Iterator<Item = (HeaderHash, Nonces)> + '_> {
-        Box::new(self.db.prefix_iterator(NONCES_PREFIX).filter_map(|item| match item {
-            Ok((k, v)) => {
-                let hash = Hash::try_from(&k[CONSENSUS_PREFIX_LEN..]).ok()?;
-                from_cbor(&v).map(|nonces| (hash, nonces))
-            }
-            Err(err) => panic!("error iterating over nonces: {}", err),
-        }))
+        let opts = scan_opts(&NONCES_PREFIX);
+        Box::new(self.db.iterator_opt(IteratorMode::From(&NONCES_PREFIX, Direction::Forward), opts).filter_map(
+            |item| match item {
+                Ok((k, v)) => {
+                    let hash = Hash::try_from(&k[CONSENSUS_PREFIX_LEN..]).ok()?;
+                    from_cbor(&v).map(|nonces| (hash, nonces))
+                }
+                Err(err) => panic!("error iterating over nonces: {}", err),
+            },
+        ))
     }
 
     #[allow(clippy::panic)]
     fn load_opcert_sequence_numbers(&self) -> Box<dyn Iterator<Item = (PoolId, Slot, HeaderHash, u64)> + '_> {
-        Box::new(self.db.prefix_iterator(OPCERT_PREFIX).filter_map(|item| match item {
-            Ok((k, v)) => {
-                let pool_id = PoolId::try_from(&k[CONSENSUS_PREFIX_LEN..CONSENSUS_PREFIX_LEN + size::POOL_COLD_KEY])
-                    .unwrap_or_else(|e| panic!("malformed opcert key: {e}"));
-                let (slot, hash) = decode_opcert_key(&k).unwrap_or_else(|_| panic!("can't decode the opcert key"));
-                from_cbor(&v).map(|seq: u64| (pool_id, slot, hash, seq))
-            }
-            Err(err) => panic!("error iterating over opcert entries: {}", err),
-        }))
+        let opts = scan_opts(&OPCERT_PREFIX);
+        Box::new(self.db.iterator_opt(IteratorMode::From(&OPCERT_PREFIX, Direction::Forward), opts).filter_map(
+            |item| match item {
+                Ok((k, v)) => {
+                    let pool_id =
+                        PoolId::try_from(&k[CONSENSUS_PREFIX_LEN..CONSENSUS_PREFIX_LEN + size::POOL_COLD_KEY])
+                            .unwrap_or_else(|e| panic!("malformed opcert key: {e}"));
+                    let (slot, hash) = decode_opcert_key(&k).unwrap_or_else(|_| panic!("can't decode the opcert key"));
+                    from_cbor(&v).map(|seq: u64| (pool_id, slot, hash, seq))
+                }
+                Err(err) => panic!("error iterating over opcert entries: {}", err),
+            },
+        ))
     }
 
     #[allow(clippy::panic)]
     fn load_blocks(&self) -> Box<dyn Iterator<Item = (HeaderHash, RawBlock)> + '_> {
         let mut opts = ReadOptions::default();
+        opts.fill_cache(false);
+        opts.set_readahead_size(SCAN_READAHEAD_BYTES);
         opts.set_iterate_range(PrefixRange(&BLOCK_PREFIX[..]));
         Box::new(self.db.iterator_opt(IteratorMode::Start, opts).map(|item| match item {
             Ok((k, v)) => {
@@ -83,6 +107,8 @@ impl DiagnosticChainStore for RocksDBStore {
         let mut current_parent: Option<HeaderHash> = None;
         let mut current_children: Vec<HeaderHash> = Vec::new();
         let mut opts = ReadOptions::default();
+        opts.fill_cache(false);
+        opts.set_readahead_size(SCAN_READAHEAD_BYTES);
         opts.set_iterate_range(PrefixRange(&CHILD_PREFIX[..]));
 
         for kv in self.db.iterator_opt(IteratorMode::Start, opts) {

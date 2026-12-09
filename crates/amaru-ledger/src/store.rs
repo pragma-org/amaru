@@ -135,6 +135,17 @@ fn default_read_store_error(method: &str) -> StoreError {
     StoreError::Internal(anyhow::anyhow!(method.to_string()).into())
 }
 
+/// Hint to [`ReadStore`] implementations about whether a point lookup should populate
+/// an internal block or row cache on a miss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CachePolicy {
+    /// Do not populate the store's cache on a miss (default for single-use lookups).
+    #[default]
+    Bypass,
+    /// Populate the store's cache on a miss (e.g. frequently reused reference inputs).
+    Fill,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, cbor::Encode, cbor::Decode)]
 pub enum EpochTransitionProgress {
     #[n(0)]
@@ -312,12 +323,12 @@ pub trait ReadStore {
         unimplemented!("ReadStore.proposal({id:?})");
     }
 
-    /// Get details about a specific UTxO
+    /// Get details about a specific UTxO.
     #[cfg(not(any(test, feature = "test-utils")))]
-    fn utxo(&self, input: &TransactionInput) -> Result<Option<MemoizedTransactionOutput>>;
+    fn utxo(&self, input: &TransactionInput, cache_policy: CachePolicy) -> Result<Option<MemoizedTransactionOutput>>;
 
     #[cfg(any(test, feature = "test-utils"))]
-    fn utxo(&self, input: &TransactionInput) -> Result<Option<MemoizedTransactionOutput>> {
+    fn utxo(&self, input: &TransactionInput, _cache_policy: CachePolicy) -> Result<Option<MemoizedTransactionOutput>> {
         unimplemented!("ReadStore.utxo({input:?})");
     }
 

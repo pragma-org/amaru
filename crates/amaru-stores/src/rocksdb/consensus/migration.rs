@@ -194,6 +194,7 @@ fn rewrite_singleton_point(store: &RocksDBStore<DB>, key: &[u8]) -> Result<(), S
 
 fn rewrite_chain_prefix_points(store: &RocksDBStore<DB>) -> Result<(), StoreError> {
     let mut opts = ReadOptions::default();
+    opts.fill_cache(false);
     opts.set_iterate_range(PrefixRange(&CHAIN_PREFIX[..]));
     let mut updates = Vec::new();
     for item in store.db.iterator_opt(IteratorMode::Start, opts) {

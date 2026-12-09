@@ -190,6 +190,12 @@ pub trait UtxoSliceMut: UtxoSlice {
 /// An interface to help constructing the concrete UtxoSlice ahead of time.
 pub trait PrepareUtxoSlice<'a> {
     fn require_input(&'_ mut self, input: &'a TransactionInput);
+
+    /// Require a reference input (e.g. a reference script or datum UTxO) that is read-only and
+    /// likely to be reused across transactions. Defaults to [`Self::require_input`].
+    fn require_reference_input(&'_ mut self, input: &'a TransactionInput) {
+        self.require_input(input);
+    }
 }
 
 // Pools

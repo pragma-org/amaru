@@ -718,7 +718,9 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                 // updated on every epoch boundary. This means that we must properly initialize the
                 // roots on startup, from the "stable" roots (last changed after last
                 // ratification), and all the currently pending proposals.
-                self.volatile.proposals_roots().cloned().unwrap_or(db.proposals_roots().map_err(StateError::Storage)?),
+                self.volatile
+                    .proposals_roots()
+                    .map_or_else(|| db.proposals_roots().map_err(StateError::Storage), |roots| Ok(roots.clone()))?,
                 self.governance_activity(),
                 &self.volatile,
                 db,
@@ -741,7 +743,9 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             let volatile = VolatileMempool::new(&self.volatile, previous_fragments.iter());
             ctx.into_validation_context(
                 UnresolvedInputPolicy::Reject,
-                self.volatile.proposals_roots().cloned().unwrap_or(db.proposals_roots().map_err(StateError::Storage)?),
+                self.volatile
+                    .proposals_roots()
+                    .map_or_else(|| db.proposals_roots().map_err(StateError::Storage), |roots| Ok(roots.clone()))?,
                 self.governance_activity(),
                 &volatile,
                 db,

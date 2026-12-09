@@ -1,0 +1,5 @@
+kind: Fixed
+body: configure RocksDB internal options and caches to save ~400MiB of RAM usage without sacrificing on read/write performances (and actually improve them by ~7-8%).
+time: 2026-12-09T19:57:36.526184+01:00
+custom:
+    Area: amaru-stores

@@ -15,11 +15,31 @@
 use std::path::PathBuf;
 
 use amaru_ouroboros_traits::StoreError;
-use rocksdb::{DB, Options};
+use rocksdb::{BlockBasedOptions, Cache, DB, Options};
 
 use crate::rocksdb::{RocksDbConfig, is_rocksdb_lock_error};
 
 pub(crate) const CONSENSUS_PREFIX_LEN: usize = 5;
+
+/// Dedicated LRU block cache for the live chain DB (recent headers, tip blocks, and SST indexes).
+pub const CHAIN_BLOCK_CACHE_BYTES: usize = 32 * 1024 * 1024;
+
+/// Memtable size per write buffer for the live chain DB.
+///
+/// Sized for worst-case block-fetch batches (`MAX_MISSING_BLOCKS_PER_BATCH` = 25 blocks × ~90 KiB
+/// max body ≈ 2.2 MiB plus headers/metadata overhead) with headroom to keep L0 flush and
+/// compaction write amplification low during catch-up sync. Revisit this value if
+/// `MAX_MISSING_BLOCKS_PER_BATCH` or the maximum block body size increases.
+pub const CHAIN_WRITE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum active + immutable memtables for the live chain DB.
+pub const CHAIN_MAX_WRITE_BUFFERS: i32 = 2;
+
+/// Bound SST file handles in RocksDB's TableCache for the live chain DB.
+pub const CHAIN_MAX_OPEN_FILES: i32 = 256;
+
+/// Bound SST file handles for read-only chain DB inspection handles.
+pub const CHAIN_READONLY_MAX_OPEN_FILES: i32 = 64;
 
 /// Current version of chain DB format expected by this code, as a simple number.
 /// Increment this number by 1 every time the "schema" is updated, eg. a new
@@ -36,11 +56,40 @@ pub(crate) const HEADER_PREFIX: [u8; CONSENSUS_PREFIX_LEN] = *b"heade";
 pub(crate) const NONCES_PREFIX: [u8; CONSENSUS_PREFIX_LEN] = *b"nonce";
 pub(crate) const OPCERT_PREFIX: [u8; CONSENSUS_PREFIX_LEN] = *b"ocert";
 
+/// Configure RocksDB options for the live read-write chain DB.
+pub(crate) fn chain_live_opts(config: &RocksDbConfig) -> Options {
+    let mut opts: Options = config.into();
+    opts.set_prefix_extractor(rocksdb::SliceTransform::create_fixed_prefix(CONSENSUS_PREFIX_LEN));
+    opts.set_write_buffer_size(CHAIN_WRITE_BUFFER_BYTES);
+    opts.set_max_write_buffer_number(CHAIN_MAX_WRITE_BUFFERS);
+    opts.set_max_open_files(CHAIN_MAX_OPEN_FILES);
+
+    let cache = Cache::new_lru_cache(CHAIN_BLOCK_CACHE_BYTES);
+    let mut block_opts = BlockBasedOptions::default();
+    block_opts.set_block_cache(&cache);
+    block_opts.set_cache_index_and_filter_blocks(true);
+    block_opts.set_pin_l0_filter_and_index_blocks_in_cache(true);
+    opts.set_block_based_table_factory(&block_opts);
+    opts
+}
+
+/// Configure RocksDB options for read-only chain DB inspection handles (no block cache).
+pub(crate) fn chain_readonly_opts(config: &RocksDbConfig) -> Options {
+    let mut opts: Options = config.into();
+    opts.set_prefix_extractor(rocksdb::SliceTransform::create_fixed_prefix(CONSENSUS_PREFIX_LEN));
+    opts.set_max_open_files(CHAIN_READONLY_MAX_OPEN_FILES);
+
+    let mut block_opts = BlockBasedOptions::default();
+    block_opts.disable_cache();
+    opts.set_block_based_table_factory(&block_opts);
+    opts
+}
+
 /// Open a Chain DB for reading and writing.
 /// The DB _must_ exist otherwise the function will return an error.
 pub fn open_db(config: &RocksDbConfig) -> Result<(PathBuf, DB), StoreError> {
     let basedir = config.dir.clone();
-    let mut opts: Options = config.into();
+    let mut opts = chain_live_opts(config);
     opts.create_if_missing(false);
     let db = do_open_rocks_db(&basedir, opts)?;
     Ok((basedir, db))
@@ -50,14 +99,13 @@ pub fn open_db(config: &RocksDbConfig) -> Result<(PathBuf, DB), StoreError> {
 /// The DB _may_ exist, if it does not it will be created.
 pub fn open_or_create_db(config: &RocksDbConfig) -> Result<(PathBuf, DB), StoreError> {
     let basedir = config.dir.clone();
-    let mut opts: Options = config.into();
+    let mut opts = chain_live_opts(config);
     opts.create_if_missing(true);
     let db = do_open_rocks_db(&basedir, opts)?;
     Ok((basedir, db))
 }
 
-fn do_open_rocks_db(basedir: &PathBuf, mut opts: Options) -> Result<DB, StoreError> {
-    opts.set_prefix_extractor(rocksdb::SliceTransform::create_fixed_prefix(CONSENSUS_PREFIX_LEN));
+fn do_open_rocks_db(basedir: &PathBuf, opts: Options) -> Result<DB, StoreError> {
     let db = DB::open(&opts, basedir).map_err(|error| {
         if is_rocksdb_lock_error(error.as_ref()) {
             StoreError::Locked { path: basedir.clone() }
