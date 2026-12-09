@@ -50,14 +50,12 @@ use crate::{
         test_utils::{
             Logs, SimulationRunMode, StartTimes, TraceMatch, run_simulation_with, start_in_era, tm_external_effect,
         },
+        track_peers::LEDGER_RECHECK_INTERVAL,
     },
 };
 
 /// Matches `run_simulation` initial clock (+10s) for schedule id expectations.
 pub const SIM_INITIAL_CLOCK_SECS: u64 = 10;
-
-/// Ledger recheck poll interval used by the stage (`LEDGER_RECHECK_INTERVAL`).
-pub const LEDGER_RECHECK_INTERVAL: Duration = Duration::from_millis(200);
 
 pub fn ledger_recheck_schedule_id() -> ScheduleId {
     let when = Instant::at_offset(
