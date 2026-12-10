@@ -18,10 +18,10 @@ use itertools::Itertools;
 use thiserror::Error;
 
 use crate::{
-    BorrowedScript, Certificate, EraHistory, EraHistoryError, GlobalParameters, HasScriptHash, Hash, Lovelace,
-    MemoizedTransactionOutput, OutputReference, PlutusDatums, PlutusMint, PlutusRedeemers, PlutusVotes,
-    PlutusWithdrawals, Proposal, RedeemerEntry, RedeemerKey, ScriptContext, ScriptPurpose, Set, TimeRange,
-    TransactionBody, TransactionId, TransactionInput, Utxos, WitnessSet,
+    BorrowedScript, Certificate, EraHistoryError, HasScriptHash, Hash, Lovelace, MemoizedTransactionOutput,
+    OutputReference, PlutusDatums, PlutusMint, PlutusRedeemers, PlutusVotes, PlutusWithdrawals, Proposal,
+    RedeemerEntry, RedeemerKey, ScriptContext, ScriptPurpose, Set, TimeRange, TransactionBody, TransactionId,
+    TransactionInput, Utxos, WitnessSet,
     size::{KEY, SCRIPT},
 };
 
@@ -89,9 +89,7 @@ impl<'a> TxInfo<'a> {
         witness_set: &'a WitnessSet,
         tx_id: TransactionId,
         utxos: &'a Utxos,
-        slot: &crate::Slot,
-        era_history: &EraHistory,
-        global_parameters: &GlobalParameters,
+        valid_range: TimeRange,
     ) -> Result<Self, TxInfoTranslationError> {
         let mut scripts: BTreeMap<Hash<SCRIPT>, BorrowedScript<'_>> = BTreeMap::new();
         let inputs = Self::translate_inputs(&tx.inputs, utxos, &mut scripts)?;
@@ -110,9 +108,6 @@ impl<'a> TxInfo<'a> {
             tx.certificates.as_ref().map(|set| set.iter().collect()).unwrap_or_default();
 
         let withdrawals = tx.withdrawals.as_ref().map(PlutusWithdrawals::from).unwrap_or_default();
-
-        let valid_range =
-            TimeRange::new(tx.validity_interval_start, tx.validity_interval_end, slot, era_history, global_parameters)?;
 
         let signatories =
             tx.required_signers.as_ref().map(|hashes| hashes.iter().copied().collect()).unwrap_or_default();

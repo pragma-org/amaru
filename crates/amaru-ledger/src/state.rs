@@ -778,6 +778,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             self.global_parameters(),
             self.guardrail_script(),
             TransactionPointer { slot, transaction_index: 0 },
+            self.tip().slot(),
             transaction.tx_ref(),
             mode,
         )
@@ -851,6 +852,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                 self.era_history(),
                 self.global_parameters(),
                 self.guardrail_script(),
+                self.tip().slot(),
                 block,
             )?;
 

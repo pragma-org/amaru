@@ -142,12 +142,7 @@ where
     fail_on_tx_size_too_large(transaction.len(), protocol_parameters)?;
     span.record(PHASE_ONE::FIELD_PREFLIGHT_MICROS, elapsed_and_reset(&mut meter));
 
-    validity_interval::execute(
-        transaction_body.validity_interval(),
-        transaction.witnesses.redeemer.is_some(),
-        era_history,
-        pointer.slot,
-    )?;
+    validity_interval::execute(transaction_body.validity_interval(), pointer.slot)?;
     span.record(PHASE_ONE::FIELD_VALIDITY_INTERVAL_MICROS, elapsed_and_reset(&mut meter));
 
     metadata::execute(arena_pool, &transaction_body, transaction.auxiliary_data, protocol_parameters.protocol_version)?;
@@ -279,7 +274,7 @@ where
     let _guard = span.enter();
     let mut meter = Instant::now();
 
-    let Environment { arena_pool, protocol_parameters, era_history, pointer, .. } = *environment;
+    let Environment { arena_pool, protocol_parameters, pointer, .. } = *environment;
     let mut transaction_body = transaction.body.clone();
     let transaction_id = transaction_body.tx_id();
 
@@ -289,12 +284,7 @@ where
     fail_on_tx_size_too_large(transaction.len(), protocol_parameters)?;
     span.record(PHASE_ONE::FIELD_PREFLIGHT_MICROS, elapsed_and_reset(&mut meter));
 
-    validity_interval::execute(
-        transaction_body.validity_interval(),
-        transaction.witnesses.redeemer.is_some(),
-        era_history,
-        pointer.slot,
-    )?;
+    validity_interval::execute(transaction_body.validity_interval(), pointer.slot)?;
     span.record(PHASE_ONE::FIELD_VALIDITY_INTERVAL_MICROS, elapsed_and_reset(&mut meter));
 
     metadata::execute(arena_pool, &transaction_body, transaction.auxiliary_data, protocol_parameters.protocol_version)?;

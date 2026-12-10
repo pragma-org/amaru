@@ -503,8 +503,8 @@ mod tests {
     use std::ops::Deref;
 
     use amaru_kernel::{
-        KeyValuePairs, PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS, Set, Transaction, UnitRationalNumber, cbor,
-        to_cbor,
+        KeyValuePairs, PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS, Set, TimeRange, Transaction, UnitRationalNumber,
+        cbor, to_cbor,
     };
     use test_case::test_case;
 
@@ -537,10 +537,15 @@ mod tests {
             &transaction.witnesses,
             transaction.tx_id(),
             &utxos,
-            &0.into(),
-            // These should probably be encoded in the TestVector itself
-            &PREPROD_ERA_HISTORY,
-            &PREPROD_GLOBAL_PARAMETERS,
+            TimeRange::new(
+                transaction.body.validity_interval_start,
+                transaction.body.validity_interval_end,
+                &0.into(),
+                // TODO: These should probably be encoded in the TestVector itself
+                &PREPROD_ERA_HISTORY,
+                &PREPROD_GLOBAL_PARAMETERS,
+            )
+            .unwrap(),
         )
         .unwrap();
 

@@ -348,6 +348,7 @@ pub mod tests {
                 global_parameters,
                 decoded.constitution.guardrail_script,
                 pointer,
+                pointer.slot,
                 tx.tx_ref(),
                 ValidationMode::FullValidation,
             )
