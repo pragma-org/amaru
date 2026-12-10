@@ -99,14 +99,104 @@ note = "Native scripts with guards (variant 6) are not supported yet. Remove thi
 [[acknowledged]]
 corpus = "dijkstra"
 rule = "block"
+class = "decode: decode error: CBOR array length mismatch: expected 10 got 11"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block"
 class = "decode: decode error: unexpected variant id for native script"
 note = "Native scripts with guards (variant 6) are not supported yet. Remove this entry when they decode."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block"
+class = "decode: unexpected type array: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block"
+class = "decode: unexpected type null: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-body"
+class = "decode: decode error: CBOR array length mismatch: expected 10 got 11"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
 
 [[acknowledged]]
 corpus = "dijkstra"
 rule = "block-body"
 class = "decode: decode error: unexpected variant id for native script"
 note = "Native scripts with guards (variant 6) are not supported yet. Remove this entry when they decode."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-body"
+class = "decode: unexpected type array: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-body"
+class = "decode: unexpected type null: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-transaction"
+class = "decode: decode error: CBOR array length mismatch: expected 10 got 11"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-transaction"
+class = "decode: unexpected type array: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-transaction"
+class = "decode: unexpected type null: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "certificate"
+class = "decode: decode error: CBOR array length mismatch: expected 10 got 11"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "certificate"
+class = "decode: unexpected type array: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "certificate"
+class = "decode: unexpected type null: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "certificates"
+class = "decode: decode error: CBOR array length mismatch: expected 10 got 11"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "certificates"
+class = "decode: unexpected type array: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "certificates"
+class = "decode: unexpected type null: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
 
 [[acknowledged]]
 corpus = "dijkstra"
@@ -119,6 +209,24 @@ corpus = "dijkstra"
 rule = "script"
 class = "decode: decode error: unexpected variant id for native script"
 note = "Native scripts with guards (variant 6) are not supported yet. Remove this entry when they decode."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "transaction-body"
+class = "decode: decode error: CBOR array length mismatch: expected 10 got 11"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "transaction-body"
+class = "decode: unexpected type array: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "transaction-body"
+class = "decode: unexpected type null: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
 
 [[acknowledged]]
 corpus = "dijkstra"
