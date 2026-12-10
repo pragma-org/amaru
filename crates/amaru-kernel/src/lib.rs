@@ -55,6 +55,7 @@ pub use data_structures::{
     set::{IntoSetError, Set},
     sorted_pairs::SortedPairs,
     vec_set::{IntoVecSetError, VecSet},
+    witness_vec::WitnessVec,
 };
 
 pub mod cbor {

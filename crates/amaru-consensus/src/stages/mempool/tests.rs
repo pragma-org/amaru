@@ -18,7 +18,7 @@ use std::sync::{
 };
 
 use amaru_kernel::{
-    HasTransactionId, NonEmptyVec, Transaction, VerificationKeyWitness, WitnessSet,
+    HasTransactionId, Transaction, VerificationKeyWitness, WitnessSet, WitnessVec,
     cbor::{WithOriginalBytes, WithSize},
     to_cbor,
 };
@@ -221,7 +221,8 @@ fn an_invalid_transaction_does_not_reject_the_same_body_with_other_witnesses() {
                 .into_inner()
                 .verification_key_witness
                 .as_ref()
-                .map(|witnesses| witnesses.first().signature);
+                .and_then(|witnesses| witnesses.first())
+                .map(|witness| witness.signature);
             if signature == Some([0xAA; 64].into()) {
                 Err(anyhow::anyhow!("invalid witness").into())
             } else {
@@ -303,7 +304,7 @@ pub fn make_insert_batch_example() -> TestPrep {
 fn create_transaction_with_signature(input_index: u16, signature: u8) -> WithOriginalBytes<Transaction> {
     let witness = VerificationKeyWitness { verification_key: [0; 32].into(), signature: [signature; 64].into() };
     let witnesses = WithSize::new(
-        WitnessSet { verification_key_witness: Some(NonEmptyVec::singleton(witness)), ..WitnessSet::default() },
+        WitnessSet { verification_key_witness: Some(WitnessVec::singleton(witness)), ..WitnessSet::default() },
         1,
     );
     (*create_transaction(input_index)).clone().set_witnesses(witnesses).into()
