@@ -19,7 +19,7 @@ use std::{
 
 use anyhow::Context;
 
-use crate::{TestConfiguration, TestKey, TestResults, check_commit, dataset_commit};
+use crate::{Column, TestConfiguration, TestKey, TestResults, check_commit, dataset_commit};
 
 /// Report the results of a test run to both JSON (if configured) and the console.
 pub fn report(test_configuration: &TestConfiguration, test_results: &TestResults) -> anyhow::Result<()> {
@@ -111,15 +111,24 @@ fn print_summary(test_configuration: &TestConfiguration, test_results: &TestResu
     let generated_total = totals.generated_total;
     let generated_decoded_reencoded_actual = totals.generated_decoded_reencoded_actual;
     let generated_decoded_reencoded_expected = totals.generated_decoded_reencoded_expected;
-    let check_generated_decoded_reencoded =
-        check(generated_decoded_reencoded_actual, generated_decoded_reencoded_expected);
+    let check_generated_decoded_reencoded = test_results.mark(
+        None,
+        Column::Decoded,
+        generated_decoded_reencoded_actual,
+        generated_decoded_reencoded_expected,
+    );
     let generated_must_be_rejected_actual = totals.generated_must_be_rejected_actual;
     let generated_must_be_rejected_expected = totals.generated_must_be_rejected_expected;
-    let check_generated_must_be_rejected =
-        check(generated_must_be_rejected_actual, generated_must_be_rejected_expected);
+    let check_generated_must_be_rejected = test_results.mark(
+        None,
+        Column::Rejected,
+        generated_must_be_rejected_actual,
+        generated_must_be_rejected_expected,
+    );
     let zap_must_be_rejected_actual = totals.zap_must_be_rejected_actual;
     let zap_must_be_rejected_expected = totals.zap_must_be_rejected_expected;
-    let check_zap_must_be_rejected = check(zap_must_be_rejected_actual, zap_must_be_rejected_expected);
+    let check_zap_must_be_rejected =
+        test_results.mark(None, Column::Zapped, zap_must_be_rejected_actual, zap_must_be_rejected_expected);
 
     eprintln!();
     eprintln!("----------------------------------------------------------------------------");
@@ -173,9 +182,36 @@ pub fn report_by_rule(test_results: &TestResults) {
     for (rule, t) in &test_results.per_rule {
         eprintln!(
             "{rule:<rule_column$}  {}  {}  {}",
-            counts(t.generated_decoded_reencoded_actual, t.generated_decoded_reencoded_expected),
-            counts(t.generated_must_be_rejected_actual, t.generated_must_be_rejected_expected),
-            counts(t.zap_must_be_rejected_actual, t.zap_must_be_rejected_expected)
+            counts(
+                test_results.mark(
+                    Some(rule),
+                    Column::Decoded,
+                    t.generated_decoded_reencoded_actual,
+                    t.generated_decoded_reencoded_expected
+                ),
+                t.generated_decoded_reencoded_actual,
+                t.generated_decoded_reencoded_expected
+            ),
+            counts(
+                test_results.mark(
+                    Some(rule),
+                    Column::Rejected,
+                    t.generated_must_be_rejected_actual,
+                    t.generated_must_be_rejected_expected
+                ),
+                t.generated_must_be_rejected_actual,
+                t.generated_must_be_rejected_expected
+            ),
+            counts(
+                test_results.mark(
+                    Some(rule),
+                    Column::Zapped,
+                    t.zap_must_be_rejected_actual,
+                    t.zap_must_be_rejected_expected
+                ),
+                t.zap_must_be_rejected_actual,
+                t.zap_must_be_rejected_expected
+            )
         );
     }
 }
@@ -188,8 +224,8 @@ const RULE_HEADER: &str = "rule";
 const COUNT_COLUMN: usize = 14;
 
 /// One `actual/expected ✅` cell of the by-rule table, padded so that every cell is the same width.
-fn counts(actual: usize, expected: usize) -> String {
-    format!("{actual:>5}/{expected:<5} {}", check(actual, expected))
+fn counts(mark: &str, actual: usize, expected: usize) -> String {
+    format!("{actual:>5}/{expected:<5} {mark}")
 }
 
 /// The file the run writes its results to, named the way the dataset names a report of its own.
@@ -247,11 +283,6 @@ fn implementation_commit() -> anyhow::Result<String> {
         anyhow::bail!("git rev-parse HEAD failed: {}", String::from_utf8_lossy(&output.stderr).trim());
     }
     check_commit(String::from_utf8(output.stdout)?.trim())
-}
-
-/// Print a checkmark if the actual count matches the expected count, otherwise print a cross.
-fn check(actual: usize, expected: usize) -> &'static str {
-    if actual == expected { "✅" } else { "❌" }
 }
 
 /// Collapse a decode error into a class label so identical defects group together.
