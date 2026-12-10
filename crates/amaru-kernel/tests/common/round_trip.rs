@@ -18,7 +18,7 @@ use amaru_kernel::{
     Block, ConwayBlock, ProtocolVersion, TransactionIndex,
     cbor::{self, data::Type},
 };
-use amaru_minicbor_extra::{from_cbor_no_leftovers, from_cbor_no_leftovers_with, to_cbor, to_cbor_with};
+use amaru_minicbor_extra::{from_cbor_no_leftovers_with, to_cbor_with};
 
 use crate::AUXILIARY_DATA_IN_BLOCK;
 
@@ -32,15 +32,6 @@ where
     let mut version = version;
     let value: T = from_cbor_no_leftovers_with(bytes, &mut version)?;
     Ok(to_cbor_with(&value, &mut version))
-}
-
-/// Decode a sample and re-encode it, for a type whose codec takes no context.
-pub fn round_trip_without_context<T>(bytes: &[u8], _version: ProtocolVersion) -> Result<Vec<u8>, cbor::decode::Error>
-where
-    T: for<'b> cbor::Decode<'b, ()> + cbor::Encode<()>,
-{
-    let value: T = from_cbor_no_leftovers(bytes)?;
-    Ok(to_cbor(&value))
 }
 
 /// Decode a block and re-encode it, writing its auxiliary data entries in the order of the sample.
