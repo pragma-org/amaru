@@ -281,3 +281,51 @@ corpus = "dijkstra"
 rule = "transaction-body"
 class = "decode: decode error: unrecognised field key: 24"
 note = "Required top-level guards (key 24 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block"
+class = "decode: unexpected type array: expected bytes (definite length)"
+note = "Guards given as credentials (key 14 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block"
+class = "decode: unexpected type indefinite array: expected bytes (definite length)"
+note = "Guards given as credentials (key 14 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-body"
+class = "decode: unexpected type array: expected bytes (definite length)"
+note = "Guards given as credentials (key 14 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-body"
+class = "decode: unexpected type indefinite array: expected bytes (definite length)"
+note = "Guards given as credentials (key 14 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-transaction"
+class = "decode: unexpected type array: expected bytes (definite length)"
+note = "Guards given as credentials (key 14 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-transaction"
+class = "decode: unexpected type indefinite array: expected bytes (definite length)"
+note = "Guards given as credentials (key 14 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "transaction-body"
+class = "decode: unexpected type array: expected bytes (definite length)"
+note = "Guards given as credentials (key 14 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "transaction-body"
+class = "decode: unexpected type indefinite array: expected bytes (definite length)"
+note = "Guards given as credentials (key 14 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
