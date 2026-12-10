@@ -25,3 +25,4 @@ pub mod non_zero_duration;
 pub mod set;
 pub mod sorted_pairs;
 pub mod vec_set;
+pub mod witness_vec;

@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use crate::{
-    BootstrapWitness, NativeScript, NonEmptyUniqueVec, NonEmptyVec, PlutusDataSet, PlutusScript, Redeemers,
-    VerificationKeyWitness, cbor,
+    BootstrapWitness, NativeScript, NonEmptyUniqueVec, PlutusDataSet, PlutusScript, Redeemers, VerificationKeyWitness,
+    WitnessVec, cbor,
 };
 
 /// FIXME(cbor): Accidentally not a set
@@ -37,16 +37,16 @@ use crate::{
 #[cbor(map)]
 pub struct WitnessSet {
     #[n(0)]
-    pub verification_key_witness: Option<NonEmptyVec<VerificationKeyWitness>>,
+    pub verification_key_witness: Option<WitnessVec<VerificationKeyWitness>>,
 
     #[n(1)]
-    pub native_script: Option<NonEmptyVec<NativeScript>>,
+    pub native_script: Option<WitnessVec<NativeScript>>,
 
     /// FIXME(cbor): Accidentally not a set
     ///
     /// See note on verification_key_witness.
     #[n(2)]
-    pub bootstrap_witness: Option<NonEmptyVec<BootstrapWitness>>,
+    pub bootstrap_witness: Option<WitnessVec<BootstrapWitness>>,
 
     #[n(3)]
     pub plutus_v1_script: Option<NonEmptyUniqueVec<PlutusScript<1>>>,
@@ -97,7 +97,11 @@ mod tests {
     use test_case::test_case;
 
     use super::WitnessSet;
-    use crate::{cbor, from_cbor_no_leftovers, to_cbor};
+    use crate::{
+        cbor, from_cbor_no_leftovers,
+        protocol_version::{PROTOCOL_VERSION_11, PROTOCOL_VERSION_12},
+        to_cbor,
+    };
 
     const KEY: &str = "0000000000000000000000000000000000000000000000000000000000000000";
     const SIGNATURE: &str = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
@@ -143,6 +147,28 @@ mod tests {
     #[test_case("a20481182a186380"                => matches Err(_) ; "a known key and an unknown one")]
     fn decode_rejects_unknown_and_duplicate_keys(input: &str) -> Result<WitnessSet, cbor::decode::Error> {
         from_cbor_no_leftovers(&hex::decode(input).unwrap())
+    }
+
+    /// The ledger changed how it reads the verification key, native script and bootstrap witnesses in protocol
+    /// version 12: a repeated element is refused, and an empty set is accepted.
+    #[test_case("a102d9010280", PROTOCOL_VERSION_11 => matches Err(_) ; "an empty bootstrap set before v12")]
+    #[test_case("a102d9010280", PROTOCOL_VERSION_12 => matches Ok(_)  ; "an empty bootstrap set from v12")]
+    #[test_case("a100d9010280", PROTOCOL_VERSION_12 => matches Ok(_)  ; "an empty verification key set from v12")]
+    fn witnesses_sets_before_and_from_protocol_version_12(
+        input: &str,
+        mut version: crate::ProtocolVersion,
+    ) -> Result<WitnessSet, cbor::decode::Error> {
+        cbor::from_cbor_no_leftovers_with(&hex::decode(input.replace(' ', "")).unwrap(), &mut version)
+    }
+
+    #[test_case(PROTOCOL_VERSION_11 => matches Ok(_)  ; "a repeated witness before v12")]
+    #[test_case(PROTOCOL_VERSION_12 => matches Err(_) ; "a repeated witness from v12")]
+    fn repeated_witnesses_are_refused_from_protocol_version_12(
+        mut version: crate::ProtocolVersion,
+    ) -> Result<WitnessSet, cbor::decode::Error> {
+        let witness = format!("825820{KEY}5840{SIGNATURE}");
+        let input = format!("a10082{witness}{witness}");
+        cbor::from_cbor_no_leftovers_with(&hex::decode(input).unwrap(), &mut version)
     }
 
     /// The ledger reads the scripts of one language into a map keyed by script hash, and fails on a repeated script.
