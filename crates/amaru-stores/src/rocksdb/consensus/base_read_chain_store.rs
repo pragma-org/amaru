@@ -24,8 +24,9 @@ use rocksdb::{DBPinnableSlice, Direction, IteratorMode, PrefixRange, ReadOptions
 use crate::rocksdb::consensus::{
     DbOps, OPCERT_PREFIX, RocksDBStore,
     util::{
-        ANCHOR_PREFIX, BEST_CHAIN_PREFIX, BLOCK_METADATA_PREFIX, BLOCK_PREFIX, CHAIN_PREFIX, CHILD_PREFIX,
-        CONSENSUS_PREFIX_LEN, HEADER_PREFIX, HISTORICAL_BLOCK_PREFIX, NONCES_PREFIX, historical_block_key,
+        ANCHOR_PREFIX, BEST_CHAIN_PREFIX, BLOCK_PREFIX, CHAIN_PREFIX, CHILD_PREFIX, CONSENSUS_PREFIX_LEN,
+        HEADER_PREFIX, HISTORICAL_BLOCK_PREFIX, NONCES_PREFIX, block_metadata_key, decode_historical_point,
+        historical_block_key,
     },
 };
 
@@ -118,14 +119,14 @@ where
         }
     }
 
-    fn find_historical_intersect(&self, point: Point) -> Result<Option<Point>, StoreError> {
-        let key = historical_block_key(point.slot());
+    fn find_historical_intersect(&self, point: NetworkPoint) -> Result<Option<Point>, StoreError> {
+        let NetworkPoint::Specific(slot, _) = point else { return Ok(None) };
+        let key = historical_block_key(slot);
         let Some(bytes) = self.db.get_pinned(&key, ReadOptions::default())? else {
             return Ok(None);
         };
         self.historical_slot(&key, &bytes)?
-            .into_iter()
-            .find(|(stored, _)| point.matches_network_point(*stored))
+            .find(|(stored, _)| *stored == point)
             .map(|(stored, _)| self.read_historical_header(stored).map(|(point, _)| point))
             .transpose()
     }
@@ -135,38 +136,27 @@ where
         opts.set_iterate_range(PrefixRange(HISTORICAL_BLOCK_PREFIX));
         let start = historical_block_key(pointer.slot_or_default());
         let from_origin = pointer == Point::Origin;
-        let mut slots = self
-            .db
-            .iterator_opt(IteratorMode::From(&start, Direction::Forward), opts)
-            .map(|entry| entry.map_err(|error| StoreError::ReadError { error: error.to_string() }));
-        let Some((key, value)) = slots.next().transpose()? else {
-            return Ok(None);
-        };
-        if !from_origin && key.as_ref() != start.as_slice() {
-            return Ok(None);
-        }
-        let first_slot = self.historical_slot(&key, &value)?;
-        if !from_origin && !first_slot.iter().any(|(point, _)| point.hash() == pointer.hash()) {
-            return Ok(None);
-        }
-
         let parent = (!from_origin).then_some(pointer.hash());
-        let successor =
-            |points: Vec<_>| points.into_iter().find_map(|(point, previous)| (previous == parent).then_some(point));
-        let next = match successor(first_slot) {
-            next @ Some(_) => next,
-            None => {
-                let Some((key, value)) = slots.next().transpose()? else {
-                    return Ok(None);
-                };
-                successor(self.historical_slot(&key, &value)?)
+        let slots = self.db.iterator_opt(IteratorMode::From(&start, Direction::Forward), opts);
+        // A successor is either in the pointer's slot (Byron) or in the next indexed slot.
+        for (index, entry) in slots.take(2).enumerate() {
+            let (key, value) = entry.map_err(|error| StoreError::ReadError { error: error.to_string() })?;
+            let check_pointer = index == 0 && !from_origin;
+            if check_pointer && key.as_ref() != start.as_slice() {
+                return Ok(None);
             }
-        };
-        match next {
-            Some(point) => self.read_historical_header(point).map(Some),
-            None if from_origin => Ok(None),
-            None => Err(StoreError::ReadError { error: format!("missing historical successor of {pointer}") }),
+            let mut points = self.historical_slot(&key, &value)?;
+            if check_pointer && !points.clone().any(|(point, _)| point.hash() == pointer.hash()) {
+                return Ok(None);
+            }
+            if let Some((point, _)) = points.find(|(_, previous)| *previous == parent) {
+                return self.read_historical_header(point).map(Some);
+            }
+            if index == 1 && !from_origin {
+                return Err(StoreError::ReadError { error: format!("missing historical successor of {pointer}") });
+            }
         }
+        Ok(None)
     }
 
     fn load_block(&self, hash: &HeaderHash) -> Result<Option<RawBlock>, StoreError> {
@@ -266,29 +256,31 @@ where
 
 impl<T: DbOps + Send + Sync> RocksDBStore<T> {
     /// Recover both a boundary block and a regular block when they share an indexed slot.
-    fn historical_slot(&self, key: &[u8], bytes: &[u8]) -> Result<Vec<(NetworkPoint, Option<HeaderHash>)>, StoreError> {
-        let Some(NetworkPoint::Specific(slot, mut hash)) = from_cbor(bytes) else {
+    fn historical_slot(
+        &self,
+        key: &[u8],
+        bytes: &[u8],
+    ) -> Result<impl Iterator<Item = (NetworkPoint, Option<HeaderHash>)> + Clone, StoreError> {
+        let NetworkPoint::Specific(slot, mut hash) = decode_historical_point(bytes)? else {
             return Err(StoreError::ReadError { error: "invalid historical block point".into() });
         };
         if key != historical_block_key(slot) {
             return Err(StoreError::ReadError { error: "historical index slot mismatch".into() });
         }
-        let mut points = Vec::new();
-        // A slot contains at most a Byron boundary block and its regular successor.
-        for index in 0..=2 {
+        let mut points = [None; 2];
+        for index in 0..=points.len() {
             let Some((stored_slot, parent)) = self.read_block_metadata(&hash)? else { break };
             if stored_slot != slot {
                 break;
             }
-            if index == 2 {
+            let Some(point) = points.get_mut(index) else {
                 return Err(StoreError::ReadError { error: "more than two historical blocks at one slot".into() });
-            }
-            points.push((NetworkPoint::Specific(slot, hash), parent));
+            };
+            *point = Some((NetworkPoint::Specific(slot, hash), parent));
             let Some(parent) = parent else { break };
             hash = parent;
         }
-        points.reverse();
-        Ok(points)
+        Ok(points.into_iter().rev().flatten())
     }
 
     fn pinned_block(&self, hash: &HeaderHash) -> Result<Option<DBPinnableSlice<'_>>, StoreError> {
@@ -322,7 +314,7 @@ impl<T: DbOps + Send + Sync> RocksDBStore<T> {
         hash: &HeaderHash,
     ) -> Result<Option<(Slot, Option<HeaderHash>)>, StoreError> {
         self.db
-            .get_pinned(&[&BLOCK_METADATA_PREFIX[..], &hash[..]].concat(), ReadOptions::default())?
+            .get_pinned(&block_metadata_key(hash), ReadOptions::default())?
             .map(|bytes| {
                 from_cbor(bytes.as_ref())
                     .ok_or_else(|| StoreError::ReadError { error: format!("invalid block metadata for {hash}") })

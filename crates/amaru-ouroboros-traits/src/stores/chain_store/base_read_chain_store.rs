@@ -24,10 +24,14 @@ pub trait BaseReadChainStore: Send + Sync {
 
     /// Find an intersection in imported immutable history, without changing consensus membership.
     /// The input slot and hash identify the block. The returned height comes from its header.
-    fn find_historical_intersect(&self, point: Point) -> Result<Option<Point>, StoreError>;
+    fn find_historical_intersect(&self, _point: NetworkPoint) -> Result<Option<Point>, StoreError> {
+        Ok(None)
+    }
 
     /// Serve the successor of an immutable-history pointer, or return `None` if it is not in history.
-    fn next_historical_header(&self, pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError>;
+    fn next_historical_header(&self, _pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError> {
+        Ok(None)
+    }
 
     fn load_header_with_validity(&self, hash: &HeaderHash) -> Option<(Header, Option<bool>)>;
 
@@ -64,7 +68,7 @@ pub trait BaseReadChainStore: Send + Sync {
     fn next_best_chain(&self, point: &Point) -> Option<Point>;
 
     /// Load stored block bytes without decoding or checking their integrity.
-    /// Callers requiring integrity checks must use [`crate::block_addressed_by`] before processing them.
+    /// Use [`crate::decode_block_addressed_by`] to check the header and body hashes when decoding for the ledger.
     fn load_block(&self, hash: &HeaderHash) -> Result<Option<RawBlock>, StoreError>;
 
     fn has_block(&self, hash: &HeaderHash) -> Result<bool, StoreError>;
@@ -91,7 +95,7 @@ impl BaseReadChainStore for Box<dyn BaseReadChainStore + '_> {
         self.as_ref().load_header(hash)
     }
 
-    fn find_historical_intersect(&self, point: Point) -> Result<Option<Point>, StoreError> {
+    fn find_historical_intersect(&self, point: NetworkPoint) -> Result<Option<Point>, StoreError> {
         self.as_ref().find_historical_intersect(point)
     }
 

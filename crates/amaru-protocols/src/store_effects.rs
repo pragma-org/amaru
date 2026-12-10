@@ -1226,10 +1226,10 @@ impl ExternalEffectAPI for GetBlockPointsRangeEffect {
             let snapshot = store.snapshot();
             let resolve = |point: NetworkPoint| match snapshot
                 .load_point(&point.hash())
-                .filter(|stored| stored.matches_network_point(point))
+                .filter(|stored| stored.to_network_point() == point)
             {
                 Some(stored) => Ok(Some(stored)),
-                None => snapshot.find_historical_intersect(point.with_height(BlockHeight::from(0))),
+                None => snapshot.find_historical_intersect(point),
             };
             match (resolve(self.from)?, resolve(self.to)?) {
                 (Some(from), Some(to)) => block_points_page(&store, &from, &to, self.request),
@@ -1252,30 +1252,18 @@ fn block_points_page(
             collect_page(points, page_size, anchor)
         }
         RangeRequest::Next { page_size, anchor } => {
-            if let Some(page) = best_chain_page(store, from, to, page_size, anchor)? {
-                return Ok(page);
+            let read =
+                |end| collect_page(store.get_block_points_in_range_with_anchor(from, end, &anchor), page_size, anchor);
+            // A full immutable page needs no walk along the volatile chain.
+            if *from <= anchor && anchor < *to {
+                let page = read(&anchor)?;
+                if page.next.is_some() {
+                    return Ok(page);
+                }
             }
-            collect_page(store.get_block_points_in_range_with_anchor(from, to, &anchor), page_size, anchor)
+            read(to)
         }
     }
-}
-
-/// Return a full page of `page_size` points up to the anchor, if there is one.
-///
-/// The range is stopped at the anchor, so the part of the chain after the anchor is not walked. That part is
-/// needed only by the last pages of a range.
-fn best_chain_page(
-    store: &(impl ReadChainStore + ?Sized),
-    from: &Point,
-    to: &Point,
-    page_size: usize,
-    anchor: Point,
-) -> Result<Option<BlockPointsPage>, StoreError> {
-    if *from > anchor || *to <= anchor {
-        return Ok(None);
-    }
-    let page = collect_page(store.get_block_points_in_range_with_anchor(from, &anchor, &anchor), page_size, anchor)?;
-    Ok(page.next.is_some().then_some(page))
 }
 
 fn collect_page(

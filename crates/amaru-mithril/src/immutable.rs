@@ -22,17 +22,16 @@ use std::{
 };
 
 use amaru_kernel::{
-    EraName, Hasher, HeaderHash, NetworkName, NetworkPoint, Point, Slot,
-    cardano::header_content::{decode_header_prefix, decode_shelley_header_block_height, hash_header},
+    EraName, HeaderHash, NetworkName, NetworkPoint, Point, Slot,
+    cardano::raw_block::{
+        decode_header_prefix, decode_shelley_header_block_height, extract_block_tag_and_header, hash_header,
+    },
     cbor, extract_block_header_cbor, size,
 };
 use anyhow::{Context, Result as ImmutableResult};
 use mithril_cardano_node_internal_database::immutable_trio_names;
 
 const BYRON_EBB_TAG: u8 = 0;
-const BYRON_BLOCK_TAG: u8 = EraName::Byron as u8;
-const SHELLEY_BLOCK_TAG: u8 = EraName::Shelley as u8;
-const DIJKSTRA_BLOCK_TAG: u8 = EraName::Dijkstra as u8;
 const IMMUTABLE_EXTENSIONS: [&str; 3] = ["chunk", "primary", "secondary"];
 
 /// Number of regular slots per chunk in a uniform cardano-node immutable store.
@@ -45,23 +44,19 @@ const IMMUTABLE_EXTENSIONS: [&str; 3] = ["chunk", "primary", "secondary"];
 pub(crate) struct ImmutableChunkSize(NonZeroU64);
 
 impl ImmutableChunkSize {
-    /// Use the chunk size of the source database, in regular slots (excluding the EBB entry).
-    pub fn new(slots_per_chunk: u64) -> io::Result<Self> {
-        NonZeroU64::new(slots_per_chunk)
-            .map(Self)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "immutable chunk size must be nonzero"))
-    }
-
-    /// The standard cardano-node layout for a known network.
-    ///
-    /// Uses ten times the security parameter from the network's built-in global parameters.
-    /// For these networks, this matches the Byron genesis chunk layout. Custom networks must
-    /// supply their source database's layout via [`Self::new`].
+    /// The built-in network's chunk size, equal to its Byron epoch length.
     pub fn for_network(network: NetworkName) -> io::Result<Self> {
-        let slots_per_chunk = network.byron_epoch_slots().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, format!("immutable chunk size not known for network {network}"))
-        })?;
-        Self::new(slots_per_chunk)
+        network
+            .as_global_parameters()
+            .and_then(|parameters| parameters.consensus_security_param.checked_mul(10))
+            .and_then(NonZeroU64::new)
+            .map(Self)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("immutable chunk size not known for network {network}"),
+                )
+            })
     }
 
     /// The chunk containing an absolute slot, in any era.
@@ -109,26 +104,38 @@ impl IndexedBlock {
         chunk_size: ImmutableChunkSize,
         previous: Option<HeaderHash>,
     ) -> ImmutableResult<NetworkPoint> {
-        let (era, header_slot) = verify_historical_header(&self.bytes, self.index.hash, previous, chunk_size)?;
-        let slot = if era == BYRON_EBB_TAG {
-            anyhow::ensure!(
-                self.index.slot_or_epoch == self.chunk,
-                "EBB epoch {} does not match chunk {}",
-                self.index.slot_or_epoch,
-                self.chunk
-            );
-            chunk_size.first_slot(self.chunk)?
+        let (tag, header) = extract_block_tag_and_header(&self.bytes)?;
+        let era = EraName::from_header_variant(tag.saturating_sub(1)).context("unsupported historical block era")?;
+        let byron_tag = (era == EraName::Byron).then_some(tag);
+        let mut decoder = cbor::Decoder::new(header);
+        let (position, parent) = decode_header_prefix(&mut decoder, byron_tag.is_some())?;
+        let hash = self.index.hash;
+        let actual_hash = hash_header(header, byron_tag);
+        anyhow::ensure!(actual_hash == hash, "historical header hash mismatch: indexed {hash}, actual {actual_hash}");
+        if let Some(previous) = previous {
+            anyhow::ensure!(parent == Some(previous), "broken historical chain: expected parent {previous}");
+        }
+
+        let chunk = self.chunk;
+        let indexed = self.index.slot_or_epoch;
+        let boundary = tag == BYRON_EBB_TAG;
+        let slot = if boundary { chunk_size.first_slot(indexed)? } else { indexed.into() };
+        anyhow::ensure!(
+            chunk_size.chunk_for_slot(slot) == chunk,
+            "indexed slot {slot} does not belong to chunk {chunk} with layout {chunk_size:?}"
+        );
+        if let Some((_, header_slot)) = position {
+            anyhow::ensure!(slot == header_slot, "historical slot mismatch: indexed {slot}, header {header_slot}");
         } else {
-            let slot = Slot::from(self.index.slot_or_epoch);
+            // The index has already fixed the chunk and absolute slot.
+            let (epoch, relative_slot) = decode_byron_position(&mut decoder, boundary)?;
+            let indexed_offset = slot.as_u64() % chunk_size.0;
             anyhow::ensure!(
-                chunk_size.chunk_for_slot(slot) == self.chunk,
-                "indexed slot {slot} does not belong to chunk {} with layout {chunk_size:?}",
-                self.chunk
+                (epoch, relative_slot) == (chunk, indexed_offset),
+                "historical Byron slot mismatch: indexed epoch {chunk} slot {indexed_offset}, header epoch {epoch} slot {relative_slot}"
             );
-            slot
-        };
-        anyhow::ensure!(slot == header_slot, "historical slot mismatch: indexed {slot}, header {header_slot}");
-        Ok(NetworkPoint::Specific(slot, self.index.hash))
+        }
+        Ok(NetworkPoint::Specific(slot, hash))
     }
 }
 
@@ -185,43 +192,6 @@ pub(crate) fn verify_indexed_blocks(
     })
 }
 
-/// Verify the header hash and parent link and read its absolute slot without decoding the block body.
-fn verify_historical_header(
-    bytes: &[u8],
-    hash: HeaderHash,
-    previous: Option<HeaderHash>,
-    chunk_size: ImmutableChunkSize,
-) -> ImmutableResult<(u8, Slot)> {
-    let mut decoder = cbor::Decoder::new(bytes);
-    decoder.array()?;
-    let era = decoder.u8()?;
-    decoder.array()?;
-    let start = decoder.position();
-    decoder.skip()?;
-    let header = &bytes[start..decoder.position()];
-    let byron_tag = match era {
-        BYRON_EBB_TAG | BYRON_BLOCK_TAG => Some(era),
-        SHELLEY_BLOCK_TAG..=DIJKSTRA_BLOCK_TAG => None,
-        _ => anyhow::bail!("unsupported historical block era"),
-    };
-    let mut decoder = cbor::Decoder::new(header);
-    let (position, parent) = decode_header_prefix(&mut decoder, byron_tag.is_some())?;
-    let actual_hash = hash_header(header, byron_tag);
-    anyhow::ensure!(actual_hash == hash, "historical header hash mismatch: indexed {hash}, actual {actual_hash}");
-    if let Some(previous) = previous {
-        anyhow::ensure!(parent == Some(previous), "broken historical chain: expected parent {previous}");
-    }
-    let slot = if let Some((_, slot)) = position {
-        slot
-    } else {
-        let (epoch, relative_slot) = decode_byron_position(&mut decoder, era == BYRON_EBB_TAG)?;
-        anyhow::ensure!(relative_slot < chunk_size.0.get(), "invalid Byron slot in epoch {epoch}");
-        let first_slot = chunk_size.first_slot(epoch)?.as_u64();
-        Slot::from(first_slot.checked_add(relative_slot).context("Byron slot overflow")?)
-    };
-    Ok((era, slot))
-}
-
 /// Read the Byron epoch and slot-in-epoch from the header after the parent hash.
 fn decode_byron_position(
     decoder: &mut cbor::Decoder<'_>,
@@ -246,7 +216,7 @@ pub fn iter_immutable_blocks(
                 format!("failed to decode immutable block in chunk {} at offset {}", block.chunk, block.index.offset)
             })?
             .to_vec();
-        Ok(ImmutableBlock { hash: Hasher::<256>::hash(&header_cbor), header_cbor, raw_block: block.bytes })
+        Ok(ImmutableBlock { hash: hash_header(&header_cbor, None), header_cbor, raw_block: block.bytes })
     }))
 }
 
@@ -365,8 +335,7 @@ pub(crate) fn validated_download_boundary(
     resume_point: Point,
 ) -> ImmutableResult<u64> {
     let cache_boundary = validate_immutable_files(immutable_dir)?.map(|last_chunk| last_chunk.saturating_sub(1));
-    let resume_boundary =
-        ImmutableChunkSize::for_network(network)?.chunk_for_slot(resume_point.slot_or_default()).saturating_sub(1);
+    let resume_boundary = chunk_for_slot(network, resume_point.slot_or_default())?.saturating_sub(1);
     Ok(cache_boundary.map_or(resume_boundary, |boundary| boundary.min(resume_boundary)))
 }
 
@@ -438,21 +407,21 @@ pub fn first_missing_immutable_chunk(immutable_dir: &Path) -> Result<u64, io::Er
 }
 
 pub(crate) fn immutable_chunk_is_complete(immutable_dir: &Path, chunk: u64) -> io::Result<bool> {
-    immutable_trio_names(chunk).into_iter().try_fold(true, |complete, name| {
-        if !complete {
-            return Ok(false);
-        }
+    for name in immutable_trio_names(chunk) {
         let path = immutable_dir.join(name);
         match fs::metadata(&path) {
-            Ok(metadata) if metadata.is_file() => Ok(true),
-            Ok(_) => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("expected a regular file at {}", path.display()),
-            )),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error),
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("expected a regular file at {}", path.display()),
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
         }
-    })
+    }
+    Ok(true)
 }
 
 fn immutable_file_path(immutable_dir: &Path, chunk: u64, extension: &str) -> PathBuf {
@@ -502,7 +471,7 @@ fn parse_block_point(input: &[u8]) -> Result<Point, cbor::decode::Error> {
     let mut decoder = cbor::Decoder::new(header);
     let height = decode_shelley_header_block_height(&mut decoder)?;
     let slot = decoder.u64()?;
-    Ok(Point::Specific(slot.into(), Hasher::<256>::hash(header), height))
+    Ok(Point::Specific(slot.into(), hash_header(header, None), height))
 }
 
 #[cfg(test)]

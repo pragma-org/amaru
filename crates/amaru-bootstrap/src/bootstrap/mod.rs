@@ -43,6 +43,7 @@ use tokio::{
 pub use tokio_util::sync::CancellationToken as BootstrapCancellation;
 use zstd::Decoder as ZstdDecoder;
 
+pub use crate::progress::DownloadProgress;
 use crate::{
     aws::{ARCHIVE_EXTENSION, AnonymousS3Client, S3Config},
     cardano_node::tvar::{import_state_from_tvar, import_utxo_from_tvar},
@@ -672,46 +673,28 @@ pub fn import_historical_blocks(
     through: Point,
     observer: &dyn BootstrapObserver,
 ) -> anyhow::Result<()> {
-    historical_block_batches(blocks, through).try_for_each(|batch| {
-        let batch = batch?;
-        store.store_historical_blocks(&batch)?;
-        for (point, _, raw_block) in &batch {
-            observer.on_historical_block(point.hash(), raw_block);
-        }
-        Ok(())
-    })
-}
-
-fn historical_block_batches(
-    blocks: impl IntoIterator<Item = anyhow::Result<(NetworkPoint, Vec<u8>)>>,
-    through: Point,
-) -> impl Iterator<Item = anyhow::Result<Vec<(NetworkPoint, Option<HeaderHash>, RawBlock)>>> {
     const BATCH_BYTES: usize = 8 * 1024 * 1024;
 
-    let mut blocks = blocks.into_iter();
     let mut parent = None;
-    let mut finished = false;
-    std::iter::from_fn(move || {
-        if finished {
-            return None;
-        }
-        let batch = (|| {
-            let mut batch = Vec::new();
-            let mut batch_bytes = 0;
-            for block in blocks.by_ref() {
-                let (point, bytes) = block?;
-                batch_bytes += bytes.len();
-                batch.push((point, parent.replace(point.hash()), RawBlock::from(bytes.into_boxed_slice())));
-                finished = through.matches_network_point(point);
-                if batch_bytes >= BATCH_BYTES || finished {
-                    return Ok(batch);
-                }
+    let mut batch = Vec::new();
+    let mut batch_bytes = 0;
+    for block in blocks {
+        let (point, bytes) = block?;
+        batch_bytes += bytes.len();
+        batch.push((point, parent.replace(point.hash()), RawBlock::from(bytes.into_boxed_slice())));
+        let finished = through.to_network_point() == point;
+        if batch_bytes >= BATCH_BYTES || finished {
+            store.store_historical_blocks(&batch)?;
+            for (point, _, raw_block) in batch.drain(..) {
+                observer.on_historical_block(point.hash(), &raw_block);
             }
-            anyhow::bail!("bootstrap point {through} was not found in the historical archive")
-        })();
-        finished |= batch.is_err();
-        Some(batch)
-    })
+            batch_bytes = 0;
+        }
+        if finished {
+            return Ok(());
+        }
+    }
+    anyhow::bail!("bootstrap point {through} was not found in the historical archive")
 }
 
 fn load_packaged_block_from_snapshot(snapshot_path: &Path, expected_point: &str) -> anyhow::Result<(Header, RawBlock)> {
