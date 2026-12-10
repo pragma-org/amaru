@@ -233,3 +233,27 @@ corpus = "dijkstra"
 rule = "transaction-witness-set"
 class = "decode: decode error: unexpected variant id for native script"
 note = "Native scripts with guards (variant 6) are not supported yet. Remove this entry when they decode."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block"
+class = "decode: decode error: unrecognised field key: 23"
+note = "Sub-transactions (key 23 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-body"
+class = "decode: decode error: unrecognised field key: 23"
+note = "Sub-transactions (key 23 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-transaction"
+class = "decode: decode error: unrecognised field key: 23"
+note = "Sub-transactions (key 23 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "transaction-body"
+class = "decode: decode error: unrecognised field key: 23"
+note = "Sub-transactions (key 23 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
