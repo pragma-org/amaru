@@ -329,3 +329,27 @@ corpus = "dijkstra"
 rule = "transaction-body"
 class = "decode: unexpected type indefinite array: expected bytes (definite length)"
 note = "Guards given as credentials (key 14 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block"
+class = "decode: unknown enum variant 6"
+note = "The guarding redeemer tag (6) is not supported yet. Remove this entry when the redeemers decode it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-body"
+class = "decode: unknown enum variant 6"
+note = "The guarding redeemer tag (6) is not supported yet. Remove this entry when the redeemers decode it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "redeemers"
+class = "decode: unknown enum variant 6"
+note = "The guarding redeemer tag (6) is not supported yet. Remove this entry when the redeemers decode it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "transaction-witness-set"
+class = "decode: unknown enum variant 6"
+note = "The guarding redeemer tag (6) is not supported yet. Remove this entry when the redeemers decode it."
