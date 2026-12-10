@@ -1,5 +1,0 @@
-kind: Fixed
-body: peer probe reports a handshake timeout when the mini-protocol reaches its 10 second deadline. --timeout-handshake is a ceiling on that wait.
-time: 2026-12-07T10:51:11.177757+01:00
-custom:
-    Area: amaru

@@ -1,5 +1,0 @@
-kind: Fixed
-body: a peer that closes before selection adopts the handshake is reported as disconnected. A peer with no chain intersection is not dialed again for two minutes, is left out of peer-sharing replies until that penalty has faded, and is less likely to be chosen afterwards.
-time: 2026-12-07T12:32:46.53806+01:00
-custom:
-    Area: amaru

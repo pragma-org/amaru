@@ -1,5 +1,0 @@
-kind: Fixed
-body: the Peers card drops a peer's older connection row when that socket and bootstrap name connect again, so a peer that reconnects does not stay listed once per attempt.
-time: 2026-12-07T12:32:46.530217+01:00
-custom:
-    Area: amaru-tui

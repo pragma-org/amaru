@@ -166,10 +166,10 @@ Keep your schedule private: it tells an attacker when your block producer must b
 ## 5. Optional: block producer behind relays
 
 :::info version reference
-`AMARU_PEERS_SHARING_OFF` exists only from release `v10.11.20261204`. Earlier releases ignore the variable, and reject the `--peers-sharing-off` flag.
+`AMARU_PEERS_SHARING_OFF` exists only from release `v10.11.20261210`. Earlier releases ignore the variable, and reject the `--peers-sharing-off` flag.
 :::
 
-:::warning Releases through v10.11.20261204
+:::warning Releases through v10.11.20261210
 An Amaru relay that has reached `AMARU_PEERS_MAX_DOWNSTREAM` refuses new connections, including those from your own block producer. After a restart, a hidden block producer can then lose its relays, and its blocks do not reach the network.
 
 On those releases, keep at least one cardano-node relay, and check after every restart that each Amaru relay follows the block producer. If the check below is missing or older than the restart, restart the relay.
