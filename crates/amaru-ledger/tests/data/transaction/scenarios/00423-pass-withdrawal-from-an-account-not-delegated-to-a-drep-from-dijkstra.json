@@ -6,13 +6,7 @@
     "$ref": "common/era-history/preprod-conway.json"
   },
   "protocol_parameters": {
-    "$ref": "common/protocol-parameters/preprod-conway-v10.json",
-    "$override": {
-      "version": {
-        "major": 12,
-        "minor": 0
-      }
-    }
+    "$ref": "common/protocol-parameters/preprod-dijkstra-v12.json"
   },
   "initial_state": {
     "utxo": [

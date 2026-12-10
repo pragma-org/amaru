@@ -26,6 +26,11 @@ use amaru_kernel::{
     cardano::value::Balance,
     size::{DATUM, KEY, SCRIPT},
 };
+#[cfg(any(test, feature = "test-utils"))]
+use proptest::{
+    option,
+    prelude::{Arbitrary, BoxedStrategy, Strategy, any},
+};
 use thiserror::Error;
 
 pub use crate::store::columns::cc_members::Row as CCMember;
@@ -223,6 +228,23 @@ pub struct AccountState {
     /// Withdrawable reward balance as of the start of the block; a withdrawal must claim exactly
     /// this. `0` for a freshly registered account.
     pub rewards: Lovelace,
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+impl Arbitrary for AccountState {
+    type Parameters = ();
+    type Strategy = BoxedStrategy<Self>;
+
+    fn arbitrary_with(_: Self::Parameters) -> Self::Strategy {
+        (
+            any::<Lovelace>(),
+            option::of((any::<PoolId>(), any::<CertificatePointer>())),
+            option::of((any::<DRep>(), any::<CertificatePointer>())),
+            any::<Lovelace>(),
+        )
+            .prop_map(|(deposit, pool, drep, rewards)| AccountState { deposit, pool, drep, rewards })
+            .boxed()
+    }
 }
 
 /// An interface for reading a subset of the Accounts state.

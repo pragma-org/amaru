@@ -147,9 +147,10 @@ where
 mod test {
     use amaru_kernel::{
         Credential, Hash, Network, PROTOCOL_VERSION_11, ProtocolVersion, RewardAccount,
-        protocol_version::PROTOCOL_VERSION_12,
+        protocol_version::PROTOCOL_VERSION_12, utils::tests::run_strategy,
     };
     use dashu_int::IBig;
+    use proptest::prelude::*;
     use test_case::test_case;
 
     use super::InvalidWithdrawals;
@@ -193,17 +194,13 @@ mod test {
         Ok(())
     }
 
-    fn registered_account_without_drep(context: &mut DefaultValidationContext) -> RewardAccount {
-        let credential = Credential::KeyHash(Hash::new([1; 28]));
-        context.register(credential, AccountState { deposit: 2_000_000, pool: None, drep: None, rewards: 0 }).unwrap();
-        RewardAccount::new(Network::Testnet, credential)
-    }
-
     #[test_case(PROTOCOL_VERSION_11 => matches Err(InvalidWithdrawals::MissingAccountDRepDelegation(_)); "before dijkstra rejects a non-delegated withdrawal")]
     #[test_case(PROTOCOL_VERSION_12 => matches Ok(()); "from dijkstra allows a non-delegated withdrawal")]
     fn drep_delegation_gates_withdrawals(protocol_version: ProtocolVersion) -> Result<(), InvalidWithdrawals> {
         let mut context = DefaultValidationContext::default();
-        let account = registered_account_without_drep(&mut context);
+        let credential = Credential::KeyHash(run_strategy(any::<Hash<28>>()));
+        context.register(credential, AccountState { drep: None, ..run_strategy(any::<AccountState>()) }).unwrap();
+        let account = RewardAccount::new(Network::Testnet, credential);
 
         super::when_valid(&mut context, Some(vec![(account, 0)]), Network::Testnet, protocol_version)
     }
