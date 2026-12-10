@@ -321,3 +321,99 @@ impl<'a> Iterator for ListIter<'a> {
 }
 
 impl ExactSizeIterator for ListIter<'_> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::PlutusData;
+
+    #[test]
+    fn compact_list_and_constant_layout() {
+        assert!(size_of::<List<'_>>() <= 24);
+        assert!(size_of::<Constant<'_>>() <= 40);
+    }
+
+    #[test]
+    fn lazy_data_view_preserves_ordering_len_get_tail_drop_and_eq() {
+        let arena = Arena::new();
+        let d0 = PlutusData::integer_from(&arena, 10);
+        let d1 = PlutusData::integer_from(&arena, 20);
+        let d2 = PlutusData::integer_from(&arena, 30);
+        let d3 = PlutusData::integer_from(&arena, 40);
+
+        let data_slice = arena.alloc([d1, d2, d3]);
+        let lazy_tail = arena.alloc(List::from_data_slice(data_slice.as_slice()));
+        let consed = List::cons(&arena, Constant::data(&arena, d0), lazy_tail);
+
+        let flat_items = arena.alloc([
+            Constant::data(&arena, d0),
+            Constant::data(&arena, d1),
+            Constant::data(&arena, d2),
+            Constant::data(&arena, d3),
+        ]);
+        let flat = List::flat(flat_items.as_slice());
+
+        assert_eq!(consed.len(), 4);
+        assert!(!consed.is_empty());
+        assert_eq!(consed, flat);
+        assert_eq!(format!("{consed:?}"), format!("{flat:?}"));
+
+        for i in 0..4 {
+            assert_eq!(consed.get(&arena, i), flat.get(&arena, i));
+        }
+        assert_eq!(consed.get(&arena, 4), None);
+
+        let after_tail = consed.tail(&arena).unwrap();
+        assert_eq!(after_tail.len(), 3);
+        assert_eq!(after_tail.first(&arena), Some(Constant::data(&arena, d1)));
+
+        let after_drop = consed.drop(&arena, 2);
+        assert_eq!(after_drop.len(), 2);
+        assert_eq!(after_drop.first(&arena), Some(Constant::data(&arena, d2)));
+        assert_eq!(
+            after_drop.iter(&arena).collect::<Vec<_>>(),
+            vec![Constant::data(&arena, d2), Constant::data(&arena, d3)]
+        );
+
+        assert!(consed.drop(&arena, 99).is_empty());
+    }
+
+    #[test]
+    fn lazy_data_pairs_view_preserves_ordering_and_eq() {
+        let arena = Arena::new();
+        let k0 = PlutusData::integer_from(&arena, 1);
+        let v0 = PlutusData::integer_from(&arena, 100);
+        let k1 = PlutusData::integer_from(&arena, 2);
+        let v1 = PlutusData::integer_from(&arena, 200);
+
+        let pairs = arena.alloc([(k0, v0), (k1, v1)]);
+        let lazy = List::from_data_pairs(pairs.as_slice());
+
+        let flat_pairs = arena.alloc([
+            Constant::proto_pair(
+                &arena,
+                &Type::Data,
+                &Type::Data,
+                Constant::data(&arena, k0),
+                Constant::data(&arena, v0),
+            ),
+            Constant::proto_pair(
+                &arena,
+                &Type::Data,
+                &Type::Data,
+                Constant::data(&arena, k1),
+                Constant::data(&arena, v1),
+            ),
+        ]);
+        let flat = List::flat(flat_pairs.as_slice());
+
+        assert_eq!(lazy.len(), 2);
+        assert_eq!(lazy, flat);
+        assert_eq!(format!("{lazy:?}"), format!("{flat:?}"));
+        assert_eq!(lazy.get(&arena, 1), flat.get(&arena, 1));
+
+        let dropped = lazy.drop(&arena, 1);
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped.first(&arena), flat.get(&arena, 1));
+    }
+}
