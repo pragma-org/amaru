@@ -15,58 +15,146 @@
 use std::fmt;
 
 use super::Constant;
-use crate::arena::Arena;
+use crate::{arena::Arena, data::PlutusData, typ::Type};
 
+/// Persistent arena-backed list backing `Constant::ProtoList` and `PlutusData` child sequences.
+///
+/// Elements may live in a flat slice of constants, a shared `Cons` spine built by `MkCons`,
+/// or a lazy view over a flat `PlutusData` slice (for `UnConstrData`/`UnListData`/`UnMapData`).
 #[derive(Clone, Copy)]
 pub struct List<'a> {
     representation: ListRepresentation<'a>,
-    len: usize,
 }
 
 #[derive(Clone, Copy)]
 enum ListRepresentation<'a> {
     Flat(&'a [&'a Constant<'a>]),
-    Cons { head: &'a Constant<'a>, tail: &'a List<'a> },
+    Cons(&'a ConsNode<'a>),
+    Data(&'a [&'a PlutusData<'a>]),
+    DataPairs(&'a [(&'a PlutusData<'a>, &'a PlutusData<'a>)]),
+}
+
+#[derive(Clone, Copy)]
+struct ConsNode<'a> {
+    head: &'a Constant<'a>,
+    tail: &'a List<'a>,
+    len: usize,
+}
+
+/// Zero-allocation element view yielded when inspecting a [`List`] without materializing wrappers.
+#[derive(Clone, Copy)]
+pub(crate) enum ListItem<'a> {
+    Constant(&'a Constant<'a>),
+    Data(&'a PlutusData<'a>),
+    DataPair(&'a PlutusData<'a>, &'a PlutusData<'a>),
+}
+
+impl<'a> ListItem<'a> {
+    /// Materialize this element as an arena-allocated [`Constant`], reusing existing constants directly.
+    pub(crate) fn into_constant(self, arena: &'a Arena) -> &'a Constant<'a> {
+        match self {
+            Self::Constant(constant) => constant,
+            Self::Data(data) => Constant::data(arena, data),
+            Self::DataPair(key, value) => Constant::proto_pair(
+                arena,
+                &Type::Data,
+                &Type::Data,
+                Constant::data(arena, key),
+                Constant::data(arena, value),
+            ),
+        }
+    }
+}
+
+impl fmt::Debug for ListItem<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Constant(constant) => fmt::Debug::fmt(constant, formatter),
+            Self::Data(data) => fmt::Debug::fmt(&Constant::Data(data), formatter),
+            Self::DataPair(key, value) => {
+                let first = Constant::Data(key);
+                let second = Constant::Data(value);
+                fmt::Debug::fmt(&Constant::ProtoPair(&Type::Data, &Type::Data, &first, &second), formatter)
+            }
+        }
+    }
+}
+
+impl PartialEq for ListItem<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (*self, *other) {
+            (Self::Constant(left), Self::Constant(right)) => left == right,
+            (Self::Data(left), Self::Data(right)) => left == right,
+            (Self::Constant(Constant::Data(left)), Self::Data(right)) => *left == right,
+            (Self::Data(left), Self::Constant(Constant::Data(right))) => left == *right,
+            (Self::DataPair(lk, lv), Self::DataPair(rk, rv)) => lk == rk && lv == rv,
+            (
+                Self::Constant(Constant::ProtoPair(Type::Data, Type::Data, Constant::Data(lk), Constant::Data(lv))),
+                Self::DataPair(rk, rv),
+            ) => *lk == rk && *lv == rv,
+            (
+                Self::DataPair(lk, lv),
+                Self::Constant(Constant::ProtoPair(Type::Data, Type::Data, Constant::Data(rk), Constant::Data(rv))),
+            ) => lk == *rk && lv == *rv,
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Debug for List<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_list().entries(self.iter()).finish()
+        formatter.debug_list().entries(self.items()).finish()
     }
 }
 
 impl PartialEq for List<'_> {
     fn eq(&self, other: &Self) -> bool {
-        self.len == other.len && self.iter().eq(other.iter())
+        self.len() == other.len() && self.items().eq(other.items())
     }
 }
 
 impl<'a> List<'a> {
     pub(super) fn flat(values: &'a [&'a Constant<'a>]) -> Self {
-        Self { representation: ListRepresentation::Flat(values), len: values.len() }
+        Self { representation: ListRepresentation::Flat(values) }
     }
 
-    pub(super) fn cons(head: &'a Constant<'a>, tail: &'a Self) -> Self {
-        Self { representation: ListRepresentation::Cons { head, tail }, len: tail.len + 1 }
+    pub(super) fn cons(arena: &'a Arena, head: &'a Constant<'a>, tail: &'a Self) -> Self {
+        let node = arena.alloc(ConsNode { head, tail, len: tail.len() + 1 });
+        Self { representation: ListRepresentation::Cons(node) }
+    }
+
+    pub(crate) fn from_data_slice(values: &'a [&'a PlutusData<'a>]) -> Self {
+        Self { representation: ListRepresentation::Data(values) }
+    }
+
+    pub(crate) fn from_data_pairs(pairs: &'a [(&'a PlutusData<'a>, &'a PlutusData<'a>)]) -> Self {
+        Self { representation: ListRepresentation::DataPairs(pairs) }
     }
 
     pub fn len(&self) -> usize {
-        self.len
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    pub fn first(&self) -> Option<&'a Constant<'a>> {
         match self.representation {
-            ListRepresentation::Flat(values) => values.first().copied(),
-            ListRepresentation::Cons { head, .. } => Some(head),
+            ListRepresentation::Flat(values) => values.len(),
+            ListRepresentation::Cons(node) => node.len,
+            ListRepresentation::Data(values) => values.len(),
+            ListRepresentation::DataPairs(pairs) => pairs.len(),
         }
     }
 
-    pub fn get(&self, index: usize) -> Option<&'a Constant<'a>> {
-        if index >= self.len {
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub(crate) fn first_item(&self) -> Option<ListItem<'a>> {
+        match self.representation {
+            ListRepresentation::Flat(values) => values.first().copied().map(ListItem::Constant),
+            ListRepresentation::Cons(node) => Some(ListItem::Constant(node.head)),
+            ListRepresentation::Data(values) => values.first().copied().map(ListItem::Data),
+            ListRepresentation::DataPairs(pairs) => pairs.first().copied().map(|(k, v)| ListItem::DataPair(k, v)),
+        }
+    }
+
+    pub(crate) fn get_item(&self, index: usize) -> Option<ListItem<'a>> {
+        if index >= self.len() {
             return None;
         }
 
@@ -75,23 +163,39 @@ impl<'a> List<'a> {
 
         loop {
             match current.representation {
-                ListRepresentation::Flat(values) => return values.get(index).copied(),
-                ListRepresentation::Cons { head, tail } => {
+                ListRepresentation::Flat(values) => return values.get(index).copied().map(ListItem::Constant),
+                ListRepresentation::Data(values) => return values.get(index).copied().map(ListItem::Data),
+                ListRepresentation::DataPairs(pairs) => {
+                    return pairs.get(index).copied().map(|(k, v)| ListItem::DataPair(k, v));
+                }
+                ListRepresentation::Cons(node) => {
                     if index == 0 {
-                        return Some(head);
+                        return Some(ListItem::Constant(node.head));
                     }
 
                     index -= 1;
-                    current = tail;
+                    current = node.tail;
                 }
             }
         }
     }
 
+    pub fn first(&self, arena: &'a Arena) -> Option<&'a Constant<'a>> {
+        self.first_item().map(|item| item.into_constant(arena))
+    }
+
+    pub fn get(&self, arena: &'a Arena, index: usize) -> Option<&'a Constant<'a>> {
+        self.get_item(index).map(|item| item.into_constant(arena))
+    }
+
     pub fn tail(&'a self, arena: &'a Arena) -> Option<&'a Self> {
         match self.representation {
             ListRepresentation::Flat(values) => values.get(1..).map(|tail| &*arena.alloc(Self::flat(tail))),
-            ListRepresentation::Cons { tail, .. } => Some(tail),
+            ListRepresentation::Cons(node) => Some(node.tail),
+            ListRepresentation::Data(values) => values.get(1..).map(|tail| &*arena.alloc(Self::from_data_slice(tail))),
+            ListRepresentation::DataPairs(pairs) => {
+                pairs.get(1..).map(|tail| &*arena.alloc(Self::from_data_pairs(tail)))
+            }
         }
     }
 
@@ -105,8 +209,16 @@ impl<'a> List<'a> {
                     let offset = count.min(values.len());
                     return arena.alloc(Self::flat(&values[offset..]));
                 }
-                ListRepresentation::Cons { tail, .. } => {
-                    current = tail;
+                ListRepresentation::Data(values) => {
+                    let offset = count.min(values.len());
+                    return arena.alloc(Self::from_data_slice(&values[offset..]));
+                }
+                ListRepresentation::DataPairs(pairs) => {
+                    let offset = count.min(pairs.len());
+                    return arena.alloc(Self::from_data_pairs(&pairs[offset..]));
+                }
+                ListRepresentation::Cons(node) => {
+                    current = node.tail;
                     count -= 1;
                 }
             }
@@ -115,26 +227,42 @@ impl<'a> List<'a> {
         current
     }
 
-    pub fn iter(&'a self) -> ListIter<'a> {
-        ListIter { current: Some(self), flat: None, remaining: self.len }
+    pub(crate) fn items(&'a self) -> ListItems<'a> {
+        ListItems { current: Some(self), flat: None, remaining: self.len() }
+    }
+
+    pub fn iter(&'a self, arena: &'a Arena) -> ListIter<'a> {
+        ListIter { items: self.items(), arena }
     }
 }
 
-pub struct ListIter<'a> {
+enum FlatItems<'a> {
+    Constants(std::slice::Iter<'a, &'a Constant<'a>>),
+    Data(std::slice::Iter<'a, &'a PlutusData<'a>>),
+    DataPairs(std::slice::Iter<'a, (&'a PlutusData<'a>, &'a PlutusData<'a>)>),
+}
+
+pub(crate) struct ListItems<'a> {
     current: Option<&'a List<'a>>,
-    flat: Option<std::slice::Iter<'a, &'a Constant<'a>>>,
+    flat: Option<FlatItems<'a>>,
     remaining: usize,
 }
 
-impl<'a> Iterator for ListIter<'a> {
-    type Item = &'a Constant<'a>;
+impl<'a> Iterator for ListItems<'a> {
+    type Item = ListItem<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            if let Some(values) = self.flat.as_mut() {
-                if let Some(value) = values.next() {
+            if let Some(flat) = self.flat.as_mut() {
+                let next = match flat {
+                    FlatItems::Constants(iter) => iter.next().copied().map(ListItem::Constant),
+                    FlatItems::Data(iter) => iter.next().copied().map(ListItem::Data),
+                    FlatItems::DataPairs(iter) => iter.next().copied().map(|(k, v)| ListItem::DataPair(k, v)),
+                };
+
+                if let Some(item) = next {
                     self.remaining -= 1;
-                    return Some(*value);
+                    return Some(item);
                 }
 
                 self.flat = None;
@@ -142,11 +270,13 @@ impl<'a> Iterator for ListIter<'a> {
 
             let current = self.current.take()?;
             match current.representation {
-                ListRepresentation::Flat(values) => self.flat = Some(values.iter()),
-                ListRepresentation::Cons { head, tail } => {
-                    self.current = Some(tail);
+                ListRepresentation::Flat(values) => self.flat = Some(FlatItems::Constants(values.iter())),
+                ListRepresentation::Data(values) => self.flat = Some(FlatItems::Data(values.iter())),
+                ListRepresentation::DataPairs(pairs) => self.flat = Some(FlatItems::DataPairs(pairs.iter())),
+                ListRepresentation::Cons(node) => {
+                    self.current = Some(node.tail);
                     self.remaining -= 1;
-                    return Some(head);
+                    return Some(ListItem::Constant(node.head));
                 }
             }
         }
@@ -157,13 +287,23 @@ impl<'a> Iterator for ListIter<'a> {
     }
 }
 
-impl ExactSizeIterator for ListIter<'_> {}
+impl ExactSizeIterator for ListItems<'_> {}
 
-impl<'a> IntoIterator for &'a List<'a> {
+pub struct ListIter<'a> {
+    items: ListItems<'a>,
+    arena: &'a Arena,
+}
+
+impl<'a> Iterator for ListIter<'a> {
     type Item = &'a Constant<'a>;
-    type IntoIter = ListIter<'a>;
 
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
+    fn next(&mut self) -> Option<Self::Item> {
+        self.items.next().map(|item| item.into_constant(self.arena))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.items.size_hint()
     }
 }
+
+impl ExactSizeIterator for ListIter<'_> {}

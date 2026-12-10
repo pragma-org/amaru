@@ -12,33 +12,213 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::fmt;
+
 use crate::{
     arena::Arena,
     binder::Eval,
-    constant::{Constant, Integer, integer_from},
+    constant::{Constant, Integer, List, ListItem, ListItems, integer_from},
     flat::SimpleCtx,
     machine::MachineError,
 };
 
+/// Persistent arena-backed sequence of [`PlutusData`] elements, sharing the [`List`] representation.
+#[derive(Clone, Copy)]
+pub struct DataList<'a>(List<'a>);
+
+impl<'a> DataList<'a> {
+    pub fn from_slice(items: &'a [&'a PlutusData<'a>]) -> Self {
+        Self(List::from_data_slice(items))
+    }
+
+    pub(crate) fn from_list(list: List<'a>) -> Self {
+        Self(list)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn as_list(&self) -> List<'a> {
+        self.0
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(&self, index: usize) -> Option<&'a PlutusData<'a>> {
+        self.0.get_item(index).map(extract_data_item)
+    }
+
+    pub fn iter(&'a self) -> DataListIter<'a> {
+        DataListIter { items: self.0.items() }
+    }
+}
+
+#[expect(clippy::unreachable, clippy::wildcard_enum_match_arm)]
+fn extract_data_item<'a>(item: ListItem<'a>) -> &'a PlutusData<'a> {
+    match item {
+        ListItem::Data(data) => data,
+        ListItem::Constant(Constant::Data(data)) => data,
+        _ => unreachable!("DataList only contains PlutusData elements"),
+    }
+}
+
+pub struct DataListIter<'a> {
+    items: ListItems<'a>,
+}
+
+impl<'a> Iterator for DataListIter<'a> {
+    type Item = &'a PlutusData<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.items.next().map(extract_data_item)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.items.size_hint()
+    }
+}
+
+impl ExactSizeIterator for DataListIter<'_> {}
+
+impl<'a> IntoIterator for &'a DataList<'a> {
+    type Item = &'a PlutusData<'a>;
+    type IntoIter = DataListIter<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl fmt::Debug for DataList<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_list().entries(self.iter()).finish()
+    }
+}
+
+impl PartialEq for DataList<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().eq(other.iter())
+    }
+}
+
+/// Persistent arena-backed sequence of `(PlutusData, PlutusData)` map entries, sharing [`List`].
+#[derive(Clone, Copy)]
+pub struct DataMap<'a>(List<'a>);
+
+impl<'a> DataMap<'a> {
+    pub fn from_slice(items: &'a [(&'a PlutusData<'a>, &'a PlutusData<'a>)]) -> Self {
+        Self(List::from_data_pairs(items))
+    }
+
+    pub(crate) fn from_list(list: List<'a>) -> Self {
+        Self(list)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn as_list(&self) -> List<'a> {
+        self.0
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(&self, index: usize) -> Option<(&'a PlutusData<'a>, &'a PlutusData<'a>)> {
+        self.0.get_item(index).map(extract_data_pair)
+    }
+
+    pub fn iter(&'a self) -> DataMapIter<'a> {
+        DataMapIter { items: self.0.items() }
+    }
+}
+
+#[expect(clippy::unreachable, clippy::wildcard_enum_match_arm)]
+fn extract_data_pair<'a>(item: ListItem<'a>) -> (&'a PlutusData<'a>, &'a PlutusData<'a>) {
+    match item {
+        ListItem::DataPair(key, value) => (key, value),
+        ListItem::Constant(Constant::ProtoPair(_, _, Constant::Data(key), Constant::Data(value))) => (key, value),
+        _ => unreachable!("DataMap only contains (PlutusData, PlutusData) entries"),
+    }
+}
+
+pub struct DataMapIter<'a> {
+    items: ListItems<'a>,
+}
+
+impl<'a> Iterator for DataMapIter<'a> {
+    type Item = (&'a PlutusData<'a>, &'a PlutusData<'a>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.items.next().map(extract_data_pair)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.items.size_hint()
+    }
+}
+
+impl ExactSizeIterator for DataMapIter<'_> {}
+
+impl<'a> IntoIterator for &'a DataMap<'a> {
+    type Item = (&'a PlutusData<'a>, &'a PlutusData<'a>);
+    type IntoIter = DataMapIter<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl fmt::Debug for DataMap<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_list().entries(self.iter()).finish()
+    }
+}
+
+impl PartialEq for DataMap<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().eq(other.iter())
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum PlutusData<'a> {
-    Constr { tag: u64, fields: &'a [&'a PlutusData<'a>] },
-    Map(&'a [(&'a PlutusData<'a>, &'a PlutusData<'a>)]),
+    Constr { tag: u64, fields: DataList<'a> },
+    Map(DataMap<'a>),
     Integer(&'a Integer),
     ByteString(&'a [u8]),
-    List(&'a [&'a PlutusData<'a>]),
+    List(DataList<'a>),
 }
 
 impl<'a> PlutusData<'a> {
     pub fn constr(arena: &'a Arena, tag: u64, fields: &'a [&'a PlutusData<'a>]) -> &'a PlutusData<'a> {
+        arena.alloc(PlutusData::Constr { tag, fields: DataList::from_slice(fields) })
+    }
+
+    pub(crate) fn constr_from_list(arena: &'a Arena, tag: u64, fields: DataList<'a>) -> &'a PlutusData<'a> {
         arena.alloc(PlutusData::Constr { tag, fields })
     }
 
     pub fn list(arena: &'a Arena, items: &'a [&'a PlutusData<'a>]) -> &'a PlutusData<'a> {
+        arena.alloc(PlutusData::List(DataList::from_slice(items)))
+    }
+
+    pub(crate) fn list_from_list(arena: &'a Arena, items: DataList<'a>) -> &'a PlutusData<'a> {
         arena.alloc(PlutusData::List(items))
     }
 
     pub fn map(arena: &'a Arena, items: &'a [(&'a PlutusData<'a>, &'a PlutusData<'a>)]) -> &'a PlutusData<'a> {
+        arena.alloc(PlutusData::Map(DataMap::from_slice(items)))
+    }
+
+    pub(crate) fn map_from_list(arena: &'a Arena, items: DataMap<'a>) -> &'a PlutusData<'a> {
         arena.alloc(PlutusData::Map(items))
     }
 
@@ -58,7 +238,7 @@ impl<'a> PlutusData<'a> {
         minicbor::decode_with(cbor, &mut SimpleCtx { arena })
     }
 
-    pub fn unwrap_constr<V>(&'a self) -> Result<(&'a u64, &'a [&'a PlutusData<'a>]), MachineError<'a, V>>
+    pub fn unwrap_constr<V>(&'a self) -> Result<(&'a u64, &'a DataList<'a>), MachineError<'a, V>>
     where
         V: Eval<'a>,
     {
@@ -69,7 +249,7 @@ impl<'a> PlutusData<'a> {
         }
     }
 
-    pub fn unwrap_map<V>(&'a self) -> Result<&'a [(&'a PlutusData<'a>, &'a PlutusData<'a>)], MachineError<'a, V>>
+    pub fn unwrap_map<V>(&'a self) -> Result<&'a DataMap<'a>, MachineError<'a, V>>
     where
         V: Eval<'a>,
     {
@@ -102,7 +282,7 @@ impl<'a> PlutusData<'a> {
         }
     }
 
-    pub fn unwrap_list<V>(&'a self) -> Result<&'a [&'a PlutusData<'a>], MachineError<'a, V>>
+    pub fn unwrap_list<V>(&'a self) -> Result<&'a DataList<'a>, MachineError<'a, V>>
     where
         V: Eval<'a>,
     {

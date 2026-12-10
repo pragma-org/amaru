@@ -366,7 +366,7 @@ where
                 let tag = usize::try_from(*i).map_err(|_| MachineError::outside_usize_bounds(i))?;
                 Ok((tag, usize::MAX, empty))
             }
-            Constant::ProtoList(ty, items) => match items.first() {
+            Constant::ProtoList(ty, items) => match items.first(self.arena) {
                 None => Ok((1, 2, empty)),
                 Some(head) => {
                     let head = Value::con(self.arena, head);

@@ -22,7 +22,7 @@ use stacksafe::stacksafe;
 use super::tag;
 use crate::{
     binder::Binder,
-    constant::{Constant, List},
+    constant::{Constant, List, ListItem},
     ledger_value::LedgerValue,
     program::Program,
     term::Term,
@@ -268,9 +268,16 @@ fn encode_constant_value(e: &mut Encoder, x: &&Constant<'_>) -> Result<(), FlatE
 }
 
 fn encode_constant_list(e: &mut Encoder, list: &List<'_>) -> Result<(), FlatEncodeError> {
-    for item in list {
+    for item in list.items() {
         e.one();
-        encode_constant_value(e, &item)?;
+        match item {
+            ListItem::Constant(constant) => encode_constant_value(e, &constant)?,
+            ListItem::Data(data) => encode_data_constant(e, data)?,
+            ListItem::DataPair(key, value) => {
+                encode_data_constant(e, key)?;
+                encode_data_constant(e, value)?;
+            }
+        }
     }
 
     e.zero();

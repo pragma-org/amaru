@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#![expect(clippy::unwrap_used, clippy::expect_used, clippy::wildcard_enum_match_arm)]
+#![expect(clippy::unwrap_used, clippy::expect_used)]
 
 use std::{array::TryFromSliceError, str};
 
@@ -25,7 +25,7 @@ use crate::{
     bls::{Compressable, SCALAR_PERIOD},
     builtin::DefaultFunction,
     constant::{self, Constant, Integer, Natural},
-    data::PlutusData,
+    data::{DataList, DataMap, PlutusData},
     ledger_value::{self, LedgerValue, ValueError},
     machine::cost_model::cost_argument::{DataNodeCount, FixedSize, ListLength, StringSize, integer_log2},
     typ::Type,
@@ -331,16 +331,7 @@ where
                 // We fail those too, which diverges from Haskell only if a historical pv10 transaction builds such a tag and still succeeds.
                 // No such transaction has been seen, but one could, in theory, exist on a private network.
                 let tag = u64::try_from(tag).map_err(|_| MachineError::constr_tag_out_of_bounds(tag))?;
-                let fields: BumpVec<'_, _> = fields
-                    .iter()
-                    .map(|d| match d {
-                        Constant::Data(d) => *d,
-                        _ => unreachable!(),
-                    })
-                    .collect_in(self.arena.as_bump());
-                let fields = self.arena.alloc(fields);
-
-                let data = PlutusData::constr(self.arena, tag, fields);
+                let data = PlutusData::constr_from_list(self.arena, tag, DataList::from_list(*fields));
 
                 let constant = Constant::data(self.arena, data);
 
@@ -483,7 +474,7 @@ where
                 if list.is_empty() {
                     Err(MachineError::empty_list(list))
                 } else {
-                    let value = Value::con(self.arena, list.first().expect("non-empty list"));
+                    let value = Value::con(self.arena, list.first(self.arena).expect("non-empty list"));
 
                     Ok(value)
                 }
@@ -625,16 +616,9 @@ where
                     return Err(MachineError::type_mismatch(Type::Data, runtime.args[0].unwrap_constant()?));
                 }
 
-                let fields: BumpVec<'_, _> = fields
-                    .iter()
-                    .map(|d| match d {
-                        Constant::Data(d) => *d,
-                        _ => unreachable!(),
-                    })
-                    .collect_in(self.arena.as_bump());
-                let fields = self.arena.alloc(fields);
-
-                let value = PlutusData::list(self.arena, fields).constant(self.arena).value(self.arena);
+                let value = PlutusData::list_from_list(self.arena, DataList::from_list(*fields))
+                    .constant(self.arena)
+                    .value(self.arena);
 
                 Ok(value)
             }
@@ -652,23 +636,9 @@ where
 
                 self.spend_budget(budget)?;
 
-                let mut map = BumpVec::new_in(self.arena.as_bump());
-
-                for item in list {
-                    let Constant::ProtoPair(Type::Data, Type::Data, left, right) = item else {
-                        unreachable!("is this really unreachable?")
-                    };
-
-                    let Constant::Data(key) = left else { unreachable!() };
-
-                    let Constant::Data(value) = right else { unreachable!() };
-
-                    map.push((*key, *value));
-                }
-
-                let map = self.arena.alloc(map);
-
-                let value = PlutusData::map(self.arena, map).constant(self.arena).value(self.arena);
+                let value = PlutusData::map_from_list(self.arena, DataMap::from_list(*list))
+                    .constant(self.arena)
+                    .value(self.arena);
 
                 Ok(value)
             }
@@ -700,10 +670,7 @@ where
 
                 self.spend_budget(budget)?;
 
-                let list = BumpVec::new_in(self.arena.as_bump());
-                let list = self.arena.alloc(list);
-
-                let constant = Constant::proto_list(self.arena, Type::data(self.arena), list);
+                let constant = Constant::proto_list(self.arena, &Type::Data, &[]);
 
                 let value = Value::con(self.arena, constant);
 
@@ -717,14 +684,7 @@ where
 
                 self.spend_budget(budget)?;
 
-                let list = BumpVec::new_in(self.arena.as_bump());
-                let list = self.arena.alloc(list);
-
-                let constant = Constant::proto_list(
-                    self.arena,
-                    Type::pair(self.arena, Type::data(self.arena), Type::data(self.arena)),
-                    list,
-                );
+                let constant = Constant::proto_list(self.arena, &Type::Pair(&Type::Data, &Type::Data), &[]);
 
                 let value = Value::con(self.arena, constant);
 
@@ -1828,7 +1788,7 @@ where
                 let mut bytes = BumpVec::with_capacity_in(original_bytes.len(), self.arena.as_bump());
                 bytes.extend_from_slice(original_bytes);
 
-                for index in indices {
+                for index in indices.iter(self.arena) {
                     let Constant::Integer(bit_index) = index else { unreachable!("bit_index must be an integer") };
 
                     if bit_index.is_negative() || *bit_index >= &Integer::from(bytes.len() * 8) {
@@ -2194,7 +2154,7 @@ where
 
                 self.spend_budget(budget)?;
 
-                let array: BumpVec<'_, _> = list.iter().collect_in(self.arena.as_bump());
+                let array: BumpVec<'_, _> = list.iter(self.arena).collect_in(self.arena.as_bump());
                 let constant = Constant::proto_array(self.arena, list_type, array.into_bump_slice());
 
                 let value = Value::con(self.arena, constant);
@@ -2239,7 +2199,7 @@ where
                 let mut proj_points = Vec::with_capacity(n);
                 let mut scalar_buf = blst::blst_scalar::default();
 
-                for (scalar, point) in scalars.iter().zip(points.iter()) {
+                for (scalar, point) in scalars.iter(self.arena).zip(points.iter(self.arena)) {
                     let Constant::Integer(si) = scalar else {
                         return Err(MachineError::type_mismatch(Type::Integer, scalar));
                     };
@@ -2302,12 +2262,12 @@ where
                 let mut scalar_buf = blst::blst_scalar::default();
 
                 for i in 0..n {
-                    let scalar = scalars.get(i).expect("scalar list length must match its cached length");
+                    let scalar = scalars.get(self.arena, i).expect("scalar list length must match its cached length");
                     let Constant::Integer(si) = scalar else {
                         return Err(MachineError::type_mismatch(Type::Integer, scalar));
                     };
 
-                    let point = points.get(i).expect("point list length must match its cached length");
+                    let point = points.get(self.arena, i).expect("point list length must match its cached length");
                     let Constant::Bls12_381G2Element(pi) = point else {
                         return Err(MachineError::type_mismatch(Type::Bls12_381G2Element, point));
                     };

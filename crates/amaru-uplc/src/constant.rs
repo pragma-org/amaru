@@ -20,6 +20,7 @@ use crate::{
 
 mod list;
 pub use list::{List, ListIter};
+pub(crate) use list::{ListItem, ListItems};
 
 #[derive(Debug, PartialEq)]
 pub enum Constant<'a> {
@@ -89,7 +90,7 @@ impl<'a> Constant<'a> {
         head: &'a Constant<'a>,
         tail: &'a List<'a>,
     ) -> &'a Constant<'a> {
-        arena.alloc(Constant::ProtoList(inner, List::cons(head, tail)))
+        arena.alloc(Constant::ProtoList(inner, List::cons(arena, head, tail)))
     }
 
     pub fn proto_array(arena: &'a Arena, inner: &'a Type<'a>, values: &'a [&'a Constant<'a>]) -> &'a Constant<'a> {
