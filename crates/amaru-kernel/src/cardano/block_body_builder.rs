@@ -57,7 +57,7 @@ impl<'a> BlockBodyBuilder<'a> {
     /// Build a body while deriving each transaction's reference-script bound from its fee.
     pub fn try_from_iter(
         mut self,
-        transactions: impl IntoIterator<Item=&'a Transaction>,
+        transactions: impl IntoIterator<Item = &'a Transaction>,
         constraints: &BlockBuilderConstraints,
     ) -> Result<Self, BlockBodyBuilderError> {
         for transaction in transactions {
@@ -149,7 +149,7 @@ impl<'a> BlockBodyBuilder<'a> {
             BlockBodyBuilder::Conway(_) => ConwayBlockBodyBuilder::transaction_size(transaction, index, witnesses_size),
             BlockBodyBuilder::Dijkstra(_) => DijkstraBlockBodyBuilder::transaction_size(transaction, witnesses_size),
         }
-            .ok_or(BlockBodyBuilderError::SizeOverflow)?;
+        .ok_or(BlockBodyBuilderError::SizeOverflow)?;
 
         let ex_units = witnesses.total_ex_units();
 
@@ -208,8 +208,7 @@ pub enum BlockBodyBuilderError {
     TooManyTransactions,
     #[error("serialized block body exceeds the u32 size limit")]
     SizeOverflow,
-    #[error("serialized block body size mismatch: counted {counted} bytes, encoded {encoded} bytes"
-    )]
+    #[error("serialized block body size mismatch: counted {counted} bytes, encoded {encoded} bytes")]
     SizeMismatch { counted: u32, encoded: u32 },
     #[error("block body builder protocol version changed from {expected} to {actual}")]
     ProtocolVersionMismatch { expected: ProtocolVersion, actual: ProtocolVersion },
@@ -286,7 +285,7 @@ mod tests {
                 + transaction.witnesses().len() as u64
                 + transaction.auxiliary_data().unwrap().len(),
         )
-            .unwrap();
+        .unwrap();
 
         for protocol_version in &[PROTOCOL_VERSION_11, PROTOCOL_VERSION_12] {
             // Conway adds one index key for the auxiliary data and one invalid index. Dijkstra adds the
@@ -303,6 +302,7 @@ mod tests {
             let parts = builder.finalize().expect("tracked size matches encoded body").0;
             let commitment = parts.commitment();
             let mut header = run_strategy(any::<Header>());
+            header.body_mut().set_vrf_output(crate::Bytes::from(vec![0; 64]));
             header.body_mut().set_block_body_hash(commitment.hash);
             header.body_mut().set_block_body_size(commitment.size);
 
