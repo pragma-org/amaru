@@ -953,16 +953,12 @@ where
 
                 self.spend_budget(budget)?;
 
-                let list: BumpVec<'_, _> =
-                    fields.iter().map(|d| Constant::data(self.arena, d)).collect_in(self.arena.as_bump());
-                let list = self.arena.alloc(list);
-
                 let constant = Constant::proto_pair(
                     self.arena,
-                    Type::integer(self.arena),
-                    Type::list(self.arena, Type::data(self.arena)),
+                    &Type::Integer,
+                    &Type::List(&Type::Data),
                     Constant::integer_from(self.arena, *tag as i128),
-                    Constant::proto_list(self.arena, Type::data(self.arena), list),
+                    Constant::proto_list_from(self.arena, &Type::Data, fields.as_list()),
                 );
 
                 let value = Value::con(self.arena, constant);
@@ -989,11 +985,7 @@ where
 
                 self.spend_budget(budget)?;
 
-                let list: BumpVec<'_, _> =
-                    list.iter().map(|d| Constant::data(self.arena, d)).collect_in(self.arena.as_bump());
-                let list = self.arena.alloc(list);
-
-                let constant = Constant::proto_list(self.arena, Type::data(self.arena), list);
+                let constant = Constant::proto_list_from(self.arena, &Type::Data, list.as_list());
 
                 let value = Value::con(self.arena, constant);
 
@@ -1007,25 +999,8 @@ where
 
                 self.spend_budget(budget)?;
 
-                let list: BumpVec<'_, _> = map
-                    .iter()
-                    .map(|(k, v)| {
-                        Constant::proto_pair(
-                            self.arena,
-                            Type::data(self.arena),
-                            Type::data(self.arena),
-                            Constant::data(self.arena, k),
-                            Constant::data(self.arena, v),
-                        )
-                    })
-                    .collect_in(self.arena.as_bump());
-                let list = self.arena.alloc(list);
-
-                let constant = Constant::proto_list(
-                    self.arena,
-                    Type::pair(self.arena, Type::data(self.arena), Type::data(self.arena)),
-                    list,
-                );
+                let constant =
+                    Constant::proto_list_from(self.arena, &Type::Pair(&Type::Data, &Type::Data), map.as_list());
 
                 let value = Value::con(self.arena, constant);
 

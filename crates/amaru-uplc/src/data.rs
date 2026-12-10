@@ -35,9 +35,8 @@ impl<'a> DataList<'a> {
         Self(list)
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn as_list(&self) -> List<'a> {
-        self.0
+    pub(crate) fn as_list(&'a self) -> &'a List<'a> {
+        &self.0
     }
 
     pub fn len(&self) -> usize {
@@ -118,9 +117,8 @@ impl<'a> DataMap<'a> {
         Self(list)
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn as_list(&self) -> List<'a> {
-        self.0
+    pub(crate) fn as_list(&'a self) -> &'a List<'a> {
+        &self.0
     }
 
     pub fn len(&self) -> usize {
