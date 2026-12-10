@@ -1,27 +1,27 @@
 class Amaru < Formula
   desc "A Cardano blockchain node implementation"
   homepage "https://github.com/pragma-org/amaru"
-  version "10.11.20261204"
+  version "10.11.20261210"
   license "Apache-2.0"
 
   on_macos do
     depends_on arch: :arm64
 
     on_arm do
-      url "https://github.com/pragma-org/amaru/releases/download/v10.11.20261204/amaru-10.11.20261204-macos-aarch64.tar.gz"
-      sha256 "8560c2870a5d40d08aa63f98da433687f900da04da2849885355f8131292a172"
+      url "https://github.com/pragma-org/amaru/releases/download/v10.11.20261210/amaru-10.11.20261210-macos-aarch64.tar.gz"
+      sha256 "382408aec281a63e05572c8142434ffe926a76c72b74eeceb83b83db912cffcc"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/pragma-org/amaru/releases/download/v10.11.20261204/amaru-10.11.20261204-linux-aarch64.tar.gz"
-      sha256 "922d90a8d207ecf02f210206331f60452da570d644e01b958c93d3a3224ff199"
+      url "https://github.com/pragma-org/amaru/releases/download/v10.11.20261210/amaru-10.11.20261210-linux-aarch64.tar.gz"
+      sha256 "12a92530251f71adf3769e80e2bd6fe32f5af777daf0976b0006dee169319ecf"
     end
 
     on_intel do
-      url "https://github.com/pragma-org/amaru/releases/download/v10.11.20261204/amaru-10.11.20261204-linux-x86_64.tar.gz"
-      sha256 "f5e8a4fcd760b8633d66072bf36fdf66094eea35b8c30f3509da1dd40d132847"
+      url "https://github.com/pragma-org/amaru/releases/download/v10.11.20261210/amaru-10.11.20261210-linux-x86_64.tar.gz"
+      sha256 "578718bbb7677f2c33c61981c61095b4b6d7f05486a4702541c32bc8787c5c61"
     end
   end
 

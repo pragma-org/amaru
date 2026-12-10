@@ -1,5 +1,0 @@
-kind: Changed
-body: the default peer limits are 50 upstream and 100 downstream. `--peers-max-upstream` and `--peers-max-downstream` still override them.
-time: 2026-12-07T15:41:59.39648+01:00
-custom:
-    Area: amaru

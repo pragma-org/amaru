@@ -1,6 +1,0 @@
-kind: Fixed
-body: >-
-  A connection that has not finished the handshake can no longer make the node retain tens of megabytes. Bytes held before a mini-protocol handler is registered are limited to that protocol's opening request.
-time: 2026-12-04T18:15:00Z
-custom:
-  Area: amaru-protocols

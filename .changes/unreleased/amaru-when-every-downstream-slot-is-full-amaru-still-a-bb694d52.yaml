@@ -1,6 +1,0 @@
-kind: Fixed
-body: when every downstream slot is full, Amaru still answers a few more inbound connections so `cardano-cli ping` can read the tip. Those connections only answer, for 1s, and then close. The extra room is 30% of the downstream limit, and at least one connection. Anything beyond that is refused.
-time: 2026-12-07T15:41:59.4047+01:00
-custom:
-    Area: amaru
-    Issues: "1576"
