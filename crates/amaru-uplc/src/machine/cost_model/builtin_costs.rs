@@ -17,11 +17,12 @@ use std::collections::HashMap;
 
 use crate::{
     builtin::DefaultFunction,
+    data::PlutusData,
     machine::{
         CostModel, ExBudget, Semantics,
         cost_model::{
             ParamName,
-            cost_argument::CostArgument,
+            cost_argument::{CostArgument, DataWalker, FixedSize},
             costing::{
                 AddedSizes, ConstantOrLinear, Cost, Costing, ExpModCost, FourArguments, LinearSize, MaxSize, MinSize,
                 MultipliedSizes, OneArgument, QuadraticFunction, SixArguments, SubtractedSizes, ThreeArguments,
@@ -1003,6 +1004,113 @@ impl BuiltinCosts {
                 }),
             },
         }
+    }
+
+    /// Compute `EqualsData` cost by walking both [`PlutusData`] trees in lockstep, stopping once
+    /// the smaller tree is exhausted or remaining budget is exceeded.
+    pub(crate) fn equals_data_cost(&self, d1: &PlutusData<'_>, d2: &PlutusData<'_>, remaining: ExBudget) -> ExBudget {
+        let (TwoArguments::Constant(mem_const), TwoArguments::MinSize(cpu_model)) =
+            (&self.equals_data.mem, &self.equals_data.cpu)
+        else {
+            return self.get_cost(DefaultFunction::EqualsData, &[d1.into(), d2.into()]);
+        };
+
+        if remaining.mem < *mem_const || (cpu_model.slope >= 0 && remaining.cpu < cpu_model.intercept) {
+            return ExBudget::new(*mem_const, cpu_model.intercept);
+        }
+
+        let max_min_size =
+            if cpu_model.slope > 0 { (remaining.cpu - cpu_model.intercept) / cpu_model.slope } else { i64::MAX };
+
+        let mut left = DataWalker::new(d1);
+        let mut right = DataWalker::new(d2);
+        let (mut left_acc, mut right_acc) = (0i64, 0i64);
+        let (mut left_done, mut right_done) = (false, false);
+
+        while !(left_done && right_acc >= left_acc) && !(right_done && left_acc >= right_acc) {
+            if left_acc > max_min_size && right_acc > max_min_size {
+                break;
+            }
+
+            if !left_done && (right_done || left_acc <= right_acc) {
+                match left.step_memory_usage() {
+                    Some(weight) => left_acc = left_acc.saturating_add(weight),
+                    None => left_done = true,
+                }
+            } else {
+                match right.step_memory_usage() {
+                    Some(weight) => right_acc = right_acc.saturating_add(weight),
+                    None => right_done = true,
+                }
+            }
+        }
+
+        let min_size = FixedSize(left_acc.min(right_acc));
+        self.get_cost(DefaultFunction::EqualsData, &[(&min_size).into(), (&min_size).into()])
+    }
+
+    /// Compute `SerialiseData` cost iteratively, aborting once remaining budget is exceeded.
+    pub(crate) fn serialise_data_cost(&self, data: &PlutusData<'_>, remaining: ExBudget) -> ExBudget {
+        let (OneArgument::LinearInX(mem_model), OneArgument::LinearInX(cpu_model)) =
+            (&self.serialise_data.mem, &self.serialise_data.cpu)
+        else {
+            return self.get_cost(DefaultFunction::SerialiseData, &[data.into()]);
+        };
+
+        if (mem_model.slope >= 0 && remaining.mem < mem_model.intercept)
+            || (cpu_model.slope >= 0 && remaining.cpu < cpu_model.intercept)
+        {
+            return ExBudget::new(mem_model.intercept, cpu_model.intercept);
+        }
+
+        let max_mem =
+            if mem_model.slope > 0 { (remaining.mem - mem_model.intercept) / mem_model.slope } else { i64::MAX };
+        let max_cpu =
+            if cpu_model.slope > 0 { (remaining.cpu - cpu_model.intercept) / cpu_model.slope } else { i64::MAX };
+        let max_size = max_mem.min(max_cpu);
+
+        let mut acc = 0i64;
+        let mut walker = DataWalker::new(data);
+        while let Some(weight) = walker.step_memory_usage() {
+            acc = acc.saturating_add(weight);
+            if acc > max_size {
+                break;
+            }
+        }
+
+        let size = FixedSize(acc);
+        self.get_cost(DefaultFunction::SerialiseData, &[(&size).into()])
+    }
+
+    /// Compute `UnValueData` cost iteratively from `DataNodeCount`, aborting once remaining budget
+    /// is exceeded.
+    pub(crate) fn un_value_data_cost(&self, data: &PlutusData<'_>, remaining: ExBudget) -> ExBudget {
+        let (OneArgument::LinearInX(mem_model), OneArgument::Quadratic(cpu_model)) =
+            (&self.un_value_data.mem, &self.un_value_data.cpu)
+        else {
+            return self.get_cost(DefaultFunction::UnValueData, &[(&super::cost_argument::DataNodeCount(data)).into()]);
+        };
+
+        let monotonic = mem_model.slope >= 0 && cpu_model.coeff_1 >= 0 && cpu_model.coeff_2 >= 0;
+        if monotonic && (remaining.mem < mem_model.intercept || remaining.cpu < cpu_model.coeff_0) {
+            return ExBudget::new(mem_model.intercept, cpu_model.coeff_0);
+        }
+
+        let mut count = 0i64;
+        let mut walker = DataWalker::new(data);
+        while let Some(step) = walker.step_node_count() {
+            count = count.saturating_add(step);
+            if monotonic {
+                let size = FixedSize(count);
+                let budget = self.get_cost(DefaultFunction::UnValueData, &[(&size).into()]);
+                if budget.mem > remaining.mem || budget.cpu > remaining.cpu {
+                    return budget;
+                }
+            }
+        }
+
+        let size = FixedSize(count);
+        self.get_cost(DefaultFunction::UnValueData, &[(&size).into()])
     }
 
     // TODO:

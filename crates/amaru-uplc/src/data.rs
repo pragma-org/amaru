@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::fmt;
+use std::{convert::Infallible, fmt};
+
+use bumpalo::collections::Vec as BumpVec;
 
 use crate::{
     arena::Arena,
@@ -37,6 +39,10 @@ impl<'a> DataList<'a> {
 
     pub(crate) fn as_list(&'a self) -> &'a List<'a> {
         &self.0
+    }
+
+    pub(crate) fn as_slice(&self) -> Option<&'a [&'a PlutusData<'a>]> {
+        self.0.as_data_slice()
     }
 
     pub fn len(&self) -> usize {
@@ -121,6 +127,10 @@ impl<'a> DataMap<'a> {
         &self.0
     }
 
+    pub(crate) fn as_slice(&self) -> Option<&'a [(&'a PlutusData<'a>, &'a PlutusData<'a>)]> {
+        self.0.as_data_pairs_slice()
+    }
+
     pub fn len(&self) -> usize {
         self.0.len()
     }
@@ -186,13 +196,112 @@ impl PartialEq for DataMap<'_> {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub enum PlutusData<'a> {
     Constr { tag: u64, fields: DataList<'a> },
     Map(DataMap<'a>),
     Integer(&'a Integer),
     ByteString(&'a [u8]),
     List(DataList<'a>),
+}
+
+impl PartialEq for PlutusData<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        enum EqFrame<'a> {
+            Pair(&'a PlutusData<'a>, &'a PlutusData<'a>),
+            List(DataListIter<'a>, DataListIter<'a>),
+            Map(DataMapIter<'a>, DataMapIter<'a>),
+        }
+
+        let mut stack: Vec<EqFrame<'_>> = Vec::new();
+        let mut current = Some((self, other));
+
+        loop {
+            let (left, right) = match current.take() {
+                Some(pair) => pair,
+                None => match stack.last_mut() {
+                    None => return true,
+                    Some(EqFrame::Pair(..)) => {
+                        let Some(EqFrame::Pair(l, r)) = stack.pop() else {
+                            continue;
+                        };
+                        (l, r)
+                    }
+                    Some(EqFrame::List(left_iter, right_iter)) => match (left_iter.next(), right_iter.next()) {
+                        (Some(l), Some(r)) => (l, r),
+                        (None, None) => {
+                            stack.pop();
+                            continue;
+                        }
+                        _ => return false,
+                    },
+                    Some(EqFrame::Map(left_iter, right_iter)) => match (left_iter.next(), right_iter.next()) {
+                        (Some((lk, lv)), Some((rk, rv))) => {
+                            stack.push(EqFrame::Pair(lv, rv));
+                            (lk, rk)
+                        }
+                        (None, None) => {
+                            stack.pop();
+                            continue;
+                        }
+                        _ => return false,
+                    },
+                },
+            };
+
+            match (left, right) {
+                (
+                    PlutusData::Constr { tag: l_tag, fields: l_fields },
+                    PlutusData::Constr { tag: r_tag, fields: r_fields },
+                ) => {
+                    if l_tag != r_tag || l_fields.len() != r_fields.len() {
+                        return false;
+                    }
+                    if !l_fields.is_empty() {
+                        stack.push(EqFrame::List(l_fields.iter(), r_fields.iter()));
+                    }
+                }
+                (PlutusData::List(l_items), PlutusData::List(r_items)) => {
+                    if l_items.len() != r_items.len() {
+                        return false;
+                    }
+                    if !l_items.is_empty() {
+                        stack.push(EqFrame::List(l_items.iter(), r_items.iter()));
+                    }
+                }
+                (PlutusData::Map(l_map), PlutusData::Map(r_map)) => {
+                    if l_map.len() != r_map.len() {
+                        return false;
+                    }
+                    if !l_map.is_empty() {
+                        stack.push(EqFrame::Map(l_map.iter(), r_map.iter()));
+                    }
+                }
+                (PlutusData::Integer(l), PlutusData::Integer(r)) => {
+                    if l != r {
+                        return false;
+                    }
+                }
+                (PlutusData::ByteString(l), PlutusData::ByteString(r)) => {
+                    if l != r {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+    }
+}
+
+struct BumpWriter<'a>(BumpVec<'a, u8>);
+
+impl minicbor::encode::Write for BumpWriter<'_> {
+    type Error = Infallible;
+
+    fn write_all(&mut self, buf: &[u8]) -> Result<(), Self::Error> {
+        self.0.extend_from_slice(buf);
+        Ok(())
+    }
 }
 
 impl<'a> PlutusData<'a> {
@@ -299,8 +408,9 @@ impl<'a> PlutusData<'a> {
     where
         V: Eval<'a>,
     {
-        minicbor::to_vec(self)
-            .map(|vec| arena.alloc(vec) as &'a [u8])
+        let mut writer = BumpWriter(BumpVec::new_in(arena.as_bump()));
+        minicbor::encode(self, &mut writer)
+            .map(|()| writer.0.into_bump_slice() as &'a [u8])
             .map_err(|_| MachineError::serialization_error(self))
     }
 }

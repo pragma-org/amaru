@@ -27,7 +27,7 @@ use crate::{
     constant::{self, Constant, Integer, Natural},
     data::{DataList, DataMap, PlutusData},
     ledger_value::{self, LedgerValue, ValueError},
-    machine::cost_model::cost_argument::{DataNodeCount, FixedSize, ListLength, StringSize, integer_log2},
+    machine::cost_model::cost_argument::{FixedSize, ListLength, StringSize, integer_log2},
     typ::Type,
 };
 
@@ -414,7 +414,7 @@ where
                 let d1 = runtime.args[0].unwrap_constant()?.unwrap_data()?;
                 let d2 = runtime.args[1].unwrap_constant()?.unwrap_data()?;
 
-                let budget = self.costs.builtin_costs.get_cost(DefaultFunction::EqualsData, &[d1.into(), d2.into()]);
+                let budget = self.costs.builtin_costs.equals_data_cost(d1, d2, self.remaining_budget());
 
                 self.spend_budget(budget)?;
 
@@ -797,7 +797,7 @@ where
             DefaultFunction::SerialiseData => {
                 let arg1 = runtime.args[0].unwrap_constant()?.unwrap_data()?;
 
-                let budget = self.costs.builtin_costs.get_cost(DefaultFunction::SerialiseData, &[arg1.into()]);
+                let budget = self.costs.builtin_costs.serialise_data_cost(arg1, self.remaining_budget());
 
                 self.spend_budget(budget)?;
 
@@ -2389,8 +2389,7 @@ where
             DefaultFunction::UnValueData => {
                 let data = runtime.args[0].unwrap_constant()?.unwrap_data()?;
 
-                let budget =
-                    self.costs.builtin_costs.get_cost(DefaultFunction::UnValueData, &[(&DataNodeCount(data)).into()]);
+                let budget = self.costs.builtin_costs.un_value_data_cost(data, self.remaining_budget());
 
                 self.spend_budget(budget)?;
 

@@ -131,6 +131,20 @@ impl<'a> List<'a> {
         Self { representation: ListRepresentation::DataPairs(pairs) }
     }
 
+    pub(crate) fn as_data_slice(&self) -> Option<&'a [&'a PlutusData<'a>]> {
+        match self.representation {
+            ListRepresentation::Data(values) => Some(values),
+            ListRepresentation::Flat(_) | ListRepresentation::Cons(_) | ListRepresentation::DataPairs(_) => None,
+        }
+    }
+
+    pub(crate) fn as_data_pairs_slice(&self) -> Option<&'a [(&'a PlutusData<'a>, &'a PlutusData<'a>)]> {
+        match self.representation {
+            ListRepresentation::DataPairs(pairs) => Some(pairs),
+            ListRepresentation::Flat(_) | ListRepresentation::Cons(_) | ListRepresentation::Data(_) => None,
+        }
+    }
+
     pub fn len(&self) -> usize {
         match self.representation {
             ListRepresentation::Flat(values) => values.len(),

@@ -425,6 +425,10 @@ where
         Ok(())
     }
 
+    pub(super) fn remaining_budget(&self) -> ExBudget {
+        self.ex_budget
+    }
+
     pub(super) fn spend_budget(&mut self, spend_budget: ExBudget) -> Result<(), MachineError<'a, V>> {
         self.ex_budget.mem = self.ex_budget.mem.saturating_sub(spend_budget.mem);
         self.ex_budget.cpu = self.ex_budget.cpu.saturating_sub(spend_budget.cpu);
