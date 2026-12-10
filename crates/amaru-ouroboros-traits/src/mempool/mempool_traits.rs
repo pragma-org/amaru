@@ -14,11 +14,7 @@
 
 use std::{sync::Arc, time::SystemTime};
 
-use amaru_kernel::{
-    Point, TransactionId,
-    cbor::{self, WithOriginalBytes},
-    to_cbor,
-};
+use amaru_kernel::{HasEra, MempoolTransaction, MempoolTransactionId, Point, TransactionId};
 
 use crate::mempool::{MempoolSeqNo, MempoolState, TxInsertResult, TxOrigin};
 
@@ -38,10 +34,17 @@ pub struct MempoolEntry<Tx, State = ()> {
     pub admitted_at: SystemTime,
 }
 
-impl<Tx: cbor::Encode<()>, State> MempoolEntry<Tx, State> {
+impl<Tx: HasEra, State> MempoolEntry<Tx, State> {
+    /// The id of the transaction, tagged with the era of the transaction.
+    pub fn mempool_transaction_id(&self) -> MempoolTransactionId {
+        MempoolTransactionId { era: self.tx.era(), id: self.tx_id }
+    }
+}
+
+impl<Tx: AsRef<[u8]>, State> MempoolEntry<Tx, State> {
     /// Return the transaction's serialized bytes.
     pub fn original_bytes(&self) -> Vec<u8> {
-        to_cbor(&self.tx)
+        self.tx.as_ref().to_vec()
     }
 }
 
@@ -80,8 +83,9 @@ where
 
     /// Return transaction ids from `from_seq` (inclusive), up to `limit` entries.
     ///
+    /// Each id is tagged with the era of its transaction.
     /// Results are ordered by their insertion sequence number.
-    fn slice(&self, from_seq: MempoolSeqNo, limit: u16) -> Vec<(TransactionId, u32, MempoolSeqNo)>;
+    fn slice(&self, from_seq: MempoolSeqNo, limit: u16) -> Vec<(MempoolTransactionId, u32, MempoolSeqNo)>;
 
     /// Remove the identified transactions from the active relay set.
     fn remove(&self, ids: &[TransactionId]);
@@ -118,4 +122,4 @@ where
     fn iter(&self) -> Box<dyn Iterator<Item = Arc<MempoolEntry<Tx, State>>> + '_>;
 }
 
-pub type ResourceMempool<Tx, State = ()> = Arc<dyn Mempool<WithOriginalBytes<Tx>, State>>;
+pub type ResourceMempool<State = ()> = Arc<dyn Mempool<MempoolTransaction, State>>;

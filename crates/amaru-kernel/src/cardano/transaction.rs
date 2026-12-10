@@ -65,13 +65,14 @@ impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for Transaction {
 impl<'d, C: cbor::HasProtocolVersion> cbor::decode::Decode<'d, C> for Transaction {
     fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
-            assert_len(4)?;
-            Ok(Self {
-                body: d.decode_with(ctx)?,
-                witnesses: d.decode_with(ctx)?,
-                is_expected_valid: d.decode_with(ctx)?,
-                auxiliary_data: d.decode_with(ctx)?,
-            })
+            let body = d.decode_with(ctx)?;
+            let witnesses = d.decode_with(ctx)?;
+            // Transactions from eras before Alonzo have no `is_valid` element, and are always valid.
+            let has_validity_flag = d.datatype()? == cbor::data::Type::Bool;
+            assert_len(if has_validity_flag { 4 } else { 3 })?;
+            let is_expected_valid = if has_validity_flag { d.decode_with(ctx)? } else { true };
+            let auxiliary_data = d.decode_with(ctx)?;
+            Ok(Self { body, witnesses, is_expected_valid, auxiliary_data })
         })
     }
 }

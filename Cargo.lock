@@ -494,7 +494,6 @@ dependencies = [
  "axum",
  "futures-util",
  "hex",
- "minicbor",
  "num",
  "opentelemetry",
  "opentelemetry-otlp",

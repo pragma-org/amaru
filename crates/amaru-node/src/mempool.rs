@@ -19,7 +19,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use amaru_kernel::{Transaction, cbor::WithOriginalBytes};
+use amaru_kernel::{EraHistory, MempoolTransaction};
 use amaru_ledger::state::volatile::VolatileFragment;
 use amaru_mempool::InMemoryMempool;
 use amaru_ouroboros::{MempoolMsg, TxInsertResult, TxOrigin};
@@ -29,12 +29,12 @@ use futures_util::{FutureExt, future::Shared};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio_util::sync::CancellationToken;
 
-pub(crate) type Pool = InMemoryMempool<WithOriginalBytes<Transaction>, VolatileFragment>;
+pub(crate) type Pool = InMemoryMempool<MempoolTransaction, VolatileFragment>;
 
 /// Membership of the node's transaction pool, in insertion order.
-pub type MempoolSnapshot = amaru_mempool::MempoolSnapshot<WithOriginalBytes<Transaction>, VolatileFragment>;
+pub type MempoolSnapshot = amaru_mempool::MempoolSnapshot<MempoolTransaction, VolatileFragment>;
 /// A committed insertion or batch of removals.
-pub type MempoolEvent = amaru_mempool::MempoolEvent<WithOriginalBytes<Transaction>, VolatileFragment>;
+pub type MempoolEvent = amaru_mempool::MempoolEvent<MempoolTransaction, VolatileFragment>;
 
 /// Inspection, subscription, and submission for one node run.
 /// Retaining this handle does not retain the runtime or stores.
@@ -44,6 +44,8 @@ pub struct MempoolServices {
     sender: Sender<MempoolMsg>,
     closing: CancellationToken,
     termination: Shared<BoxFuture<'static, ()>>,
+    /// Gives the era to which a submitted transaction is translated.
+    era_history: Arc<EraHistory>,
 }
 
 impl MempoolServices {
@@ -54,10 +56,11 @@ impl MempoolServices {
         pool: &Arc<Pool>,
         sender: Sender<MempoolMsg>,
         termination: BoxFuture<'static, ()>,
+        era_history: Arc<EraHistory>,
     ) -> (Self, tokio_util::sync::DropGuard) {
         let closing = CancellationToken::new();
         let guard = closing.clone().drop_guard();
-        (Self { pool: Arc::downgrade(pool), sender, closing, termination: termination.shared() }, guard)
+        (Self { pool: Arc::downgrade(pool), sender, closing, termination: termination.shared(), era_history }, guard)
     }
 
     pub(crate) fn close(&self) {
@@ -113,13 +116,8 @@ impl MempoolServices {
         if bytes.len() > Self::MAX_INPUT_SIZE_BYTES {
             return Err(MempoolError::InputTooLarge { size_bytes: bytes.len(), max_bytes: Self::MAX_INPUT_SIZE_BYTES });
         }
-        let mut decoder = minicbor::Decoder::new(bytes);
-        let tx = decoder
-            .decode::<WithOriginalBytes<Transaction>>()
+        let tx = MempoolTransaction::from_untagged_bytes(bytes, self.era_history.current_era_tag())
             .map_err(|error| MempoolError::InvalidCbor(error.to_string()))?;
-        if decoder.position() != bytes.len() {
-            return Err(MempoolError::InvalidCbor("trailing bytes after transaction".into()));
-        }
         self.while_running(async {
             self.sender
                 .call(

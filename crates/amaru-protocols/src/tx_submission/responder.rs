@@ -22,7 +22,7 @@ use std::{
 
 use ProtocolError::*;
 use TerminationCause::*;
-use amaru_kernel::{EraHistory, Peer, Transaction, TransactionId, cbor::WithOriginalBytes, to_cbor};
+use amaru_kernel::{EraHistory, EraName, MempoolTransaction, Peer, TransactionId};
 use amaru_observability::{Instrument, debug, debug_span, error, trace, warn};
 use amaru_ouroboros::{
     ConnectionId, MempoolInsertResult, MempoolMsg, MempoolSeqNo, RemoteProtocol, TxInsertResult, TxOrigin,
@@ -39,7 +39,8 @@ use crate::{
         miniprotocol, outcome,
     },
     tx_submission::{
-        Blocking, EraTaggedTxId, Message, ProtocolError, ResponderParams, State, TerminationCause, TxSizeMismatch,
+        Blocking, MempoolTransactionId, Message, ProtocolError, ResponderParams, State, TerminationCause,
+        TxSizeMismatch,
     },
 };
 
@@ -226,13 +227,9 @@ impl ProtocolState<Responder> for State {
         Ok(match (self, input) {
             (State::Init, Message::Init) => (outcome().result(ResponderResult::Init), State::Idle),
             (State::TxIdsBlocking | State::TxIdsNonBlocking, Message::ReplyTxIds(tagged_ids)) => {
-                let tx_ids = tagged_ids.into_iter().map(|(t, size)| (t.id, size)).collect();
-                (outcome().result(ResponderResult::ReplyTxIds(tx_ids)), State::Idle)
+                (outcome().result(ResponderResult::ReplyTxIds(tagged_ids)), State::Idle)
             }
-            (State::Txs, Message::ReplyTxs(tagged_txs)) => {
-                let txs = tagged_txs.into_iter().map(|t| t.tx).collect();
-                (outcome().result(ResponderResult::ReplyTxs(txs)), State::Idle)
-            }
+            (State::Txs, Message::ReplyTxs(txs)) => (outcome().result(ResponderResult::ReplyTxs(txs)), State::Idle),
             (State::TxIdsBlocking, Message::Done) => (outcome().result(ResponderResult::Done).want_next(), State::Init),
             (this, input) => anyhow::bail!("invalid state: {:?} <- {:?}", this, input),
         })
@@ -286,8 +283,8 @@ pub enum FetchOutcome {
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ResponderResult {
     Init,
-    ReplyTxIds(Vec<(TransactionId, u32)>),
-    ReplyTxs(Vec<WithOriginalBytes<Transaction>>),
+    ReplyTxIds(Vec<(MempoolTransactionId, u32)>),
+    ReplyTxs(Vec<MempoolTransaction>),
     Done,
 }
 
@@ -360,6 +357,8 @@ pub struct TxSubmissionResponder<MempoolState = ()> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TxStateEntry {
     pub status: TxStatus,
+    /// The era under which the peer announced the transaction. The same era is used to request it.
+    pub era: EraName,
     /// Number of times this id currently appears in `unacked`.
     /// Always >= 1 while the entry exists.
     pub refcount: NonZeroU32,
@@ -414,7 +413,7 @@ where
     async fn process_tx_ids_reply(
         &mut self,
         mempool: &dyn AsyncMempool<MempoolState>,
-        tx_ids: Vec<(TransactionId, u32)>,
+        tx_ids: Vec<(MempoolTransactionId, u32)>,
     ) -> anyhow::Result<FetchOutcome> {
         debug!(protocols::tx_submission::responder::REPLY_TX_IDS_RECEIVED, peer = self.peer, count = tx_ids.len());
         let max_window: usize = self.params.max_window.get().into();
@@ -446,13 +445,14 @@ where
         // limit. Such a tx would also exceed `max_transaction_size` when the batch is the tighter
         // cap (`fetch_batch_bytes >= max_transaction_size`).
         let budget = max_advertised_tx_bytes(self.params.fetch_batch_bytes.get());
-        if let Some((tx_id, advertised)) = tx_ids.iter().find(|(_, size)| (*size as u64) > budget) {
-            return terminate_outcome(TxAdvertisedSizeTooLarge { tx_id: *tx_id, advertised: *advertised, budget });
+        if let Some((tagged, advertised)) = tx_ids.iter().find(|(_, size)| (*size as u64) > budget) {
+            return terminate_outcome(TxAdvertisedSizeTooLarge { tx_id: tagged.id, advertised: *advertised, budget });
         }
 
         // Append every advertised id to `unacked`.
         // Increment the tx_id refcount if there are duplicates
-        for (tx_id, size) in tx_ids {
+        for (tagged, size) in tx_ids {
+            let tx_id = tagged.id;
             self.unacked.push_back(tx_id);
             match self.tx_states.entry(tx_id) {
                 Entry::Occupied(mut e) => {
@@ -467,7 +467,7 @@ where
                     } else {
                         TxStatus::Pending(size)
                     };
-                    v.insert(TxStateEntry { status, refcount: one() });
+                    v.insert(TxStateEntry { status, era: tagged.era, refcount: one() });
                 }
             }
         }
@@ -475,7 +475,7 @@ where
         // Prepare a request for tx bodies
         let txs = self.txs_to_request(mempool).await;
         if !txs.is_empty() {
-            return Ok(FetchOutcome::Action(ResponderAction::SendRequestTxs(self.tag_ids(txs))));
+            return Ok(FetchOutcome::Action(ResponderAction::SendRequestTxs(txs)));
         }
 
         // No fetchable txs right now. Since the per-batch budget bound was already enforced
@@ -551,7 +551,7 @@ where
     /// size past `max_advertised_tx_bytes`. So when this returns empty with Pending entries
     /// remaining, the cause is mempool capacity.
     #[allow(clippy::expect_used)]
-    async fn txs_to_request(&mut self, mempool: &dyn AsyncMempool<MempoolState>) -> Vec<TransactionId> {
+    async fn txs_to_request(&mut self, mempool: &dyn AsyncMempool<MempoolState>) -> Vec<MempoolTransactionId> {
         let mut tx_ids = Vec::new();
         let mut reserved: u64 = 0;
         let budget = self.params.fetch_batch_bytes.get();
@@ -577,16 +577,17 @@ where
             }
 
             entry.status = TxStatus::Inflight(size);
-            tx_ids.push(tx_id);
+            tx_ids.push(MempoolTransactionId { era: entry.era, id: tx_id });
             reserved = next_total;
         }
 
         if !tx_ids.is_empty() {
+            let ids = tx_ids.iter().map(|tagged| tagged.id).collect::<Vec<_>>();
             debug!(
                 protocols::tx_submission::responder::REQUEST_TXS,
                 peer = self.peer,
                 count = tx_ids.len(),
-                ids = tx_ids.as_slice()
+                ids = ids.as_slice()
             );
         }
         tx_ids
@@ -598,7 +599,7 @@ where
     /// Hard errors (mempool stage unavailable or timed out) terminate the connection.
     async fn insert_txs(
         &mut self,
-        mut txs: Vec<WithOriginalBytes<Transaction>>,
+        mut txs: Vec<MempoolTransaction>,
         eff: &Effects<Inputs<ResponderLocalIn>>,
     ) -> anyhow::Result<Option<ResponderAction>> {
         debug!(protocols::tx_submission::responder::REPLY_TXS_RECEIVED, peer = self.peer, count = txs.len());
@@ -613,6 +614,19 @@ where
         if let Some(action) = self.validate_received_txs(&txs)? {
             return Ok(Some(action));
         }
+
+        // The sizes were checked against the bytes that the peer sent. From here on, the transactions are
+        // stored, and relayed, in the era of the chain.
+        let current_era = self.era_history.current_era_tag();
+        let mut translated = Vec::with_capacity(txs.len());
+        for tx in txs {
+            let (tx_id, era) = (tx.tx_id(), tx.era());
+            match tx.translate_to(current_era) {
+                Ok(tx) => translated.push(tx),
+                Err(_) => return terminate(TxNotTranslatable { tx_id, era }),
+            }
+        }
+        let txs = translated;
 
         // ReplyTxs is the peer's complete answer to the preceding RequestTxs. Every Inflight
         // entry is now resolved, whether the body arrived or not — set them all to Done so the
@@ -655,7 +669,7 @@ where
     /// body's tx_id won't be Inflight in `tx_states`, and then a `TxNotRequested` error is returned.
     ///
     /// Note that duplicate bodies are allowed in the in the batch (`insert_txs` have de-duplicated them).
-    fn validate_received_txs(&self, txs: &[WithOriginalBytes<Transaction>]) -> anyhow::Result<Option<ResponderAction>> {
+    fn validate_received_txs(&self, txs: &[MempoolTransaction]) -> anyhow::Result<Option<ResponderAction>> {
         let not_requested: Vec<TransactionId> = txs
             .iter()
             .map(|tx| tx.tx_id())
@@ -677,7 +691,7 @@ where
                     Some(TxStatus::Inflight(size)) => size,
                     _ => 0,
                 };
-                let actual = to_cbor(tx).len() as u32;
+                let actual = tx.size_bytes() as u32;
                 (actual.abs_diff(advertised) > MAX_TX_SIZE_DISCREPANCY).then_some(TxSizeMismatch {
                     tx_id,
                     advertised,
@@ -769,7 +783,7 @@ where
     ) -> Option<ResponderAction> {
         let txs = self.txs_to_request(mempool).await;
         if !txs.is_empty() {
-            let action = ResponderAction::SendRequestTxs(self.tag_ids(txs));
+            let action = ResponderAction::SendRequestTxs(txs);
             self.schedule_inflight_timeout(&action, eff).await;
             return Some(action);
         }
@@ -794,12 +808,6 @@ where
 
     fn has_pending(&self) -> bool {
         self.tx_states.values().any(|e| e.status.is_pending())
-    }
-
-    /// Wrap each `tx_id` with the current era tag for outgoing wire messages.
-    fn tag_ids(&self, items: Vec<TransactionId>) -> Vec<EraTaggedTxId> {
-        let era = self.era_history.current_era_tag();
-        items.into_iter().map(|id| EraTaggedTxId { era, id }).collect()
     }
 }
 
@@ -879,12 +887,12 @@ impl<MempoolState> AsRef<StageRef<MuxMessage>> for TxSubmissionResponder<Mempool
 
 /// Actions produced by the responder stage.
 ///
-/// `SendRequestTxs` carries a list of [`EraTaggedTxId`]s — each id is tagged with the era
+/// `SendRequestTxs` carries a list of [`MempoolTransactionId`]s — each id is tagged with the era
 /// the responder will request it in.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ResponderAction {
     SendRequestTxIds { ack: u16, req: u16, blocking: Blocking },
-    SendRequestTxs(Vec<EraTaggedTxId>),
+    SendRequestTxs(Vec<MempoolTransactionId>),
     Error(TerminationCause),
 }
 
@@ -917,12 +925,12 @@ pub enum TxSubmissionMsg {
         caller: StageRef<()>,
     },
     Insert {
-        tx: Box<WithOriginalBytes<Transaction>>,
+        tx: Box<MempoolTransaction>,
         origin: TxOrigin,
         caller: StageRef<Result<TxInsertResult, MempoolInsertResult>>,
     },
     InsertBatch {
-        txs: Vec<WithOriginalBytes<Transaction>>,
+        txs: Vec<MempoolTransaction>,
         origin: TxOrigin,
         caller: StageRef<Result<Vec<TxInsertResult>, MempoolInsertResult>>,
     },
@@ -935,7 +943,7 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    use amaru_kernel::{EraHistory, EraName, NonEmptyBytes, Transaction};
+    use amaru_kernel::{EraHistory, EraName, NonEmptyBytes, to_cbor};
     use amaru_mempool::strategies::InMemoryMempool;
     use amaru_ouroboros::ResourceMempool;
     use amaru_ouroboros_traits::{
@@ -952,8 +960,7 @@ mod tests {
     use crate::{
         mux::{HandlerMessage, MuxMessage, Sent},
         tx_submission::{
-            DEFAULT_FETCH_BATCH_BYTES, DEFAULT_MAX_OUTSTANDING_TX_IDS, EraTaggedTx, assert_actions_eq,
-            tests::create_transactions,
+            DEFAULT_FETCH_BATCH_BYTES, DEFAULT_MAX_OUTSTANDING_TX_IDS, assert_actions_eq, tests::create_transactions,
         },
     };
 
@@ -1026,6 +1033,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_announced_era_is_used_to_request_a_transaction() -> anyhow::Result<()> {
+        let txs = create_transactions(1);
+        let announced = MempoolTransactionId { era: EraName::Mary, id: txs[0].tx_id() };
+        let mempool = Arc::new(InMemoryMempool::default());
+
+        let announcement = ResponderResult::ReplyTxIds(vec![(announced, txs[0].size_bytes() as u32)]);
+        let actions = run_stage(mempool, vec![init(), announcement]).await?;
+
+        assert_actions_eq(
+            &actions,
+            &[request_tx_ids(0, 10, Blocking::Yes), ResponderAction::SendRequestTxs(vec![announced])],
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn advertised_size_exceeding_fetch_budget_terminates_the_protocol() -> anyhow::Result<()> {
         let txs = create_transactions(1);
         let mempool = Arc::new(InMemoryMempool::default());
@@ -1033,7 +1056,7 @@ mod tests {
         let params = test_params();
         let budget = params.fetch_batch_bytes.get();
         let advertised = (budget + 1) as u32;
-        let oversized = ResponderResult::ReplyTxIds(vec![(txs[0].tx_id(), advertised)]);
+        let oversized = ResponderResult::ReplyTxIds(vec![(txs[0].mempool_transaction_id(), advertised)]);
 
         let actions = run_stage(mempool, vec![init(), oversized]).await?;
         assert_actions_eq(
@@ -1059,7 +1082,7 @@ mod tests {
         let actions = run_stage_and_return_state_with(
             responder_with(params),
             mempool,
-            vec![init(), ResponderResult::ReplyTxIds(vec![(txs[0].tx_id(), advertised)])],
+            vec![init(), ResponderResult::ReplyTxIds(vec![(txs[0].mempool_transaction_id(), advertised)])],
         )
         .await?
         .0;
@@ -1083,7 +1106,7 @@ mod tests {
             std::num::NonZeroU64::new(1_000_000).expect("batch"),
         );
         let advertised = 16_000u32;
-        let tx_ids: Vec<_> = txs.iter().map(|tx| (tx.tx_id(), advertised)).collect();
+        let tx_ids: Vec<_> = txs.iter().map(|tx| (tx.mempool_transaction_id(), advertised)).collect();
 
         let actions = run_stage_and_return_state_with(
             responder_with(params),
@@ -1127,12 +1150,12 @@ mod tests {
 
         let txs = create_transactions(4);
         let era = test_era();
-        let body: u64 = txs.iter().map(|tx| to_cbor(tx).len() as u64).sum();
-        let reply_txs = Message::ReplyTxs(txs.iter().cloned().map(|tx| EraTaggedTx { era, tx }).collect());
+        let body: u64 = txs.iter().map(|tx| tx.size_bytes() as u64).sum();
+        let reply_txs = Message::ReplyTxs(txs.to_vec());
         assert!(to_cbor(&reply_txs).len() as u64 <= reply_txs_wire_bytes(txs.len(), body));
 
         let reply_ids = Message::ReplyTxIds(
-            txs.iter().map(|tx| (EraTaggedTxId { era, id: tx.tx_id() }, to_cbor(tx).len() as u32)).collect(),
+            txs.iter().map(|tx| (MempoolTransactionId { era, id: tx.tx_id() }, tx.size_bytes() as u32)).collect(),
         );
         assert!(to_cbor(&reply_ids).len() <= reply_tx_ids_max_bytes(txs.len()));
     }
@@ -1231,10 +1254,13 @@ mod tests {
         let mempool = Arc::new(InMemoryMempool::default());
 
         // Advertise a deliberately wrong size for tx[0]
-        let bad_advertisement = ResponderResult::ReplyTxIds(vec![(txs[0].tx_id(), 1), (txs[1].tx_id(), 1)]);
+        let bad_advertisement = ResponderResult::ReplyTxIds(vec![
+            (txs[0].mempool_transaction_id(), 1),
+            (txs[1].mempool_transaction_id(), 1),
+        ]);
         let actions = run_stage(mempool, vec![init(), bad_advertisement, reply_txs(&txs, &[0])]).await?;
 
-        let actual = to_cbor(&txs[0]).len() as u32;
+        let actual = txs[0].size_bytes() as u32;
         assert_actions_eq(
             &actions,
             &[
@@ -1251,9 +1277,9 @@ mod tests {
         let txs = create_transactions(1);
         let mempool = Arc::new(InMemoryMempool::default());
 
-        let actual = to_cbor(&txs[0]).len() as u32;
+        let actual = txs[0].size_bytes() as u32;
         let advertised = actual + MAX_TX_SIZE_DISCREPANCY;
-        let bad_advertisement = ResponderResult::ReplyTxIds(vec![(txs[0].tx_id(), advertised)]);
+        let bad_advertisement = ResponderResult::ReplyTxIds(vec![(txs[0].mempool_transaction_id(), advertised)]);
         let actions = run_stage(mempool, vec![init(), bad_advertisement, reply_txs(&txs, &[0])]).await?;
 
         assert_actions_eq(
@@ -1284,7 +1310,7 @@ mod tests {
     fn inflight_timeout_with_pending_ids_terminates_protocol() {
         let txs = create_transactions(1);
         let mut responder = new_responder();
-        add_tx_id(&mut responder, txs[0].tx_id(), TxStatus::Inflight(to_cbor(&txs[0]).len() as u32));
+        add_tx_id(&mut responder, txs[0].tx_id(), TxStatus::Inflight(txs[0].size_bytes() as u32));
 
         let action = responder.handle_inflight_timeout(&State::Txs, 0);
         assert_eq!(action, Some(ResponderAction::Error(TxFetchTimeout)));
@@ -1335,8 +1361,8 @@ mod tests {
         // cannot stall by going silent after the request.
         let txs = create_transactions(2);
         let mut responder = new_responder();
-        add_tx_id(&mut responder, txs[0].tx_id(), TxStatus::Inflight(to_cbor(&txs[0]).len() as u32));
-        add_tx_id(&mut responder, txs[1].tx_id(), TxStatus::Inflight(to_cbor(&txs[1]).len() as u32));
+        add_tx_id(&mut responder, txs[0].tx_id(), TxStatus::Inflight(txs[0].size_bytes() as u32));
+        add_tx_id(&mut responder, txs[1].tx_id(), TxStatus::Inflight(txs[1].size_bytes() as u32));
         responder.tx_states.get_mut(&txs[0].tx_id()).unwrap().status = TxStatus::Done;
 
         let action = responder.handle_inflight_timeout(&State::Txs, 0);
@@ -1350,7 +1376,7 @@ mod tests {
 
     fn timeout_harness(rt: &Runtime) -> TimeoutHarness {
         let mut network = SimulationBuilder::default();
-        network.resources().put::<ResourceMempool<Transaction>>(Arc::new(InMemoryMempool::default()));
+        network.resources().put::<ResourceMempool>(Arc::new(InMemoryMempool::default()));
         network
             .resources()
             .put::<amaru_ouroboros::PeerTrackingResource>(Arc::new(crate::peer_tracking::InMemoryPeerTracking::new()));
@@ -1402,16 +1428,17 @@ mod tests {
         Inputs::Network(HandlerMessage::FromNetwork(NonEmptyBytes::encode(&msg)))
     }
 
-    fn reply_tx_ids_msg(txs: &[WithOriginalBytes<Transaction>], ids: &[usize]) -> Message {
+    fn reply_tx_ids_msg(txs: &[MempoolTransaction], ids: &[usize]) -> Message {
         let era = test_era();
         Message::ReplyTxIds(
-            ids.iter().map(|&i| (EraTaggedTxId { era, id: txs[i].tx_id() }, to_cbor(&txs[i]).len() as u32)).collect(),
+            ids.iter()
+                .map(|&i| (MempoolTransactionId { era, id: txs[i].tx_id() }, txs[i].size_bytes() as u32))
+                .collect(),
         )
     }
 
-    fn reply_txs_msg(txs: &[WithOriginalBytes<Transaction>], ids: &[usize]) -> Message {
-        let era = test_era();
-        Message::ReplyTxs(ids.iter().map(|&i| EraTaggedTx { era, tx: txs[i].clone() }).collect())
+    fn reply_txs_msg(txs: &[MempoolTransaction], ids: &[usize]) -> Message {
+        Message::ReplyTxs(ids.iter().map(|&i| txs[i].clone()).collect())
     }
 
     fn pump_without_advancing(h: &mut TimeoutHarness) -> Blocked {
@@ -1422,7 +1449,7 @@ mod tests {
         h.running.enqueue_msg(&h.tx_sub, [network_input(msg)]);
     }
 
-    fn init_and_request_txs(h: &mut TimeoutHarness, txs: &[WithOriginalBytes<Transaction>]) {
+    fn init_and_request_txs(h: &mut TimeoutHarness, txs: &[MempoolTransaction]) {
         feed(h, Message::Init);
         pump_without_advancing(h).assert_idle();
         feed(h, reply_tx_ids_msg(txs, &[0]));
@@ -1483,7 +1510,7 @@ mod tests {
 
     /// Advertise three txs so the byte budget fetches two and leaves one pending. The follow-up
     /// `RequestTxIds` is then non-blocking.
-    fn arm_nonblocking_request_tx_ids(h: &mut TimeoutHarness) -> Vec<WithOriginalBytes<Transaction>> {
+    fn arm_nonblocking_request_tx_ids(h: &mut TimeoutHarness) -> Vec<MempoolTransaction> {
         let txs = create_transactions(3);
         feed(h, Message::Init);
         pump_without_advancing(h).assert_idle();
@@ -1653,8 +1680,8 @@ mod tests {
 
     /// Build a `(TransactionId, advertised_size)` list for the given transactions, with sizes computed
     /// from the actual CBOR encoding (so the byte-budget logic in `txs_to_request` is realistic).
-    fn advertised(txs: &[WithOriginalBytes<Transaction>], indexes: &[usize]) -> Vec<(TransactionId, u32)> {
-        indexes.iter().map(|i| (txs[*i].tx_id(), to_cbor(&txs[*i]).len() as u32)).collect()
+    fn advertised(txs: &[MempoolTransaction], indexes: &[usize]) -> Vec<(MempoolTransactionId, u32)> {
+        indexes.iter().map(|i| (txs[*i].mempool_transaction_id(), txs[*i].size_bytes() as u32)).collect()
     }
 
     #[test]
@@ -1685,7 +1712,7 @@ mod tests {
     /// equivalent of `fetch_batch=2`). Computed at call time so it stays correct if the synthetic
     /// tx encoding changes. Production defaults (`393_240` bytes) are exercised via `Config`.
     fn test_params() -> ResponderParams {
-        let sample_size = to_cbor(&crate::tx_submission::tests::create_transaction(0)).len() as u64;
+        let sample_size = crate::tx_submission::tests::create_transaction(0).size_bytes() as u64;
         let max_window = std::num::NonZeroU16::new(10).expect("test max_window must be non-zero");
         let fetch_batch_bytes =
             std::num::NonZeroU64::new(2 * sample_size).expect("test fetch_batch_bytes must be non-zero");
@@ -1733,7 +1760,7 @@ mod tests {
                     }
                 }
                 ResponderResult::ReplyTxs(txs) => {
-                    let txs: Vec<WithOriginalBytes<Transaction>> =
+                    let txs: Vec<MempoolTransaction> =
                         txs.into_iter().map(|tx| (tx.tx_id(), tx)).collect::<BTreeMap<_, _>>().into_values().collect();
                     if let Some(action) = responder.validate_received_txs(&txs)? {
                         Some(action)
@@ -1769,11 +1796,13 @@ mod tests {
         ResponderResult::Done
     }
 
-    fn reply_tx_ids(txs: &[WithOriginalBytes<Transaction>], ids: &[usize]) -> ResponderResult {
-        ResponderResult::ReplyTxIds(ids.iter().map(|id| (txs[*id].tx_id(), to_cbor(&txs[*id]).len() as u32)).collect())
+    fn reply_tx_ids(txs: &[MempoolTransaction], ids: &[usize]) -> ResponderResult {
+        ResponderResult::ReplyTxIds(
+            ids.iter().map(|id| (txs[*id].mempool_transaction_id(), txs[*id].size_bytes() as u32)).collect(),
+        )
     }
 
-    fn reply_txs(txs: &[WithOriginalBytes<Transaction>], ids: &[usize]) -> ResponderResult {
+    fn reply_txs(txs: &[MempoolTransaction], ids: &[usize]) -> ResponderResult {
         ResponderResult::ReplyTxs(ids.iter().map(|id| txs[*id].clone()).collect())
     }
 
@@ -1781,9 +1810,10 @@ mod tests {
         ResponderAction::SendRequestTxIds { ack, req, blocking }
     }
 
-    fn request_txs(txs: &[WithOriginalBytes<Transaction>], ids: &[usize]) -> ResponderAction {
+    fn request_txs(txs: &[MempoolTransaction], ids: &[usize]) -> ResponderAction {
         let era = test_era();
-        let payload: Vec<EraTaggedTxId> = ids.iter().map(|id| EraTaggedTxId { era, id: txs[*id].tx_id() }).collect();
+        let payload: Vec<MempoolTransactionId> =
+            ids.iter().map(|id| MempoolTransactionId { era, id: txs[*id].tx_id() }).collect();
         ResponderAction::SendRequestTxs(payload)
     }
 
@@ -1793,12 +1823,12 @@ mod tests {
 
     fn add_tx_id(responder: &mut TxSubmissionResponder, tx_id: TransactionId, status: TxStatus) {
         responder.unacked.push_back(tx_id);
-        responder.tx_states.insert(tx_id, TxStateEntry { status, refcount: one() });
+        responder.tx_states.insert(tx_id, TxStateEntry { status, era: test_era(), refcount: one() });
     }
 
     #[derive(Clone)]
     struct MockMempool {
-        inner: Arc<InMemoryMempool<WithOriginalBytes<Transaction>>>,
+        inner: Arc<InMemoryMempool<MempoolTransaction>>,
         insert_results: Arc<Mutex<BTreeMap<TransactionId, TxInsertResult>>>,
         contains: Option<bool>,
         near_capacity: Option<bool>,
@@ -1827,8 +1857,8 @@ mod tests {
         }
     }
 
-    impl Mempool<WithOriginalBytes<Transaction>> for MockMempool {
-        fn insert(&self, tx: WithOriginalBytes<Transaction>, _: (), tx_origin: TxOrigin) -> TxInsertResult {
+    impl Mempool<MempoolTransaction> for MockMempool {
+        fn insert(&self, tx: MempoolTransaction, _: (), tx_origin: TxOrigin) -> TxInsertResult {
             let tx_id = tx.tx_id();
             self.insert_results
                 .lock()
@@ -1837,14 +1867,11 @@ mod tests {
                 .unwrap_or_else(|| Mempool::insert(self.inner.as_ref(), tx, (), tx_origin))
         }
 
-        fn read(&self) -> Box<dyn MempoolRead<WithOriginalBytes<Transaction>> + '_> {
+        fn read(&self) -> Box<dyn MempoolRead<MempoolTransaction> + '_> {
             Mempool::read(self.inner.as_ref())
         }
 
-        fn read_at(
-            &self,
-            tip: amaru_kernel::Point,
-        ) -> Option<Box<dyn MempoolRead<WithOriginalBytes<Transaction>> + '_>> {
+        fn read_at(&self, tip: amaru_kernel::Point) -> Option<Box<dyn MempoolRead<MempoolTransaction> + '_>> {
             Mempool::read_at(self.inner.as_ref(), tip)
         }
 
@@ -1852,7 +1879,7 @@ mod tests {
             self.contains.unwrap_or_else(|| Mempool::contains(self.inner.as_ref(), tx_id))
         }
 
-        fn slice(&self, from_seq: MempoolSeqNo, limit: u16) -> Vec<(TransactionId, u32, MempoolSeqNo)> {
+        fn slice(&self, from_seq: MempoolSeqNo, limit: u16) -> Vec<(MempoolTransactionId, u32, MempoolSeqNo)> {
             Mempool::slice(self.inner.as_ref(), from_seq, limit)
         }
 

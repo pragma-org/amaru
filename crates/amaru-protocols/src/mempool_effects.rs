@@ -14,7 +14,7 @@
 
 use std::{fmt::Debug, marker::PhantomData};
 
-use amaru_kernel::{Point, Transaction, TransactionId, cbor::WithOriginalBytes};
+use amaru_kernel::{MempoolTransaction, MempoolTransactionId, Point, TransactionId};
 use amaru_ouroboros_traits::{Mempool, MempoolSeqNo, MempoolState, ResourceMempool, TxInsertResult, TxOrigin};
 use amaru_pure_stage::{BoxFuture, DurationDist, Effects, ExternalEffectAPI, Resources, SendData, Void};
 use serde::{Deserialize, Serialize};
@@ -37,25 +37,24 @@ where
     State: Send + Sync + 'static,
 {
     /// Insert a transaction and its validated state fragment, preserving the origin used for relay policy.
-    fn insert(
-        &self,
-        tx: WithOriginalBytes<Transaction>,
-        state: State,
-        tx_origin: TxOrigin,
-    ) -> BoxFuture<'_, TxInsertResult>;
+    fn insert(&self, tx: MempoolTransaction, state: State, tx_origin: TxOrigin) -> BoxFuture<'_, TxInsertResult>;
 
     /// Retrieve transactions by id in insertion order, omitting unknown ids.
-    fn get(&self, ids: &[TransactionId]) -> BoxFuture<'_, Vec<WithOriginalBytes<Transaction>>>;
+    fn get(&self, ids: &[TransactionId]) -> BoxFuture<'_, Vec<MempoolTransaction>>;
 
     /// Return whether a transaction with the given id is currently active.
     fn contains(&self, tx_id: &TransactionId) -> BoxFuture<'_, bool>;
 
     /// Return transaction ids from `from_seq` (inclusive), in insertion order.
-    fn slice(&self, from_seq: MempoolSeqNo, limit: u16) -> BoxFuture<'_, Vec<(TransactionId, u32, MempoolSeqNo)>>;
+    fn slice(
+        &self,
+        from_seq: MempoolSeqNo,
+        limit: u16,
+    ) -> BoxFuture<'_, Vec<(MempoolTransactionId, u32, MempoolSeqNo)>>;
 
     /// Return a cloned snapshot in insertion order. The async boundary cannot expose borrowed
     /// transactions from the underlying mempool read view.
-    fn iter(&self) -> BoxFuture<'_, Vec<WithOriginalBytes<Transaction>>>;
+    fn iter(&self) -> BoxFuture<'_, Vec<MempoolTransaction>>;
 
     /// Remove the identified transactions from the active relay set.
     fn remove(&self, ids: &[TransactionId]) -> BoxFuture<'_, ()>;
@@ -89,16 +88,11 @@ impl<State> MempoolEffects<State>
 where
     State: SerializableMempoolState,
 {
-    pub fn insert(
-        &self,
-        tx: WithOriginalBytes<Transaction>,
-        state: State,
-        tx_origin: TxOrigin,
-    ) -> BoxFuture<'_, TxInsertResult> {
+    pub fn insert(&self, tx: MempoolTransaction, state: State, tx_origin: TxOrigin) -> BoxFuture<'_, TxInsertResult> {
         self.effects.external(Insert { tx, state, tx_origin })
     }
 
-    pub fn iter(&self) -> BoxFuture<'_, Vec<(WithOriginalBytes<Transaction>, State)>> {
+    pub fn iter(&self) -> BoxFuture<'_, Vec<(MempoolTransaction, State)>> {
         self.effects.external(Iter(PhantomData))
     }
 
@@ -112,16 +106,11 @@ impl<State> AsyncMempool<State> for MempoolEffects<State>
 where
     State: SerializableMempoolState,
 {
-    fn insert(
-        &self,
-        tx: WithOriginalBytes<Transaction>,
-        state: State,
-        tx_origin: TxOrigin,
-    ) -> BoxFuture<'_, TxInsertResult> {
+    fn insert(&self, tx: MempoolTransaction, state: State, tx_origin: TxOrigin) -> BoxFuture<'_, TxInsertResult> {
         self.effects.external(Insert { tx, state, tx_origin })
     }
 
-    fn get(&self, ids: &[TransactionId]) -> BoxFuture<'_, Vec<WithOriginalBytes<Transaction>>> {
+    fn get(&self, ids: &[TransactionId]) -> BoxFuture<'_, Vec<MempoolTransaction>> {
         self.effects.external(Get::<State>::new(ids))
     }
 
@@ -129,11 +118,15 @@ where
         self.effects.external(ContainsTx::<State>::new(*tx_id))
     }
 
-    fn slice(&self, from_seq: MempoolSeqNo, limit: u16) -> BoxFuture<'_, Vec<(TransactionId, u32, MempoolSeqNo)>> {
+    fn slice(
+        &self,
+        from_seq: MempoolSeqNo,
+        limit: u16,
+    ) -> BoxFuture<'_, Vec<(MempoolTransactionId, u32, MempoolSeqNo)>> {
         self.effects.external(Slice::<State>::new(from_seq, limit))
     }
 
-    fn iter(&self) -> BoxFuture<'_, Vec<WithOriginalBytes<Transaction>>> {
+    fn iter(&self) -> BoxFuture<'_, Vec<MempoolTransaction>> {
         self.effects.external(IterTransactions::<State>(PhantomData))
     }
 
@@ -156,19 +149,14 @@ where
 
 impl<T, State> AsyncMempool<State> for std::sync::Arc<T>
 where
-    T: amaru_ouroboros_traits::Mempool<WithOriginalBytes<Transaction>, State> + ?Sized,
+    T: amaru_ouroboros_traits::Mempool<MempoolTransaction, State> + ?Sized,
     State: Clone + Send + Sync + 'static,
 {
-    fn insert(
-        &self,
-        tx: WithOriginalBytes<Transaction>,
-        state: State,
-        tx_origin: TxOrigin,
-    ) -> BoxFuture<'_, TxInsertResult> {
+    fn insert(&self, tx: MempoolTransaction, state: State, tx_origin: TxOrigin) -> BoxFuture<'_, TxInsertResult> {
         Box::pin(async move { Mempool::insert(self.as_ref(), tx, state, tx_origin) })
     }
 
-    fn get(&self, ids: &[TransactionId]) -> BoxFuture<'_, Vec<WithOriginalBytes<Transaction>>> {
+    fn get(&self, ids: &[TransactionId]) -> BoxFuture<'_, Vec<MempoolTransaction>> {
         let transactions = Mempool::read(self.as_ref()).get(ids).into_iter().map(|(tx, _)| tx.clone()).collect();
         Box::pin(async move { transactions })
     }
@@ -178,11 +166,15 @@ where
         Box::pin(async move { Mempool::contains(self.as_ref(), &tx_id) })
     }
 
-    fn slice(&self, from_seq: MempoolSeqNo, limit: u16) -> BoxFuture<'_, Vec<(TransactionId, u32, MempoolSeqNo)>> {
+    fn slice(
+        &self,
+        from_seq: MempoolSeqNo,
+        limit: u16,
+    ) -> BoxFuture<'_, Vec<(MempoolTransactionId, u32, MempoolSeqNo)>> {
         Box::pin(async move { Mempool::slice(self.as_ref(), from_seq, limit) })
     }
 
-    fn iter(&self) -> BoxFuture<'_, Vec<WithOriginalBytes<Transaction>>> {
+    fn iter(&self) -> BoxFuture<'_, Vec<MempoolTransaction>> {
         let transactions = Mempool::read(self.as_ref()).iter().map(|entry| entry.tx.clone()).collect();
         Box::pin(async move { transactions })
     }
@@ -209,7 +201,7 @@ where
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Insert<State> {
-    tx: WithOriginalBytes<Transaction>,
+    tx: MempoolTransaction,
     state: State,
     tx_origin: TxOrigin,
 }
@@ -223,8 +215,7 @@ where
 
     #[expect(clippy::expect_used)]
     fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
-        let mempool =
-            resources.get::<ResourceMempool<Transaction, State>>().expect("Insert requires a mempool").clone();
+        let mempool = resources.get::<ResourceMempool<State>>().expect("Insert requires a mempool").clone();
         self.wrap_sync(Mempool::insert(mempool.as_ref(), self.tx.clone(), self.state.clone(), self.tx_origin.clone()))
     }
 }
@@ -236,11 +227,11 @@ impl<State> ExternalEffectAPI for Iter<State>
 where
     State: SerializableMempoolState,
 {
-    type Response = Vec<(WithOriginalBytes<Transaction>, State)>;
+    type Response = Vec<(MempoolTransaction, State)>;
 
     #[expect(clippy::expect_used)]
     fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
-        let mempool = resources.get::<ResourceMempool<Transaction, State>>().expect("Iter requires a mempool");
+        let mempool = resources.get::<ResourceMempool<State>>().expect("Iter requires a mempool");
         let entries = mempool.read().iter().map(|entry| (entry.tx.clone(), entry.state.clone())).collect();
         self.wrap_sync(entries)
     }
@@ -262,12 +253,12 @@ impl<State> ExternalEffectAPI for Get<State>
 where
     State: SerializableMempoolState,
 {
-    type Response = Vec<WithOriginalBytes<Transaction>>;
+    type Response = Vec<MempoolTransaction>;
     // const SIMULATED_DURATION: DurationDist = effect_timings::mempool_effects__Get;
 
     #[expect(clippy::expect_used)]
     fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
-        let mempool = resources.get::<ResourceMempool<Transaction, State>>().expect("Get requires a mempool");
+        let mempool = resources.get::<ResourceMempool<State>>().expect("Get requires a mempool");
         let transactions = mempool.read().get(&self.tx_ids).into_iter().map(|(tx, _)| tx.clone()).collect();
         self.wrap_sync(transactions)
     }
@@ -295,8 +286,7 @@ where
     #[expect(clippy::expect_used)]
     fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
         self.wrap_sync({
-            let mempool =
-                resources.get::<ResourceMempool<Transaction, State>>().expect("ContainsTx requires a mempool");
+            let mempool = resources.get::<ResourceMempool<State>>().expect("ContainsTx requires a mempool");
             Mempool::contains(mempool.as_ref(), &self.tx_id)
         })
     }
@@ -319,13 +309,13 @@ impl<State> ExternalEffectAPI for Slice<State>
 where
     State: SerializableMempoolState,
 {
-    type Response = Vec<(TransactionId, u32, MempoolSeqNo)>;
+    type Response = Vec<(MempoolTransactionId, u32, MempoolSeqNo)>;
     // const SIMULATED_DURATION: DurationDist = effect_timings::mempool_effects__Slice;
 
     #[expect(clippy::expect_used)]
     fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
         self.wrap_sync({
-            let mempool = resources.get::<ResourceMempool<Transaction, State>>().expect("Slice requires a mempool");
+            let mempool = resources.get::<ResourceMempool<State>>().expect("Slice requires a mempool");
             Mempool::slice(mempool.as_ref(), self.mempool_seqno, self.limit)
         })
     }
@@ -338,12 +328,12 @@ impl<State> ExternalEffectAPI for IterTransactions<State>
 where
     State: SerializableMempoolState,
 {
-    type Response = Vec<WithOriginalBytes<Transaction>>;
+    type Response = Vec<MempoolTransaction>;
     const SIMULATED_DURATION: DurationDist = effect_timings::mempool_effects__Iter;
 
     #[expect(clippy::expect_used)]
     fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
-        let mempool = resources.get::<ResourceMempool<Transaction, State>>().expect("Iter requires a mempool");
+        let mempool = resources.get::<ResourceMempool<State>>().expect("Iter requires a mempool");
         let transactions = mempool.read().iter().map(|entry| entry.tx.clone()).collect();
         self.wrap_sync(transactions)
     }
@@ -371,7 +361,7 @@ where
     #[expect(clippy::expect_used, clippy::unit_arg)]
     fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
         self.wrap_sync({
-            let mempool = resources.get::<ResourceMempool<Transaction, State>>().expect("Remove requires a mempool");
+            let mempool = resources.get::<ResourceMempool<State>>().expect("Remove requires a mempool");
             Mempool::remove(mempool.as_ref(), &self.tx_ids)
         })
     }
@@ -390,7 +380,7 @@ where
     #[expect(clippy::expect_used)]
     fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
         self.wrap_sync({
-            let mempool = resources.get::<ResourceMempool<Transaction, State>>().expect("Last requires a mempool");
+            let mempool = resources.get::<ResourceMempool<State>>().expect("Last requires a mempool");
             Mempool::last(mempool.as_ref())
         })
     }
@@ -412,8 +402,7 @@ where
     #[expect(clippy::expect_used)]
     fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
         self.wrap_sync({
-            let mempool =
-                resources.get::<ResourceMempool<Transaction, State>>().expect("IsNearCapacity requires a mempool");
+            let mempool = resources.get::<ResourceMempool<State>>().expect("IsNearCapacity requires a mempool");
             Mempool::is_near_capacity(mempool.as_ref(), self.additional_bytes)
         })
     }
@@ -432,7 +421,7 @@ where
     #[expect(clippy::expect_used)]
     fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
         self.wrap_sync({
-            let mempool = resources.get::<ResourceMempool<Transaction, State>>().expect("State requires a mempool");
+            let mempool = resources.get::<ResourceMempool<State>>().expect("State requires a mempool");
             Mempool::state(mempool.as_ref())
         })
     }
@@ -459,7 +448,7 @@ where
     #[expect(clippy::expect_used, clippy::unit_arg)]
     fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
         self.wrap_sync({
-            let mempool = resources.get::<ResourceMempool<Transaction, State>>().expect("SetTip requires a mempool");
+            let mempool = resources.get::<ResourceMempool<State>>().expect("SetTip requires a mempool");
             Mempool::set_tip(mempool.as_ref(), self.tip)
         })
     }

@@ -18,9 +18,7 @@ use std::sync::{
 };
 
 use amaru_kernel::{
-    HasTransactionId, NonEmptyVec, Transaction, VerificationKeyWitness, WitnessSet,
-    cbor::{WithOriginalBytes, WithSize},
-    to_cbor,
+    EraName, MempoolTransaction, NonEmptyVec, Transaction, VerificationKeyWitness, WitnessSet, cbor::WithSize,
 };
 use amaru_ledger::state::volatile::VolatileFragment;
 use amaru_mempool::InMemoryMempool;
@@ -53,7 +51,7 @@ fn insert_batch_returns_one_result_per_transaction() {
     let MempoolMsg::InsertBatch { txs, .. } = batch_example.msg else { unreachable!() };
     // After tx[0] is accepted the mempool holds exactly one transaction; tx[1] is rejected by the
     // validator and tx[2] is a duplicate of tx[0], so neither changes the state.
-    let state = MempoolState { size_bytes: to_cbor(&txs[0]).len() as u64, tx_count: 1 };
+    let state = MempoolState { size_bytes: txs[0].size_bytes() as u64, tx_count: 1 };
     assert_trace_no_clock(
         &running,
         &[
@@ -61,13 +59,13 @@ fn insert_batch_returns_one_result_per_transaction() {
             te_input("mempool-1", &expected_msg),
             te_iter("mempool-1"),
             te_volatile_tip("mempool-1"),
-            te_validate_tx("mempool-1", &txs[0], &[]),
+            te_validate_tx("mempool-1", txs[0].transaction(), &[]),
             te_insert("mempool-1", &txs[0], VolatileFragment::default(), TxOrigin::Local),
             te_mempool_state("mempool-1"),
             te_record_metrics("mempool-1", insertion_metric(state, TxInsertionResult::Accepted)),
             te_iter("mempool-1"),
             te_volatile_tip("mempool-1"),
-            te_validate_tx("mempool-1", &txs[1], &[VolatileFragment::default()]),
+            te_validate_tx("mempool-1", txs[1].transaction(), &[VolatileFragment::default()]),
             te_mempool_state("mempool-1"),
             te_record_metrics("mempool-1", insertion_metric(state, TxInsertionResult::RejectedInvalid)),
             te_iter("mempool-1"),
@@ -99,8 +97,7 @@ fn accepted_transaction_state_is_passed_to_the_next_validation() {
     let caller = StageRef::named_for_tests("caller");
     let first = create_transaction(0);
     let second = create_transaction(1);
-    let mempool =
-        Arc::new(InMemoryMempool::<WithOriginalBytes<Transaction>, VolatileFragment>::new(Default::default()));
+    let mempool = Arc::new(InMemoryMempool::<MempoolTransaction, VolatileFragment>::new(Default::default()));
     let prep = TestPrep {
         msg: MempoolMsg::InsertBatch { txs: vec![first.clone(), second.clone()], origin: TxOrigin::Local, caller },
         rt: crate::stages::test_utils::test_runtime(),
@@ -130,8 +127,7 @@ fn new_tip_invalidates_transactions_against_current_ledger_state() {
     let tx_0 = create_transaction(0);
     let tx_1 = create_transaction(1);
     let tx_2 = create_transaction(2);
-    let mempool =
-        Arc::new(InMemoryMempool::<WithOriginalBytes<Transaction>, VolatileFragment>::new(Default::default()));
+    let mempool = Arc::new(InMemoryMempool::<MempoolTransaction, VolatileFragment>::new(Default::default()));
     mempool.insert(tx_0.clone(), VolatileFragment::default(), TxOrigin::Local);
     mempool.insert(tx_1.clone(), VolatileFragment::default(), TxOrigin::Local);
     mempool.insert(tx_2.clone(), VolatileFragment::default(), TxOrigin::Local);
@@ -185,7 +181,7 @@ fn an_invalid_transaction_is_validated_only_once_per_tip() {
     let prep = TestPrep {
         msg: MempoolMsg::InsertBatch { txs: vec![tx_1.clone(), tx_1.clone()], origin: TxOrigin::Local, caller },
         rt: crate::stages::test_utils::test_runtime(),
-        mempool: Arc::new(InMemoryMempool::<WithOriginalBytes<Transaction>, VolatileFragment>::new(Default::default())),
+        mempool: Arc::new(InMemoryMempool::<MempoolTransaction, VolatileFragment>::new(Default::default())),
         validator: Arc::new(move |tx: Transaction, _fragments: Arc<Vec<VolatileFragment>>| {
             counter.fetch_add(1, Ordering::SeqCst);
             reject_tx_1(tx, Arc::new(Vec::new()))
@@ -205,8 +201,7 @@ fn an_invalid_transaction_does_not_reject_the_same_body_with_other_witnesses() {
     let valid_witness = create_transaction_with_signature(2, 0xBB);
     assert_eq!(invalid_witness.tx_id(), valid_witness.tx_id());
 
-    let mempool =
-        Arc::new(InMemoryMempool::<WithOriginalBytes<Transaction>, VolatileFragment>::new(Default::default()));
+    let mempool = Arc::new(InMemoryMempool::<MempoolTransaction, VolatileFragment>::new(Default::default()));
     let prep = TestPrep {
         msg: MempoolMsg::InsertBatch {
             txs: vec![invalid_witness.clone(), valid_witness.clone()],
@@ -246,16 +241,15 @@ fn new_tip_reports_transactions_included_in_the_adopted_block() {
 
     // The mempool holds the transaction carried by the adopted block (identified by its body
     // alone) and an unrelated one, both invalidated by the new tip.
-    let included_tx: WithOriginalBytes<Transaction> = Transaction {
+    let included_tx: MempoolTransaction = Transaction {
         body: block.transaction_bodies[0].clone(),
         witnesses: Default::default(),
         is_expected_valid: true,
         auxiliary_data: None,
     }
-    .into();
+    .in_era(EraName::Conway);
     let evicted_tx = create_transaction(0);
-    let mempool =
-        Arc::new(InMemoryMempool::<WithOriginalBytes<Transaction>, VolatileFragment>::new(Default::default()));
+    let mempool = Arc::new(InMemoryMempool::<MempoolTransaction, VolatileFragment>::new(Default::default()));
     mempool.insert(included_tx.clone(), VolatileFragment::default(), TxOrigin::Local);
     mempool.insert(evicted_tx.clone(), VolatileFragment::default(), TxOrigin::Local);
 
@@ -291,7 +285,7 @@ pub fn make_insert_batch_example() -> TestPrep {
     TestPrep {
         msg: MempoolMsg::InsertBatch { txs, origin: TxOrigin::Local, caller },
         rt: crate::stages::test_utils::test_runtime(),
-        mempool: Arc::new(InMemoryMempool::<WithOriginalBytes<Transaction>, VolatileFragment>::new(Default::default())),
+        mempool: Arc::new(InMemoryMempool::<MempoolTransaction, VolatileFragment>::new(Default::default())),
         validator: Arc::new(reject_tx_1),
         chain_store: Arc::new(InMemoryChainStore::default()),
     }
@@ -300,14 +294,14 @@ pub fn make_insert_batch_example() -> TestPrep {
 /// Return a transaction as invalid if its index is 1
 /// Return a transaction with the same body as `create_transaction(input_index)`, and a witness that only
 /// differs by its signature.
-fn create_transaction_with_signature(input_index: u16, signature: u8) -> WithOriginalBytes<Transaction> {
-    let mut tx: Transaction = (*create_transaction(input_index)).clone();
+fn create_transaction_with_signature(input_index: u16, signature: u8) -> MempoolTransaction {
+    let mut tx: Transaction = create_transaction(input_index).transaction().clone();
     let witness = VerificationKeyWitness { verification_key: [0; 32].into(), signature: [signature; 64].into() };
     tx.witnesses = WithSize::new(
         WitnessSet { verification_key_witness: Some(NonEmptyVec::singleton(witness)), ..WitnessSet::default() },
         1,
     );
-    tx.into()
+    tx.in_era(EraName::Conway)
 }
 
 fn reject_tx_1(
@@ -329,7 +323,7 @@ fn insertion_metric(state: MempoolState, result: TxInsertionResult) -> MempoolMe
     }
 }
 
-fn expected_results(txs: &[WithOriginalBytes<Transaction>]) -> Vec<TxInsertResult> {
+fn expected_results(txs: &[MempoolTransaction]) -> Vec<TxInsertResult> {
     vec![
         TxInsertResult::accepted(txs[0].tx_id(), MempoolSeqNo(1)),
         TxInsertResult::rejected(
