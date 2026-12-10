@@ -65,18 +65,18 @@ impl Deref for TransactionId {
     }
 }
 
-impl cbor::Encode<()> for TransactionId {
+impl<C> cbor::Encode<C> for TransactionId {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut (),
+        ctx: &mut C,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         self.deref().encode(e, ctx)
     }
 }
 
-impl<'b> cbor::Decode<'b, ()> for TransactionId {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
+impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for TransactionId {
+    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         d.decode_with(ctx).map(Self)
     }
 }

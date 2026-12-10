@@ -35,7 +35,6 @@ use amaru_kernel::{
 
 use crate::{
     RoundTrip, TestConfiguration, TestResults, normalize_rule_name, read_directory, round_trip, round_trip_block,
-    round_trip_without_context,
 };
 
 /// List of rules the corpus carries, and the round-trip function to use for each.
@@ -127,7 +126,7 @@ pub const RULES: &[(&str, RoundTrip)] = &[
     ("stake-credential", round_trip::<Credential>),
     ("transaction", round_trip::<Transaction>),
     ("transaction-body", round_trip::<TransactionBody>),
-    ("transaction-id", round_trip_without_context::<TransactionId>),
+    ("transaction-id", round_trip::<TransactionId>),
     ("transaction-input", round_trip::<TransactionInput>),
     ("transaction-output", round_trip::<MemoizedTransactionOutput>),
     ("transaction-witness-set", round_trip::<WitnessSet>),
