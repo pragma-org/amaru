@@ -19,7 +19,7 @@ use std::{
 
 use amaru_kernel::{HeaderHash, IsHeader as _};
 use amaru_ouroboros_traits::{BaseReadChainStore, StoreError};
-use rocksdb::{DB, Options, WriteBatch};
+use rocksdb::{DB, WriteBatch};
 
 use crate::rocksdb::{
     RocksDbConfig,
@@ -28,7 +28,8 @@ use crate::rocksdb::{
         base_read_chain_store::opcert_key,
         check_db_version, migrate_db, set_version,
         util::{
-            BLOCK_PREFIX, CHAIN_DB_VERSION, CHILD_PREFIX, HEADER_PREFIX, NONCES_PREFIX, open_db, open_or_create_db,
+            BLOCK_PREFIX, CHAIN_DB_VERSION, CHILD_PREFIX, HEADER_PREFIX, NONCES_PREFIX, chain_readonly_opts, open_db,
+            open_or_create_db,
         },
     },
 };
@@ -105,7 +106,7 @@ impl RocksDBStore<DB> {
 
     pub fn open_for_readonly(config: &RocksDbConfig) -> Result<Self, StoreError> {
         let basedir = config.dir.clone();
-        let opts: Options = config.into();
+        let opts = chain_readonly_opts(config);
         let db = DB::open_for_read_only(&opts, &basedir, false)
             .map_err(|e| StoreError::OpenError { error: e.to_string() })?;
         Ok(Self { db, basedir })

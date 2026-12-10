@@ -122,6 +122,7 @@ impl WriteChainStore for RocksDBStore {
 
         let slot = (u64::from(fork_point.slot_or_default()) + 1).to_be_bytes();
         let mut opts = ReadOptions::default();
+        opts.fill_cache(false);
         opts.set_iterate_range(PrefixRange(&CHAIN_PREFIX[..]));
         let starting_point = [&CHAIN_PREFIX[..], &slot[..]].concat();
         let mode = IteratorMode::From(starting_point.as_slice(), rocksdb::Direction::Forward);

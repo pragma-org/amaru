@@ -31,7 +31,7 @@ use crate::{
     },
     epoch_transition::GovernanceActivity,
     state::volatile::{Bind, Existence, VolatileDB, VolatileState},
-    store::ReadStore,
+    store::{CachePolicy, ReadStore},
 };
 
 /// An implementation of the block preparation context that's suitable for use in normal operation.
@@ -43,6 +43,7 @@ use crate::{
 #[derive(Debug, Default)]
 pub struct DefaultPreparationContext<'a> {
     pub utxo: BTreeSet<&'a TransactionInput>,
+    pub reference_inputs: BTreeSet<&'a TransactionInput>,
     pub pools: BTreeSet<&'a PoolId>,
     pub accounts: BTreeSet<Cow<'a, Credential>>,
     pub dreps: BTreeSet<Cow<'a, Credential>>,
@@ -56,6 +57,7 @@ impl DefaultPreparationContext<'_> {
     pub fn new() -> Self {
         Self {
             utxo: BTreeSet::new(),
+            reference_inputs: BTreeSet::new(),
             pools: BTreeSet::new(),
             accounts: BTreeSet::new(),
             dreps: BTreeSet::new(),
@@ -72,6 +74,10 @@ impl<'a> PreparationContext<'a> for DefaultPreparationContext<'a> {}
 impl<'a> PrepareUtxoSlice<'a> for DefaultPreparationContext<'a> {
     fn require_input(&'_ mut self, input: &'a TransactionInput) {
         self.utxo.insert(input);
+    }
+
+    fn require_reference_input(&'_ mut self, input: &'a TransactionInput) {
+        self.reference_inputs.insert(input);
     }
 }
 
@@ -136,7 +142,14 @@ impl<'block> DefaultPreparationContext<'block> {
         let treasury = volatile.resolve_treasury(&db.pots().map_err(ContextHydratationError::ResolvePots)?);
 
         Ok(DefaultValidationContext::new(
-            resolve_inputs(volatile, db, policy, self.utxo.into_iter())?,
+            resolve_inputs(
+                volatile,
+                db,
+                policy,
+                self.utxo.iter().copied().map(|input| (input, CachePolicy::Bypass)).chain(
+                    self.reference_inputs.difference(&self.utxo).copied().map(|input| (input, CachePolicy::Fill)),
+                ),
+            )?,
             resolve_pools(volatile, db, self.pools.into_iter().copied())?,
             resolve_accounts(volatile, db, self.accounts.into_iter())?,
             resolve_dreps(
@@ -170,33 +183,35 @@ fn resolve_inputs<'block, 'volatile>(
     >,
     db: &impl ReadStore,
     policy: UnresolvedInputPolicy,
-    mut keys: impl Iterator<Item = &'block TransactionInput>,
+    mut keys: impl Iterator<Item = (&'block TransactionInput, CachePolicy)>,
 ) -> Result<BTreeMap<TransactionInput, MemoizedTransactionOutput>, ContextHydratationError> {
     debug_span!(ledger::validation_context::inputs::HYDRATE).in_scope(|| {
         let mut from_volatile = 0;
         let mut from_db = 0;
 
-        let utxos = keys.try_fold(BTreeMap::new(), |mut acc, input| -> Result<_, ContextHydratationError> {
-            let output = match volatile.resolve_input(input) {
-                Existence::Gone => None,
-                Existence::Exists(output) => {
-                    from_volatile += 1;
-                    Some(output.to_owned())
-                }
-                Existence::Unknown => {
-                    db.utxo(input).map_err(ContextHydratationError::ResolveInputs)?.inspect(|_| from_db += 1)
-                }
-            };
+        let utxos =
+            keys.try_fold(BTreeMap::new(), |mut acc, (input, cache_policy)| -> Result<_, ContextHydratationError> {
+                let output = match volatile.resolve_input(input) {
+                    Existence::Gone => None,
+                    Existence::Exists(output) => {
+                        from_volatile += 1;
+                        Some(output.to_owned())
+                    }
+                    Existence::Unknown => db
+                        .utxo(input, cache_policy)
+                        .map_err(ContextHydratationError::ResolveInputs)?
+                        .inspect(|_| from_db += 1),
+                };
 
-            match (output, &policy) {
-                (None, UnresolvedInputPolicy::Defer) => Ok(acc),
-                (None, UnresolvedInputPolicy::Reject) => Err(ContextHydratationError::UnknownInput(*input)),
-                (Some(output), _) => {
-                    acc.insert(*input, output);
-                    Ok(acc)
+                match (output, &policy) {
+                    (None, UnresolvedInputPolicy::Defer) => Ok(acc),
+                    (None, UnresolvedInputPolicy::Reject) => Err(ContextHydratationError::UnknownInput(*input)),
+                    (Some(output), _) => {
+                        acc.insert(*input, output);
+                        Ok(acc)
+                    }
                 }
-            }
-        });
+            });
 
         let span = tracing::Span::current();
         span.record("from_volatile", from_volatile);

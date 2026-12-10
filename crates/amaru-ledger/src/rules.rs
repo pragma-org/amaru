@@ -67,7 +67,8 @@ fn prepare_inputs<'a>(context: &mut impl PreparationContext<'a>, transaction: &'
     let inputs = transaction.inputs.iter();
     let collaterals = transaction.collateral.as_deref().unwrap_or(&[]).iter();
     let reference_inputs = transaction.reference_inputs.as_deref().unwrap_or(&[]).iter();
-    inputs.chain(reference_inputs).chain(collaterals).for_each(|input| context.require_input(input));
+    inputs.chain(collaterals).for_each(|input| context.require_input(input));
+    reference_inputs.for_each(|input| context.require_reference_input(input));
 }
 
 /// Collect and require the reward accounts referenced by a transaction's withdrawals.
@@ -270,14 +271,14 @@ pub(crate) mod tests {
         let cc_hot = Hash::try_from(hex::decode("55".repeat(28)).unwrap().as_slice()).unwrap();
         let voting_pool = PoolId::try_from(hex::decode("66".repeat(28)).unwrap().as_slice()).unwrap();
 
-        // spent, collateral and reference inputs all have to be resolvable
+        // spent and collateral inputs live in `utxo`; reference inputs live separately in `reference_inputs`
         assert_eq!(
             context.utxo.into_iter().cloned().collect::<BTreeSet<_>>(),
-            BTreeSet::from([
-                fake_input(&"a1".repeat(32), 0),
-                fake_input(&"a2".repeat(32), 0),
-                fake_input(&"a3".repeat(32), 0),
-            ])
+            BTreeSet::from([fake_input(&"a1".repeat(32), 0), fake_input(&"a3".repeat(32), 0)])
+        );
+        assert_eq!(
+            context.reference_inputs.into_iter().cloned().collect::<BTreeSet<_>>(),
+            BTreeSet::from([fake_input(&"a2".repeat(32), 0)])
         );
 
         assert_eq!(

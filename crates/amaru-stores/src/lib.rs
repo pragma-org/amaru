@@ -39,7 +39,7 @@ pub mod tests {
         epoch_transition::{GovernanceUpdates, pools_updates::PoolCertificates},
         state::volatile::Resettable,
         store::{
-            Columns, ReadStore, Store, StoreError, TransactionalContext, apply_governance_updates,
+            CachePolicy, Columns, ReadStore, Store, StoreError, TransactionalContext, apply_governance_updates,
             columns::{
                 accounts, cc_members, dreps,
                 slots::tests::any_slot,
@@ -256,7 +256,7 @@ pub mod tests {
     }
 
     pub fn test_read_utxo(store: &impl ReadStore, fixture: &Fixture) {
-        let result = store.utxo(&fixture.txin).expect("failed to read UTXO from store");
+        let result = store.utxo(&fixture.txin, CachePolicy::Bypass).expect("failed to read UTXO from store");
 
         assert_eq!(result, Some(fixture.output.clone()), "UTXO did not match fixture output");
     }
@@ -344,7 +344,11 @@ pub mod tests {
         )?;
         context.commit()?;
 
-        assert_eq!(store.utxo(&fixture.txin).expect("utxo lookup failed"), None, "utxo was not properly removed");
+        assert_eq!(
+            store.utxo(&fixture.txin, CachePolicy::Bypass).expect("utxo lookup failed"),
+            None,
+            "utxo was not properly removed"
+        );
 
         Ok(())
     }
