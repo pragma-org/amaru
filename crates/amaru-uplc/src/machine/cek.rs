@@ -139,8 +139,8 @@ where
                 self.step_and_maybe_spend(StepKind::Constr)?;
 
                 if let Some((first, terms)) = fields.split_first() {
-                    let empty: &'a [&'a Value<'a, V>] = &[];
-                    let frame = self.push_frame(Frame::Constr(env, *tag, terms, empty));
+                    let values = self.arena.alloc(BumpVec::with_capacity_in(fields.len(), self.arena.as_bump()));
+                    let frame = self.push_frame(Frame::Constr(env, *tag, terms, values));
 
                     let state = MachineState::compute(frame, env, first);
 
@@ -216,15 +216,7 @@ where
             Frame::AwaitFunValue(argument) => self.apply_evaluate(context, value, argument),
             Frame::Force => self.force_evaluate(context, value),
             Frame::Constr(env, tag, terms, values) => {
-                let mut new_values = BumpVec::with_capacity_in(values.len() + 1, self.arena.as_bump());
-
-                for value in values.iter() {
-                    new_values.push(*value);
-                }
-
-                new_values.push(value);
-
-                let values = self.arena.alloc(new_values);
+                values.push(value);
 
                 if let Some((first, terms)) = terms.split_first() {
                     let frame = self.push_frame(Frame::Constr(env, tag, terms, values));
