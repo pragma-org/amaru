@@ -49,7 +49,7 @@ impl fmt::Display for MonetaryExpansionRate {
     }
 }
 
-impl<'b, C> cbor::decode::Decode<'b, C> for MonetaryExpansionRate {
+impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for MonetaryExpansionRate {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         Ok(Self(d.decode_with(ctx)?))
     }

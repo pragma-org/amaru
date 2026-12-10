@@ -49,7 +49,7 @@ impl fmt::Display for PositiveRationalNumber {
     }
 }
 
-impl<'b, C> cbor::decode::Decode<'b, C> for PositiveRationalNumber {
+impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for PositiveRationalNumber {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let rational: RationalNumber = d.decode_with(ctx)?;
         rational.try_into().map_err(|e| minicbor::decode::Error::message(&e))
@@ -69,8 +69,19 @@ impl TryFrom<RationalNumber> for PositiveRationalNumber {
         if rational.numerator() == 0 {
             return Err("the rational value must be strictly positive".to_string());
         }
+        if !is_above_the_smallest_positive_value(&rational) {
+            return Err("the rational value is below the smallest positive value, 1/10^19".to_string());
+        }
         Ok(PositiveRationalNumber(rational))
     }
+}
+
+/// The ledger rejects a positive interval below 1/10^19, the smallest value that survives a round trip through JSON.
+const SMALLEST_POSITIVE_DENOMINATOR: u128 = 10_u128.pow(19);
+
+fn is_above_the_smallest_positive_value(rational: &RationalNumber) -> bool {
+    // numerator / denominator >= 1 / 10^19
+    u128::from(rational.numerator()) * SMALLEST_POSITIVE_DENOMINATOR >= u128::from(rational.denominator())
 }
 
 #[cfg(any(test, feature = "test-utils"))]
@@ -81,7 +92,27 @@ impl Arbitrary for PositiveRationalNumber {
     #[expect(clippy::unwrap_used)]
     fn arbitrary_with(_: Self::Parameters) -> Self::Strategy {
         (1..u64::MAX, any::<u64>())
-            .prop_map(|(numerator, denominator)| PositiveRationalNumber::new(numerator, denominator.max(1)).unwrap())
+            .prop_map(|(numerator, denominator)| {
+                let largest_denominator =
+                    u64::try_from(u128::from(numerator) * SMALLEST_POSITIVE_DENOMINATOR).unwrap_or(u64::MAX);
+                PositiveRationalNumber::new(numerator, denominator.clamp(1, largest_denominator)).unwrap()
+            })
             .boxed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use test_case::test_case;
+
+    use super::PositiveRationalNumber;
+
+    #[test_case(1, 1 => true; "one")]
+    #[test_case(1, 10_000_000_000_000_000_000 => true; "the smallest value")]
+    #[test_case(2, u64::MAX => true; "above the smallest value")]
+    #[test_case(1, u64::MAX => false; "below the smallest value")]
+    #[test_case(0, 1 => false; "zero")]
+    fn bounds_a_positive_rational_number(numerator: u64, denominator: u64) -> bool {
+        PositiveRationalNumber::new(numerator, denominator).is_ok()
     }
 }

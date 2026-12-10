@@ -41,7 +41,7 @@ impl fmt::Display for UnitRationalNumber {
     }
 }
 
-impl<'b, C> cbor::decode::Decode<'b, C> for UnitRationalNumber {
+impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for UnitRationalNumber {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let rational: RationalNumber = d.decode_with(ctx)?;
         rational.try_into().map_err(|e| minicbor::decode::Error::message(&e))
