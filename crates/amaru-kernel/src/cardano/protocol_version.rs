@@ -35,6 +35,8 @@ pub const PROTOCOL_VERSION_11: ProtocolVersion = ProtocolVersion::new(11, 0);
 
 pub const PROTOCOL_VERSION_12: ProtocolVersion = ProtocolVersion::new(12, 0);
 
+pub const PROTOCOL_VERSION_13: ProtocolVersion = ProtocolVersion::new(13, 0);
+
 pub const DEFAULT: ProtocolVersion = PROTOCOL_VERSION_11;
 
 pub const MINIMUM_SUPPORTED: ProtocolVersion = PROTOCOL_VERSION_10;
@@ -59,11 +61,6 @@ impl Debug for ProtocolVersion {
 }
 
 impl ProtocolVersion {
-    /// Highest major version the ledger recognises.
-    ///
-    /// See <https://github.com/IntersectMBO/cardano-ledger/blob/9f6b6f1ab10d7cc730dae3328f4003e7fa55afe2/eras/conway/impl/cddl/data/conway.cddl#L105>
-    const MAX_MAJOR: u32 = PROTOCOL_VERSION_12.major();
-
     pub const fn new(major: u32, minor: u32) -> Self {
         Self { major: MajorProtocolVersion::new(major), minor }
     }
@@ -88,7 +85,7 @@ impl Arbitrary for ProtocolVersion {
     type Strategy = BoxedStrategy<Self>;
 
     fn arbitrary_with(_: Self::Parameters) -> Self::Strategy {
-        (0..=Self::MAX_MAJOR, any::<u32>()).prop_map(|(major, minor)| ProtocolVersion::new(major, minor)).boxed()
+        (0..=DEFAULT.major() + 1, any::<u32>()).prop_map(|(major, minor)| ProtocolVersion::new(major, minor)).boxed()
     }
 }
 
@@ -125,7 +122,7 @@ impl<C> cbor::Encode<C> for ProtocolVersion {
     }
 }
 
-impl<'b, C> cbor::Decode<'b, C> for ProtocolVersion {
+impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for ProtocolVersion {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(2)?;
@@ -136,7 +133,18 @@ impl<'b, C> cbor::Decode<'b, C> for ProtocolVersion {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize
+)]
 #[repr(transparent)]
 pub struct MajorProtocolVersion(u32);
 
@@ -167,10 +175,10 @@ impl<C> cbor::Encode<C> for MajorProtocolVersion {
     }
 }
 
-impl<'b, C> cbor::Decode<'b, C> for MajorProtocolVersion {
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for MajorProtocolVersion {
+    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let major = d.u32()?;
-        if major > ProtocolVersion::MAX_MAJOR {
+        if major > ctx.protocol_version().major() + 1 {
             return Err(cbor::decode::Error::message("invalid protocol version's major: too high"));
         }
         Ok(Self(major))
@@ -196,6 +204,21 @@ mod tests {
     use test_case::test_case;
 
     use super::ProtocolVersion;
+    use crate::{
+        cbor,
+        protocol_version::{PROTOCOL_VERSION_11, PROTOCOL_VERSION_12},
+    };
+
+    /// The major version goes up to 12 in the CDDL of the Conway era, and up to 13 from protocol version 12.
+    #[test_case(12, PROTOCOL_VERSION_11 => true  ; "12 before v12")]
+    #[test_case(13, PROTOCOL_VERSION_11 => false ; "13 before v12")]
+    #[test_case(13, PROTOCOL_VERSION_12 => true  ; "13 from v12")]
+    #[test_case(14, PROTOCOL_VERSION_12 => false ; "14 from v12")]
+    fn the_highest_major_version_depends_on_the_protocol_version(major: u32, mut version: ProtocolVersion) -> bool {
+        let mut bytes = vec![0x82];
+        cbor::Encoder::new(&mut bytes).u32(major).unwrap().u8(0).unwrap();
+        cbor::from_cbor_no_leftovers_with::<_, ProtocolVersion>(&bytes, &mut version).is_ok()
+    }
 
     #[test_case(ProtocolVersion::new(10, 2), ProtocolVersion::new(11, 0) => true; "next major version")]
     #[test_case(ProtocolVersion::new(10, 2), ProtocolVersion::new(10, 3) => true; "next minor version")]
