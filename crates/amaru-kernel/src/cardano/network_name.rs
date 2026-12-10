@@ -115,11 +115,6 @@ impl NetworkName {
         }
     }
 
-    /// Number of slots in a Byron epoch for a built-in network.
-    pub fn byron_epoch_slots(&self) -> Option<u64> {
-        self.as_global_parameters()?.consensus_security_param.checked_mul(10)
-    }
-
     pub fn as_protocol_parameters(&self) -> Option<&ProtocolParameters> {
         match self {
             NetworkName::Mainnet => Some(&MAINNET_DEFAULT_PROTOCOL_PARAMETERS),

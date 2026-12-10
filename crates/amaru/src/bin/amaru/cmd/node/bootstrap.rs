@@ -12,10 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#[cfg(feature = "mithril")]
-mod historical;
-
 use std::{fs, io, path::Path};
+#[cfg(feature = "mithril")]
+use std::{io::IsTerminal, path::PathBuf, time::Duration};
 
 use amaru::{
     aws::S3Config,
@@ -23,8 +22,22 @@ use amaru::{
     default_snapshots_dir,
     lifecycle::{Runnable, RuntimeKind},
 };
+#[cfg(feature = "mithril")]
+use amaru_bootstrap::bootstrap::{DownloadProgress, import_historical_blocks};
 use amaru_kernel::{Epoch, GlobalParameters, NetworkName, utils::path::relative_path};
+#[cfg(feature = "mithril")]
+use amaru_kernel::{IsHeader, Point};
+#[cfg(feature = "mithril")]
+use amaru_ledger::store::ReadStore;
+#[cfg(feature = "mithril")]
+use amaru_mithril::HistoricalSnapshot;
 use amaru_observability::{info, warn};
+#[cfg(feature = "mithril")]
+use amaru_ouroboros::BaseReadChainStore;
+#[cfg(feature = "mithril")]
+use amaru_stores::rocksdb::{ReadOnlyRocksDB, RocksDbConfig, consensus::RocksDBStore};
+#[cfg(feature = "mithril")]
+use anyhow::{Context, ensure};
 use clap::Parser;
 
 #[derive(Debug, Parser)]
@@ -97,7 +110,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
 
     #[cfg(feature = "mithril")]
     if args.historical_blocks && ledger_db_populated && chain_db_populated {
-        return historical::bootstrap(network, db_chain, db_ledger).await;
+        return import_history(network, db_chain, db_ledger).await;
     }
 
     if ledger_db_populated || chain_db_populated {
@@ -147,7 +160,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
 
     #[cfg(feature = "mithril")]
     if args.historical_blocks {
-        historical::bootstrap(network, db_chain, db_ledger).await?;
+        import_history(network, db_chain, db_ledger).await?;
     }
 
     Ok(())
@@ -164,4 +177,52 @@ fn is_populated(dir: &Path) -> Result<bool, io::Error> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(io::Error::new(err.kind(), format!("{}: {err}", dir.display()))),
     }
+}
+
+#[cfg(feature = "mithril")]
+async fn import_history(network: NetworkName, chain_dir: PathBuf, ledger_dir: PathBuf) -> anyhow::Result<()> {
+    let (store, through) = tokio::task::spawn_blocking(move || open_history_store(chain_dir, ledger_dir)).await??;
+    let snapshot = HistoricalSnapshot::fetch(network, through).await?;
+    let total_chunks = snapshot.chunk_count();
+    let terminal = io::stdout().is_terminal() && io::stderr().is_terminal();
+    let mut progress = DownloadProgress::new(
+        terminal,
+        total_chunks,
+        "{spinner:.green} Downloading historical blocks {bar:40.green} [{human_pos}/{human_len} chunks] ({eta} remaining)",
+        Duration::from_secs(30),
+    );
+    tokio::task::spawn_blocking(move || {
+        let report = |downloaded_chunks, completed| {
+            info!(bootstrap::progress::HISTORICAL_BLOCKS, downloaded_chunks, total_chunks, completed);
+        };
+        let blocks = snapshot.into_blocks_with_progress(|| {
+            progress.advance(1, false, |downloaded_chunks| report(downloaded_chunks, false));
+        });
+        let result = blocks.and_then(|blocks| import_historical_blocks(&store, blocks, through, &()));
+        let downloaded_chunks = progress.clear();
+        if !terminal && result.is_ok() {
+            report(downloaded_chunks, true);
+        }
+        result
+    })
+    .await?
+}
+
+#[cfg(feature = "mithril")]
+fn open_history_store(chain_dir: PathBuf, ledger_dir: PathBuf) -> anyhow::Result<(RocksDBStore, Point)> {
+    let store = RocksDBStore::open(&RocksDbConfig::new(chain_dir)).context("open bootstrapped chain database")?;
+    ensure!(
+        store.get_anchor_point() == Point::Origin && store.get_best_chain_tip() == Point::Origin,
+        "the chain database has already been initialized by the node"
+    );
+    let ledger = ReadOnlyRocksDB::new(&RocksDbConfig::new(ledger_dir)).context("open bootstrapped ledger database")?;
+    let ledger_tip = ledger.tip().context("read the stored bootstrap point")?;
+    let header = store
+        .load_header(&ledger_tip.hash())
+        .filter(|header| header.slot() == ledger_tip.slot())
+        .with_context(|| format!("the chain database is missing the bootstrap header at {ledger_tip}"))?;
+    let through = header.point();
+    ensure!(store.has_block(&through.hash())?, "the chain database is missing the bootstrap block at {through}");
+    store.prepare_historical_import(&header)?;
+    Ok((store, through))
 }

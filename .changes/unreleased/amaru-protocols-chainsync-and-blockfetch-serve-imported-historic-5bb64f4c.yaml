@@ -1,5 +1,0 @@
-kind: Fixed
-body: ChainSync and BlockFetch serve imported historical blocks across all eras, including Byron epoch boundary blocks. Peers can start from genesis or a pre-snapshot point and continue through the bootstrap point to the live chain.
-time: 2026-12-02T09:30:13.494119+01:00
-custom:
-    Area: amaru-protocols

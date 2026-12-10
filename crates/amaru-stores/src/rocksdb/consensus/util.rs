@@ -14,7 +14,7 @@
 
 use std::path::PathBuf;
 
-use amaru_kernel::Slot;
+use amaru_kernel::{HeaderHash, NetworkPoint, Slot, from_cbor};
 use amaru_ouroboros_traits::StoreError;
 use rocksdb::{BlockBasedOptions, Cache, DB, Options};
 
@@ -61,8 +61,19 @@ pub(crate) const HEADER_PREFIX: [u8; CONSENSUS_PREFIX_LEN] = *b"heade";
 pub(crate) const NONCES_PREFIX: [u8; CONSENSUS_PREFIX_LEN] = *b"nonce";
 pub(crate) const OPCERT_PREFIX: [u8; CONSENSUS_PREFIX_LEN] = *b"ocert";
 
-pub(crate) fn historical_block_key(slot: Slot) -> Vec<u8> {
-    [&HISTORICAL_BLOCK_PREFIX[..], &u64::from(slot).to_be_bytes()].concat()
+pub(crate) fn historical_block_key(slot: Slot) -> [u8; CONSENSUS_PREFIX_LEN + 8] {
+    let mut key = [0; CONSENSUS_PREFIX_LEN + 8];
+    key[..CONSENSUS_PREFIX_LEN].copy_from_slice(&HISTORICAL_BLOCK_PREFIX);
+    key[CONSENSUS_PREFIX_LEN..].copy_from_slice(&slot.as_u64().to_be_bytes());
+    key
+}
+
+pub(crate) fn block_metadata_key(hash: &HeaderHash) -> Vec<u8> {
+    [&BLOCK_METADATA_PREFIX[..], &hash[..]].concat()
+}
+
+pub(crate) fn decode_historical_point(bytes: &[u8]) -> Result<NetworkPoint, StoreError> {
+    from_cbor(bytes).ok_or_else(|| StoreError::ReadError { error: "invalid historical block point".into() })
 }
 
 /// Configure RocksDB options for the live read-write chain DB.

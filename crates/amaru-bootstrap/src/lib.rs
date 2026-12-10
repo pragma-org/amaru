@@ -133,7 +133,7 @@ pub use bootstrap::{
     BOOTSTRAP_HEADERS_PER_POINT, BootstrapCancellation, BootstrapError, BootstrapReport, bootstrap, bootstrap_epochs,
     bootstrap_with_observer, fetch_headers_from_points, validate_publishable_snapshot_archive,
 };
-pub use progress::{BootstrapObserver, BootstrapProgress, BootstrapStage, DownloadProgress};
+pub use progress::{BootstrapObserver, BootstrapProgress, BootstrapStage};
 
 /// Default on-disk directory for downloaded bootstrap archives.
 pub const SNAPSHOTS_PATH: &str = "snapshots";

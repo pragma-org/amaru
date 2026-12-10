@@ -17,9 +17,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use amaru_kernel::{
-    Header, HeaderContent, HeaderHash, IsHeader, NetworkPoint, ORIGIN_HASH, Point, PoolId, RawBlock, Slot,
-};
+use amaru_kernel::{Header, HeaderHash, IsHeader, NetworkPoint, ORIGIN_HASH, Point, PoolId, RawBlock, Slot};
 
 use crate::{
     DiagnosticChainStore, FullChainStore, Nonces, OpcertSequenceNumbers, StoreError, header_addressed_by,
@@ -103,14 +101,6 @@ impl BaseReadChainStore for InMemoryChainStore {
     fn load_header(&self, hash: &HeaderHash) -> Option<Header> {
         let inner = self.inner.lock().unwrap();
         inner.headers.get(hash).cloned().map(|header| header_addressed_by(header, hash))
-    }
-
-    fn find_historical_intersect(&self, _point: Point) -> Result<Option<Point>, StoreError> {
-        Ok(None)
-    }
-
-    fn next_historical_header(&self, _pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError> {
-        Ok(None)
     }
 
     #[expect(clippy::unwrap_used)]
@@ -327,14 +317,6 @@ impl BaseReadChainStore for InMemConsensusSnapshot {
         self.headers.get(hash).cloned().map(|header| header_addressed_by(header, hash))
     }
 
-    fn find_historical_intersect(&self, _point: Point) -> Result<Option<Point>, StoreError> {
-        Ok(None)
-    }
-
-    fn next_historical_header(&self, _pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError> {
-        Ok(None)
-    }
-
     fn load_header_with_validity(&self, hash: &HeaderHash) -> Option<(Header, Option<bool>)> {
         let header = self.headers.get(hash).cloned().map(|header| header_addressed_by(header, hash));
         let validity = self.block_validity.get(hash).copied();
@@ -526,7 +508,7 @@ impl FullChainStore for InMemoryChainStore {}
 
 #[cfg(test)]
 mod tests {
-    use amaru_kernel::{IsHeader, cardano::network_block::EncodedTestBlock, make_header};
+    use amaru_kernel::{IsHeader, make_header};
 
     use super::*;
     use crate::{DiagnosticChainStore, ReadChainStore};
@@ -571,20 +553,6 @@ mod tests {
     }
 
     #[test]
-    fn load_block_returns_bytes_without_checking_the_hash() {
-        let store = InMemoryChainStore::new();
-        let stored = EncodedTestBlock::from_seed(&make_header(1, 0, None), &amaru_kernel::EraHistory::default());
-        let requested =
-            EncodedTestBlock::from_seed(&make_header(2, 1, None), &amaru_kernel::EraHistory::default()).header.hash();
-        {
-            let mut inner = store.inner.lock().unwrap();
-            inner.blocks.insert(requested, stored.raw.clone());
-        }
-        assert_eq!(store.load_block(&requested).unwrap(), Some(stored.raw.clone()));
-        assert_eq!(store.snapshot().load_block(&requested).unwrap(), Some(stored.raw));
-    }
-
-    #[test]
     #[should_panic(expected = "chain-store integrity failure")]
     fn load_headers_panics_when_a_key_does_not_match_the_header() {
         let store = InMemoryChainStore::new();
@@ -595,29 +563,5 @@ mod tests {
             inner.headers.insert(requested, stored);
         }
         let _ = store.load_headers().count();
-    }
-
-    #[test]
-    fn load_block_returns_bytes_without_checking_the_body() {
-        let store = InMemoryChainStore::new();
-        let block = EncodedTestBlock::from_seed(&make_header(1, 0, None), &amaru_kernel::EraHistory::default());
-        let mut bytes = block.raw.to_vec();
-        *bytes.last_mut().unwrap() ^= 0xff;
-        let raw = RawBlock::from(bytes.as_slice());
-        store.store_block(&block.header.hash(), &raw).unwrap();
-        assert_eq!(store.load_block(&block.header.hash()).unwrap(), Some(raw));
-    }
-
-    #[test]
-    fn load_blocks_returns_bytes_without_checking_the_hash() {
-        let store = InMemoryChainStore::new();
-        let stored = EncodedTestBlock::from_seed(&make_header(1, 0, None), &amaru_kernel::EraHistory::default());
-        let requested =
-            EncodedTestBlock::from_seed(&make_header(2, 1, None), &amaru_kernel::EraHistory::default()).header.hash();
-        {
-            let mut inner = store.inner.lock().unwrap();
-            inner.blocks.insert(requested, stored.raw.clone());
-        }
-        assert_eq!(store.load_blocks().collect::<Vec<_>>(), vec![(requested, stored.raw)]);
     }
 }

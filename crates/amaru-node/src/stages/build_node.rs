@@ -448,19 +448,7 @@ pub fn build_node(
     let ledger_tip = state.tip().into_owned();
     amaru_observability::info!(node::build::LEDGER_OPENED, tip = ledger_tip);
     if let Some(historical_tip) = historical_progress {
-        // Once the node has started, the first best-chain point records the original handoff.
-        let first_best_chain_point = chain_store.next_best_chain(&Point::Origin);
-        let bootstrap_point = first_best_chain_point.unwrap_or(ledger_tip);
-        if historical_tip == NetworkPoint::Origin || !bootstrap_point.matches_network_point(historical_tip) {
-            let recovery = if first_best_chain_point.is_some() || chain_store.get_anchor_point() != Point::Origin {
-                "Rebootstrap with `amaru node bootstrap --historical-blocks` using fresh database paths."
-            } else {
-                "Rerun `amaru node bootstrap --historical-blocks` with the same network and database paths."
-            };
-            return Err(
-                NodeStartError::IncompleteHistoricalBackfill { historical_tip, bootstrap_point, recovery }.into()
-            );
-        }
+        check_historical_backfill(chain_store.as_ref(), ledger_tip, historical_tip)?;
     }
 
     let protocol_version = state.protocol_version();
@@ -655,6 +643,25 @@ fn make_chain_store(config: &Config) -> anyhow::Result<(Arc<dyn ChainStore>, Opt
             Ok((Arc::new(chain_store), historical_progress))
         }
     }
+}
+
+fn check_historical_backfill(
+    chain_store: &dyn ChainStore,
+    ledger_tip: Point,
+    historical_tip: NetworkPoint,
+) -> Result<(), NodeStartError> {
+    // Once the node has started, the first best-chain point records the original handoff.
+    let first_best_chain_point = chain_store.next_best_chain(&Point::Origin);
+    let bootstrap_point = first_best_chain_point.unwrap_or(ledger_tip);
+    if historical_tip != NetworkPoint::Origin && bootstrap_point.to_network_point() == historical_tip {
+        return Ok(());
+    }
+    let recovery = if first_best_chain_point.is_some() || chain_store.get_anchor_point() != Point::Origin {
+        "Rebootstrap with `amaru node bootstrap --historical-blocks` using fresh database paths."
+    } else {
+        "Rerun `amaru node bootstrap --historical-blocks` with the same network and database paths."
+    };
+    Err(NodeStartError::IncompleteHistoricalBackfill { historical_tip, bootstrap_point, recovery })
 }
 
 pub(crate) fn open_chain_store(config: &RocksDbConfig, migrate: bool) -> Result<RocksDBStore, NodeStartError> {

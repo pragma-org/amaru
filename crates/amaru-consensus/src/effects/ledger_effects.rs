@@ -20,14 +20,14 @@ use amaru_metrics::ledger::LedgerMetrics;
 use amaru_observability::{AttachedSpan, NoParent, TraceContext, amaru::consensus::block::VALIDATE};
 use amaru_ouroboros_traits::{
     BlockValidationError, CanReadBlockBuilderConstraints, CanValidateBlocks, CanValidateTxs, FindCommonAncestorResult,
-    ForkSwitchOutcome, HasStakePools, Nonces, TransactionValidationError, ValidationMode, block_addressed_by,
+    ForkSwitchOutcome, HasStakePools, Nonces, TransactionValidationError, ValidationMode,
 };
 use amaru_protocols::store_effects::ResourceHeaderStore;
 use amaru_pure_stage::{BoxFuture, Effects, ExternalEffectAPI, Resources, SendData, Void};
 use anyhow::anyhow;
 use opentelemetry::trace::FutureExt;
 
-use crate::{effects::ResourcePoolSummaries, validate_header::ValidateHeaderError};
+use crate::{block_validator::load_ledger_block, effects::ResourcePoolSummaries, validate_header::ValidateHeaderError};
 
 /// Ledger operations available to a stage.
 /// This trait can have mock implementations for unit testing a stage.
@@ -218,13 +218,7 @@ impl ExternalEffectAPI for ValidateBlockEffect {
                     .get::<ResourceHeaderStore>()
                     .expect("ValidateBlockEffect requires a ResourceHeaderStore resource")
                     .clone();
-                let block = store
-                    .load_block(&point.hash())
-                    .map_err(|e| BlockValidationError::new(e.into()))?
-                    .ok_or(BlockValidationError::new(anyhow::anyhow!("block not found")))?;
-                let block = block_addressed_by(block, &point.hash())
-                    .decode()
-                    .map_err(|e| BlockValidationError::new(e.into()))?;
+                let block = load_ledger_block(store.as_ref(), &point.hash())?;
                 let validator = resources
                     .get::<ResourceBlockValidation>()
                     .expect("ValidateBlockEffect requires a ResourceBlockValidation resource")

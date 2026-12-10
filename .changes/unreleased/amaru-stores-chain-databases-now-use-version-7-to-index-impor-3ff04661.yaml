@@ -1,5 +1,5 @@
 kind: Changed
-body: Chain databases now use version 7 to index imported historical blocks. Upgrade version 6 databases with `--db-chain-automatic-migration`. Existing blocks require no rewrite. Reimport any previously imported history from Mithril to populate the index.
+body: '`node bootstrap --historical-blocks` imports historical blocks from Mithril so Amaru can serve them to peers.'
 time: 2026-12-02T09:30:13.488107+01:00
 custom:
     Area: amaru-stores

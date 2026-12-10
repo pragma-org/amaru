@@ -265,9 +265,7 @@ pub trait ReadChainStore: BaseReadChainStore {
                 NetworkPoint::Specific(_, hash) if snapshot.is_on_best_chain(point) => {
                     snapshot.load_point(&hash).map(Ok)
                 }
-                NetworkPoint::Specific(..) => {
-                    snapshot.find_historical_intersect(point.with_height(BlockHeight::from(0))).transpose()
-                }
+                NetworkPoint::Specific(..) => snapshot.find_historical_intersect(point).transpose(),
             })
             .transpose()
     }
@@ -444,42 +442,44 @@ fn block_points_in_range_on<'a>(
     to: &Point,
     anchor: &Point,
 ) -> Box<dyn Iterator<Item = Result<Point, StoreError>> + 'a> {
-    // The origin point doesn't have a a block, so a range that starts or ends there has no blocks.
-    if *from == Point::Origin || *to == Point::Origin || from.slot() > to.slot() {
+    match valid_block_range(snapshot.as_ref(), from, to, anchor) {
+        Ok(true) => {}
+        Ok(false) => return Box::new(std::iter::empty()),
+        Err(error) => return Box::new(std::iter::once(Err(error))),
+    }
+    let Some(parents) = parent_points_in_range(snapshot.as_ref(), from, to, anchor) else {
         return Box::new(std::iter::empty());
+    };
+    Box::new(best_chain_points_in_range(snapshot, from, to, *anchor).chain(parents.map(Ok)))
+}
+
+fn valid_block_range(
+    snapshot: &dyn BaseReadChainStore,
+    from: &Point,
+    to: &Point,
+    anchor: &Point,
+) -> Result<bool, StoreError> {
+    if *from == Point::Origin || *to == Point::Origin || from.slot() > to.slot() {
+        return Ok(false);
     }
 
-    // At a Byron epoch boundary, the regular block can immediately follow a boundary block in the same slot.
-    if from != to && from.slot() == to.slot() {
-        match snapshot.next_historical_header(*from) {
-            Ok(Some((next, _))) if next == *to => {}
-            Ok(_) => return Box::new(std::iter::empty()),
-            Err(error) => return Box::new(std::iter::once(Err(error))),
-        }
+    // At a Byron epoch boundary, the regular block can immediately follow the boundary block in the same slot.
+    if from != to
+        && from.slot() == to.slot()
+        && !snapshot.next_historical_header(*from)?.is_some_and(|(next, _)| next == *to)
+    {
+        return Ok(false);
     }
 
     // Any point below the anchor must be on the best chain or in imported history.
-    for point in [from, to] {
-        if point <= anchor && !snapshot.is_on_best_chain(point.into()) {
-            match snapshot.find_historical_intersect(*point) {
-                Ok(Some(_)) => {}
-                Ok(None) => return Box::new(std::iter::empty()),
-                Err(error) => return Box::new(std::iter::once(Err(error))),
-            }
+    for bound in [from, to] {
+        let point = bound.to_network_point();
+        if bound <= anchor && !snapshot.is_on_best_chain(point) && snapshot.find_historical_intersect(point)?.is_none()
+        {
+            return Ok(false);
         }
     }
-
-    // Get the points after the anchor, by walking back from `to`.
-    let Some(parents) = parent_points_in_range(&snapshot, from, to, anchor) else {
-        return Box::new(std::iter::empty());
-    };
-
-    // Add the points up to the anchor, read along the best chain (including the anchor if
-    // to >= anchor).
-    let best = best_chain_points_in_range(snapshot, from, to, *anchor);
-
-    // Return the concatenation of the two iterators
-    Box::new(best.chain(parents.map(Ok)))
+    Ok(true)
 }
 
 /// Return the points between `from` and `to` (both inclusive) up to the anchor point, following imported history
@@ -577,7 +577,7 @@ impl<T: BaseReadChainStore + ?Sized> BaseReadChainStore for Arc<T> {
         self.as_ref().load_header(hash)
     }
 
-    fn find_historical_intersect(&self, point: Point) -> Result<Option<Point>, StoreError> {
+    fn find_historical_intersect(&self, point: NetworkPoint) -> Result<Option<Point>, StoreError> {
         self.as_ref().find_historical_intersect(point)
     }
 

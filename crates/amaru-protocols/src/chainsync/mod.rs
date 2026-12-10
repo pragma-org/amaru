@@ -17,7 +17,7 @@ mod messages;
 mod responder;
 
 pub use initiator::{ChainSyncInitiator, ChainSyncInitiatorMsg, InitiatorMessage, InitiatorResult, initiator};
-pub use messages::{HeaderContent, Message};
+pub use messages::HeaderContent;
 pub use responder::{ChainSyncResponder, ResponderMessage, responder};
 
 /// Number of RequestNext we keep in flight to not be limited by round-trip time.

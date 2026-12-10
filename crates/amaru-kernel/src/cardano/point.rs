@@ -67,11 +67,6 @@ impl Point {
         }
     }
 
-    /// Compare a slot and hash without requiring a block height.
-    pub fn matches_network_point(&self, point: NetworkPoint) -> bool {
-        self.to_network_point() == point
-    }
-
     pub fn to_network_point(&self) -> NetworkPoint {
         NetworkPoint::from(self)
     }

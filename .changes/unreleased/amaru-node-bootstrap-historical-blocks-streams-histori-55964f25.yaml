@@ -1,5 +1,0 @@
-kind: Added
-body: '`node bootstrap --historical-blocks` streams historical blocks, including Byron, from Mithril into RocksDB through the bootstrap point. Bootstrap does not write a separate copy of the Mithril blocks to disk. After an import failure, rerun the same command before starting the node to reuse the bootstrap databases.'
-time: 2026-12-02T09:30:13.482025+01:00
-custom:
-    Area: amaru

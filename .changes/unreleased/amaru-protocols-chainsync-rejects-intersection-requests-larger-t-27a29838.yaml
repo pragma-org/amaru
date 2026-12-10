@@ -1,5 +1,0 @@
-kind: Fixed
-body: ChainSync rejects intersection requests larger than 65,535 bytes before looking up points.
-time: 2026-12-02T09:30:13.500091+01:00
-custom:
-    Area: amaru-protocols
