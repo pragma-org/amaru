@@ -126,6 +126,14 @@ impl HeaderBody {
     }
 
     #[cfg(any(test, feature = "test-utils"))]
+    pub fn set_vrf_output(&mut self, output: crate::Bytes) {
+        match self {
+            HeaderBody::Conway(body) => body.vrf_result.output = output,
+            HeaderBody::Dijkstra(body) => body.vrf_result.output = output,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn set_block_body_hash(&mut self, block_body_hash: Hash<32>) {
         set_common_field!(self, block_body_hash, block_body_hash)
     }
@@ -162,7 +170,9 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for HeaderBody {
 mod tests {
     use super::*;
     use crate::{
-        EbReferencesAnnouncement, HeaderVersionInfo, cbor,
+        EbReferencesAnnouncement, HeaderVersionInfo,
+        cardano::vrf_cert::VRF_OUTPUT,
+        cbor,
         protocol_version::{PROTOCOL_VERSION_11, PROTOCOL_VERSION_12},
     };
 
@@ -186,6 +196,7 @@ mod tests {
             operational_cert,
             ..
         } = conway_body();
+        let vrf_result = VrfCert { output: crate::Bytes::from(vec![0; VRF_OUTPUT]), ..vrf_result };
         HeaderBody::Dijkstra(DijkstraHeaderBody {
             block_number,
             slot,
