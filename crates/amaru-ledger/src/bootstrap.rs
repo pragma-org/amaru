@@ -1490,7 +1490,8 @@ impl<'b> cbor::decode::Decode<'b, (NetworkName, ProtocolVersion)> for NodePoolSt
             d.decode_with(&mut protocol_version).map_err(|err| contextualize_decode_error("node pool pledge", err))?;
         let cost =
             d.decode_with(&mut protocol_version).map_err(|err| contextualize_decode_error("node pool cost", err))?;
-        let margin = d.decode_with(ctx).map_err(|err| contextualize_decode_error("node pool margin", err))?;
+        let margin =
+            d.decode_with(&mut protocol_version).map_err(|err| contextualize_decode_error("node pool margin", err))?;
         let reward_account = {
             let reward_account: NodeRewardAccount =
                 d.decode_with(ctx).map_err(|err| contextualize_decode_error("node pool reward account", err))?;

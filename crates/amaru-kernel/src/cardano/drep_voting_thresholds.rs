@@ -33,7 +33,7 @@ pub struct DRepVotingThresholds {
     pub treasury_withdrawal: UnitRationalNumber,
 }
 
-impl<'b, C> cbor::Decode<'b, C> for DRepVotingThresholds {
+impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for DRepVotingThresholds {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(10)?;
