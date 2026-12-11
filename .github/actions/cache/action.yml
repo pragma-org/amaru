@@ -15,9 +15,11 @@ runs:
   steps:
     - name: Configure env
       shell: bash
+      env:
+        CACHE_SUFFIX: ${{ inputs.suffix }}
       run: |
-        echo "CACHE_PRIMARY_KEY=cargo-${{ runner.arch }}-${{ runner.os }}${{ inputs.suffix }}-$(/bin/date -u '+%Y%m%d-%H%M%S')" >> "$GITHUB_ENV"
-        echo "CACHE_RESTORE_KEY_1=cargo-${{ runner.arch }}-${{ runner.os }}${{ inputs.suffix }}" >> "$GITHUB_ENV"
+        echo "CACHE_PRIMARY_KEY=cargo-${{ runner.arch }}-${{ runner.os }}${CACHE_SUFFIX}-$(/bin/date -u '+%Y%m%d-%H%M%S')" >> "$GITHUB_ENV"
+        echo "CACHE_RESTORE_KEY_1=cargo-${{ runner.arch }}-${{ runner.os }}${CACHE_SUFFIX}" >> "$GITHUB_ENV"
         echo "CACHE_RESTORE_KEY_2=cargo-${{ runner.arch }}-${{ runner.os }}" >> "$GITHUB_ENV"
         if [[ "${{ runner.os }}" == "Linux" ]]; then
           {

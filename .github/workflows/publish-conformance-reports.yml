@@ -28,7 +28,6 @@ jobs:
     name: Generate node diversity reports
     needs: main-only
     uses: ./.github/workflows/template-conformance-reports.yml
-    secrets: inherit
 
   publish:
     name: Publish the reports to GitHub Pages

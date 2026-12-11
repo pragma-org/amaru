@@ -140,11 +140,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # https://github.com/actions/checkout/releases/tag/v7.0.1
         with:
           persist-credentials: false
-      - uses: jaxxstorm/action-install-gh-release@c5ead9a448b4660cf1e7866ee22e4dc56538031a # https://github.com/jaxxstorm/action-install-gh-release/releases/tag/v1.10.0
+      - uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # https://github.com/taiki-e/install-action/releases/tag/v2.87.12
         with:
-          repo: bnjbvr/cargo-machete
-          tag: v0.7.0
-          binaries-location: cargo-machete-v0.7.0-x86_64-unknown-linux-musl
+          tool: cargo-machete@0.7.0
       - run: cargo machete
 
   hakari:
@@ -168,11 +166,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # https://github.com/actions/checkout/releases/tag/v7.0.1
         with:
           persist-credentials: false
-      - uses: jaxxstorm/action-install-gh-release@c5ead9a448b4660cf1e7866ee22e4dc56538031a # https://github.com/jaxxstorm/action-install-gh-release/releases/tag/v1.10.0
+      - uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # https://github.com/taiki-e/install-action/releases/tag/v2.87.12
         with:
-          repo: EmbarkStudios/cargo-deny
-          tag: 0.20.2
-          binaries-location: cargo-deny-0.20.2-x86_64-unknown-linux-musl
+          tool: cargo-deny@0.20.2
       - run: cargo deny-amaru
       - run: cargo deny --locked --all-features --config .cargo/deny.toml check sources
 

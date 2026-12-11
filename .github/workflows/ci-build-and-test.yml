@@ -2,12 +2,6 @@ name: CI Build and Test
 
 on:
   workflow_dispatch:
-    inputs:
-      network:
-        description: Network to run
-        type: choice
-        options: [preprod, preview]
-        required: false
   push:
     branches: ["main"]
   pull_request:
@@ -16,7 +10,6 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_NIGHTLY_TOOLCHAIN: nightly-2026-09-04
   RUSTUP_LOG: error
 
 permissions:
@@ -51,7 +44,7 @@ jobs:
     uses: ./.github/workflows/template-cargo-test.yml
     with:
       name: Build/Test aarch64/macos
-      runner: macos-15
+      runner: blacksmith-6vcpu-macos-26
       target: aarch64-apple-darwin
       cache-mode: READ
 
@@ -75,7 +68,6 @@ jobs:
       target: wasm32-unknown-unknown
       command: build -p amaru-consensus -p amaru-ledger -p amaru-pure-stage
       cache-mode: READ
-      setup: rustup target add wasm32-unknown-unknown
 
   build-riscv:
     name: Build riscv
@@ -85,18 +77,9 @@ jobs:
       name: Build riscv
       runner: ubuntu-24.04
       target: riscv32gc-unknown-linux-gnu
-      command: +$RUST_NIGHTLY_TOOLCHAIN -Zbuild-std=std,panic_abort build -p amaru-ledger
+      nightly: true
+      command: -Zbuild-std=std,panic_abort build -p amaru-ledger
       cache-mode: READ
-      setup: |
-        # When targetting RISC-V, the amaru-uplc crate fails to compile.
-        # Providing the specific RISC-V gnu clang compiler to Rust allows it to build
-        rustup component add rust-src --toolchain "$RUST_NIGHTLY_TOOLCHAIN"
-        curl --fail --show-error --location --retry 3 -o riscv32-glibc-llvm.tar.xz \
-          "https://github.com/riscv-collab/riscv-gnu-toolchain/releases/download/2025.11.04/riscv32-glibc-ubuntu-24.04-llvm.tar.xz"
-        echo "cc77d15ebb9ac9edfcf546db4052818326e1a4aacb7d2b0726350d061d6c71ee  riscv32-glibc-llvm.tar.xz" \
-          | sha256sum --check --strict
-        tar -xvf riscv32-glibc-llvm.tar.xz
-        export CC_riscv32gc_unknown_linux_gnu="$(pwd)/riscv/bin/riscv32-unknown-linux-gnu-clang"
 
   snapshots:
     name: Compare ledger epoch snapshots

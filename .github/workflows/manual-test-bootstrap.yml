@@ -42,6 +42,7 @@ env:
 jobs:
   test-bootstrap:
     name: Test Bootstrap (${{ inputs.network }})
+    if: github.repository == 'pragma-org/amaru'
     runs-on: [self-hosted, linux]
     env:
       # NOTE: Necessary for cache
@@ -61,6 +62,10 @@ jobs:
           CARDANO_NODE_VERSION: ${{ inputs.cardano_node_version }}
         run: |
           set -euo pipefail
+          if ! [[ "$CARDANO_NODE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
+            echo "::error::cardano_node_version must be a valid release tag, got '$CARDANO_NODE_VERSION'" >&2
+            exit 1
+          fi
           case "$(uname -s)" in
             Linux)  os=linux  ;;
             Darwin) os=macos  ;;
@@ -82,6 +87,7 @@ jobs:
           echo "$tmp/bin" >> "$GITHUB_PATH"
 
       - name: Run test-bootstrap
+        shell: bash
         env:
           AMARU_NETWORK: ${{ inputs.network }}
           BUILD_PROFILE: test
@@ -89,11 +95,24 @@ jobs:
           INPUT_START_EPOCH: ${{ inputs.start_epoch }}
           INPUT_END_EPOCH: ${{ inputs.end_epoch }}
         run: |
-          args=""
-          if [ "$INPUT_FORCE" = "true" ]; then args="$args --force"; fi
-          args="$args $INPUT_START_EPOCH"
-          if [ -n "$INPUT_END_EPOCH" ]; then args="$args $INPUT_END_EPOCH"; fi
-          ./scripts/test-bootstrap $args
+          set -euo pipefail
+          if ! [[ "$INPUT_START_EPOCH" =~ ^[0-9]+$ ]]; then
+            echo "::error::start_epoch must be a non-negative integer, got '$INPUT_START_EPOCH'" >&2
+            exit 1
+          fi
+          if [[ -n "$INPUT_END_EPOCH" ]] && ! [[ "$INPUT_END_EPOCH" =~ ^[0-9]+$ ]]; then
+            echo "::error::end_epoch must be a non-negative integer, got '$INPUT_END_EPOCH'" >&2
+            exit 1
+          fi
+          args=()
+          if [[ "$INPUT_FORCE" == "true" ]]; then
+            args+=(--force)
+          fi
+          args+=("$INPUT_START_EPOCH")
+          if [[ -n "$INPUT_END_EPOCH" ]]; then
+            args+=("$INPUT_END_EPOCH")
+          fi
+          ./scripts/test-bootstrap "${args[@]}"
 
       - name: Write job summary
         if: always()

@@ -54,7 +54,7 @@ jobs:
     name: Cache aarch64/macos
     uses: ./.github/workflows/template-cargo-test.yml
     with:
-      runner: macos-15
+      runner: blacksmith-6vcpu-macos-26
       target: aarch64-apple-darwin
       cache-mode: WRITE
 
