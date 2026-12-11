@@ -15,6 +15,7 @@
 use crate::{
     BlockBodyBuilder, Hash, Header, ProtocolVersion, Slot,
     cardano::{era_history::EraHistory, raw_block::RawBlock},
+    cbor,
     size::BLOCK_BODY,
 };
 
@@ -71,7 +72,7 @@ impl BlockBodyParts {
         }
 
         let era_tag = era_history.slot_to_era_tag(Slot::from(header.body().slot()))?;
-        let header_bytes = amaru_minicbor_extra::to_cbor(header);
+        let header_bytes = cbor::to_cbor_with(header, &mut header.body().protocol_version());
 
         // The block is a definite array of the header followed by the body items:
         // four for Conway, three for Dijkstra.

@@ -215,7 +215,8 @@ fn header_for(
         slot,
         prev_hash: parent,
         vrf_result: VrfCert {
-            output: amaru_kernel::Bytes::default(),
+            // From protocol version 12 the output of a VRF certificate has exactly 64 bytes.
+            output: amaru_kernel::Bytes::from(vec![0; 64]),
             proof: amaru_kernel::cardano::fixed_bytes::FixedBytes::<80>::zeroes(),
         },
         block_body_size: commitment.size,
@@ -228,7 +229,7 @@ fn header_for(
 }
 
 fn store_block(chain: &RocksDBStore, header: &Header, era: &EraHistory) {
-    let raw = BlockBodyBuilder::new(ProtocolVersion::default())
+    let raw = BlockBodyBuilder::new(header.body().protocol_version())
         .finalize()
         .expect("empty body")
         .0

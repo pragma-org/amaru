@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use amaru_kernel::cbor;
+use amaru_kernel::{cbor, protocol_version};
 use amaru_ledger::store::{
     StoreError,
     columns::utxo::{Key, Value},
@@ -34,7 +34,7 @@ pub fn get<'a>(
         let key = as_key(&PREFIX, key);
         let bytes = db_get(&key);
         Ok(bytes.map_err(|err| StoreError::Internal(err.into()))?.map(|bytes| {
-            cbor::decode(&bytes).unwrap_or_else(|e| {
+            cbor::decode_with(&bytes, &mut { protocol_version::DEFAULT }).unwrap_or_else(|e| {
                 panic!("unable to decode TransactionOutput from CBOR ({}): {e:?}", hex::encode(&bytes))
             })
         }))

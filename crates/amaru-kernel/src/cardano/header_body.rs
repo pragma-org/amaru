@@ -218,14 +218,14 @@ mod tests {
 
     fn round_trip(body: &HeaderBody, protocol_version: ProtocolVersion) -> HeaderBody {
         let mut version = protocol_version;
-        let bytes = cbor::to_cbor_with(body, &mut version);
+        let bytes = cbor::to_versioned_cbor(body, version);
         cbor::decode_with(&bytes, &mut version).unwrap()
     }
 
     #[test]
     fn conway_header_body_has_ten_fields() {
         let body = HeaderBody::Conway(conway_body());
-        let bytes = cbor::to_cbor_with(&body, &mut { PROTOCOL_VERSION_11 });
+        let bytes = cbor::to_cbor(&body);
         assert_eq!(bytes[0], 0x8a);
         assert_eq!(round_trip(&body, PROTOCOL_VERSION_11), body);
     }
@@ -234,7 +234,7 @@ mod tests {
     fn dijkstra_header_body_has_twelve_fields() {
         for announcement in [None, Some(EbReferencesAnnouncement { eb_hash: Hash::new([9; 32]), eb_size: 1234 })] {
             let body = dijkstra_body(announcement);
-            let bytes = cbor::to_cbor_with(&body, &mut { PROTOCOL_VERSION_12 });
+            let bytes = cbor::to_versioned_cbor(&body, PROTOCOL_VERSION_12);
             assert_eq!(bytes[0], 0x8c);
             assert_eq!(round_trip(&body, PROTOCOL_VERSION_12), body);
         }
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn other_field_counts_are_rejected() {
-        let mut bytes = cbor::to_cbor_with(&HeaderBody::Conway(conway_body()), &mut { PROTOCOL_VERSION_11 });
+        let mut bytes = cbor::to_cbor(&HeaderBody::Conway(conway_body()));
         bytes[0] = 0x8b;
         assert!(cbor::decode_with::<_, HeaderBody>(&bytes, &mut { PROTOCOL_VERSION_11 }).is_err());
     }

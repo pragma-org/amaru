@@ -101,11 +101,11 @@ pub(super) struct VotingState {
 fn deserialize_cbor_hex<'de, T, D>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
-    T: for<'b> cbor::Decode<'b, ()>,
+    T: for<'b> cbor::Decode<'b, amaru_kernel::ProtocolVersion>,
 {
     let hex = String::deserialize(deserializer)?;
     let bytes = hex::decode(hex).map_err(serde::de::Error::custom)?;
-    cbor::decode(&bytes).map_err(serde::de::Error::custom)
+    amaru_kernel::from_cbor_no_leftovers(&bytes).map_err(serde::de::Error::custom)
 }
 
 #[derive(Deserialize)]

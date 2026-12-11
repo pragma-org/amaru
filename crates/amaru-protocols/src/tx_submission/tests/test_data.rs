@@ -15,6 +15,7 @@
 use amaru_kernel::{
     Hash, Transaction, TransactionBody, TransactionInput, WitnessSet,
     cbor::{WithOriginalBytes, WithSize},
+    protocol_version,
     size::TRANSACTION_BODY,
 };
 use amaru_ouroboros_traits::{Mempool, TxOrigin};
@@ -42,5 +43,6 @@ pub fn create_transaction(id: u16) -> WithOriginalBytes<Transaction> {
 
     let body = TransactionBody::new([tx_input], [], 0);
 
-    Transaction::new(body, WithSize::<WitnessSet>::default().with_size(1), true, None).into()
+    let transaction = Transaction::new(body, WithSize::<WitnessSet>::default().with_size(1), true, None);
+    WithOriginalBytes::new_with(transaction, &mut { protocol_version::DEFAULT })
 }

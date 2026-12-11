@@ -146,6 +146,15 @@ impl Block {
             Block::Dijkstra(b) => b.clear(),
         }
     }
+
+    /// Replace the transactions of a Dijkstra block. A Conway block keeps its own layout and is not supported.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn set_transactions(&mut self, transactions: Vec<Transaction>) {
+        match self {
+            Block::Conway(_) => unimplemented!("test blocks are Dijkstra blocks"),
+            Block::Dijkstra(b) => b.set_transactions(transactions),
+        }
+    }
 }
 
 impl IntoIterator for Block {

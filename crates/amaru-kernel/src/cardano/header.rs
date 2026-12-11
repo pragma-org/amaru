@@ -124,11 +124,12 @@ impl IsHeader for Header {
 impl Header {
     /// Create a new Header from its constituant, recomputing the hash.
     pub fn new(body: HeaderBody, signature: KesSignature) -> Self {
-        use crate::{hash::ORIGIN_HASH, to_cbor};
+        use crate::hash::ORIGIN_HASH;
 
         let mut header = Self { body, signature, hash: ORIGIN_HASH };
 
-        header.hash = Hasher::<{ HEADER * 8 }>::hash(&to_cbor(&header));
+        let protocol_version = header.body.protocol_version();
+        header.hash = Hasher::<{ HEADER * 8 }>::hash(&crate::to_versioned_cbor(&header, protocol_version));
 
         header
     }
@@ -306,7 +307,10 @@ mod tests {
                 prev_hash,
                 issuer_verification_key: FixedBytes::zeroes(),
                 vrf_verification_key: crate::vrf::PublicKey::zeroes(),
-                vrf_result: VrfCert { output: Bytes::default(), proof: FixedBytes::zeroes() },
+                vrf_result: VrfCert {
+                    output: Bytes::from(vec![0; crate::cardano::vrf_cert::VRF_OUTPUT]),
+                    proof: FixedBytes::zeroes(),
+                },
                 block_body_size,
                 block_body_hash,
                 operational_cert: OperationalCert {

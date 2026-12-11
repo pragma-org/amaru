@@ -135,6 +135,12 @@ impl DijkstraBlock {
     pub fn clear(&mut self) {
         self.body.clear();
     }
+
+    /// Replace the transactions of the block.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn set_transactions(&mut self, transactions: Vec<Transaction>) {
+        self.body = BlockBody::new(transactions);
+    }
 }
 
 impl IntoIterator for DijkstraBlock {
@@ -293,8 +299,8 @@ mod tests {
     use crate::{EraName, protocol_version::PROTOCOL_VERSION_12, size::HEADER};
 
     fn decode_body(bytes: &[u8]) -> Result<BlockBody, cbor::decode::Error> {
-        let mut protocol_version = PROTOCOL_VERSION_12;
-        cbor::from_cbor_no_leftovers_with(bytes, &mut protocol_version)
+        let protocol_version = PROTOCOL_VERSION_12;
+        cbor::from_versioned_cbor_no_leftovers(bytes, protocol_version)
     }
 
     /// `[[], nil, nil]`

@@ -15,8 +15,8 @@
 use std::fmt::Display;
 
 use amaru_kernel::{
-    EraName, Transaction, TransactionId, cbor, cbor::WithOriginalBytes, from_cbor_no_leftovers_with, to_cbor,
-    utils::string::display_collection,
+    EraName, Transaction, TransactionId, cbor, cbor::WithOriginalBytes, from_versioned_cbor_no_leftovers,
+    protocol_version, to_versioned_cbor, utils::string::display_collection,
 };
 
 use crate::tx_submission::Blocking;
@@ -81,8 +81,8 @@ impl Ord for Message {
             (Message::RequestTxs(a1), Message::RequestTxs(a2)) => a1.cmp(a2),
             (Message::ReplyTxIds(a1), Message::ReplyTxIds(a2)) => a1.cmp(a2),
             (Message::ReplyTxs(a1), Message::ReplyTxs(a2)) => {
-                let left = to_cbor(a1);
-                let right = to_cbor(a2);
+                let left = cbor::to_cbor_with(a1, &mut ());
+                let right = cbor::to_cbor_with(a2, &mut ());
                 left.cmp(&right)
             }
             (Message::Done, Message::Done) => std::cmp::Ordering::Equal,
@@ -105,11 +105,11 @@ impl Message {
     }
 }
 
-impl cbor::Encode<()> for Message {
+impl<C> cbor::Encode<C> for Message {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        _ctx: &mut (),
+        _ctx: &mut C,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         match self {
             Message::RequestTxIdsBlocking(ack, req) => {
@@ -161,8 +161,8 @@ impl cbor::Encode<()> for Message {
     }
 }
 
-impl<'b> cbor::Decode<'b, ()> for Message {
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
+impl<'b, C> cbor::Decode<'b, C> for Message {
+    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let len = d.array()?;
         let label = d.u16()?;
 
@@ -202,39 +202,44 @@ impl<'b> cbor::Decode<'b, ()> for Message {
     }
 }
 
-impl cbor::Encode<()> for EraTaggedTxId {
+/// The protocol version that the transactions of an era are read and written with.
+fn era_protocol_version(era: EraName) -> amaru_kernel::ProtocolVersion {
+    era.protocol_version().unwrap_or(protocol_version::DEFAULT)
+}
+
+impl<C> cbor::Encode<C> for EraTaggedTxId {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        _ctx: &mut (),
+        ctx: &mut C,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
-        e.array(2)?.u16(self.era.header_variant() as u16)?.encode(self.id)?;
+        e.array(2)?.u16(self.era.header_variant() as u16)?.encode_with(self.id, ctx)?;
         Ok(())
     }
 }
 
-impl<'b> cbor::Decode<'b, ()> for EraTaggedTxId {
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
+impl<'b, C> cbor::Decode<'b, C> for EraTaggedTxId {
+    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let era = decode_era_tag(d)?;
-        let id = d.decode()?;
+        let id = d.decode_with(&mut era_protocol_version(era))?;
         Ok(EraTaggedTxId { era, id })
     }
 }
 
-impl cbor::Encode<()> for EraTaggedTx {
+impl<C> cbor::Encode<C> for EraTaggedTx {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        _ctx: &mut (),
+        _ctx: &mut C,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
-        let bytes = to_cbor(&self.tx);
+        let bytes = to_versioned_cbor(&self.tx, era_protocol_version(self.era));
         e.array(2)?.u16(self.era.header_variant() as u16)?.tag(cbor::IanaTag::Cbor)?.bytes(&bytes)?;
         Ok(())
     }
 }
 
-impl<'b> cbor::Decode<'b, ()> for EraTaggedTx {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
+impl<'b, C> cbor::Decode<'b, C> for EraTaggedTx {
+    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let era = decode_era_tag(d)?;
         let tag = d.tag()?;
         if tag != cbor::IanaTag::Cbor.tag() {
@@ -247,7 +252,7 @@ impl<'b> cbor::Decode<'b, ()> for EraTaggedTx {
         // Conformance: the Haskell node unwraps CBOR-in-CBOR with cborg's `decodeBytes`,
         // which rejects indefinite-length byte strings, so we reject them too.
         #[allow(clippy::disallowed_methods)]
-        let tx = from_cbor_no_leftovers_with(d.bytes()?, ctx)?;
+        let tx = from_versioned_cbor_no_leftovers(d.bytes()?, era_protocol_version(era))?;
         Ok(EraTaggedTx { era, tx })
     }
 }
@@ -365,7 +370,7 @@ impl Display for Message {
 /// Roundtrip property tests for txsubmission messages.
 #[cfg(test)]
 mod tests {
-    use amaru_kernel::{Hash, prop_cbor_roundtrip, to_cbor};
+    use amaru_kernel::{Hash, from_cbor_no_leftovers_with, prop_cbor_roundtrip, to_cbor};
     use prop::collection::vec;
     use proptest::{prelude::*, prop_compose};
 

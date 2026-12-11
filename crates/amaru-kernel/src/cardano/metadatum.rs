@@ -17,7 +17,7 @@ use std::ops::Deref;
 use amaru_minicbor_extra::{decode_bytes, decode_string};
 use stacksafe::{StackSafe, stacksafe};
 
-use crate::{Int, cbor};
+use crate::{Int, cbor, cbor::DecoderExt};
 
 // ---------------------------------------------------------------------------------------------
 // Metadatum
@@ -136,7 +136,7 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for MetadatumTree {
         #[allow(clippy::wildcard_enum_match_arm)]
         match d.datatype()? {
             U8 | U16 | U32 | U64 | I8 | I16 | I32 | I64 | Int => {
-                let i = d.decode()?;
+                let i = d.decode_with(ctx)?;
                 Ok(Self::Int(i))
             }
             // Conformance: the Haskell node accepts indefinite-length bytes and text inside metadata
@@ -158,10 +158,15 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for MetadatumTree {
             }
             Array | ArrayIndef => Ok(Self::Array(d.decode_with(ctx)?)),
             Map | MapIndef => {
+                // The closure for the keys cannot borrow the context that the closure for the values borrows.
+                let key_version = ctx.protocol_version();
                 let pairs = cbor::heterogeneous_map(
                     d,
                     Vec::new(),
-                    |d| d.decode::<Metadatum>(),
+                    |d| {
+                        let version = key_version;
+                        d.decode_versioned::<Metadatum>(version)
+                    },
                     |d, pairs, key| {
                         pairs.push((key, d.decode_with(ctx)?));
                         Ok(())

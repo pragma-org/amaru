@@ -39,10 +39,13 @@ mod tests {
 
     macro_rules! fixture {
         ($number:literal) => {
-            include_cbor!(concat!("blocks/preprod/", $number, "/valid.cbor"))
+            include_cbor!(concat!("blocks/preprod/", $number, "/valid.cbor"), amaru_kernel::PROTOCOL_VERSION_11)
         };
         ($number:literal, $variant:literal) => {
-            include_cbor!(concat!("blocks/preprod/", $number, "/", $variant, ".cbor"))
+            include_cbor!(
+                concat!("blocks/preprod/", $number, "/", $variant, ".cbor"),
+                amaru_kernel::PROTOCOL_VERSION_11
+            )
         };
     }
 

@@ -162,5 +162,6 @@ pub fn te_record_metrics(at_stage: &str, metrics: MempoolMetrics) -> TraceEntry 
 pub fn create_transaction(input_index: u16) -> WithOriginalBytes<Transaction> {
     let tx_input = TransactionInput { transaction_id: Hash::new([1; TRANSACTION_BODY]), index: input_index };
     let body = TransactionBody::new([tx_input], [], 0);
-    Transaction::new(body, WithSize::<WitnessSet>::default().with_size(1), true, None).into()
+    let transaction = Transaction::new(body, WithSize::<WitnessSet>::default().with_size(1), true, None);
+    transaction.into()
 }

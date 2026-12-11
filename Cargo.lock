@@ -638,7 +638,6 @@ dependencies = [
  "cbor-data",
  "futures-util",
  "hex",
- "minicbor",
  "proptest",
  "serde",
  "socket2 0.6.5",

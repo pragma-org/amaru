@@ -40,11 +40,11 @@ impl Message {
     }
 }
 
-impl cbor::Encode<()> for Message {
+impl<C> cbor::Encode<C> for Message {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        _ctx: &mut (),
+        _ctx: &mut C,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         match self {
             Message::Propose(Propose(version_table)) => {
@@ -71,8 +71,8 @@ impl cbor::Encode<()> for Message {
     }
 }
 
-impl<'b> cbor::Decode<'b, ()> for Message {
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
+impl<'b, C> cbor::Decode<'b, C> for Message {
+    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let len = d.array()?;
 
         match d.u16()? {

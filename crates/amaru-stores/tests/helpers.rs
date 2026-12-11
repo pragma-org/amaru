@@ -24,7 +24,7 @@ use amaru_kernel::{
     Anchor, Block, BlockHeight, CertificatePointer, Constitution, ConstitutionalCommitteeStatus, Epoch, EraHistory,
     GlobalParameters, Hash, Header, HeaderHash, MaxString128, NetworkName, PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
     PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS, Point, PoolId, Pots, ProposalId, ProposalsRoots,
-    ProtocolParameters, Slot, cardano::network_block::make_block, cbor, make_header, to_cbor,
+    ProtocolParameters, Slot, cardano::network_block::make_block, make_header,
 };
 use amaru_ledger::{
     epoch_transition::GovernanceActivity,
@@ -234,11 +234,13 @@ pub fn empty_block(header: Header) -> Block {
     // The size and hash caches are `#[cbor(skip)]` and only populated on decode, so round-trip once
     // to recompute them over the stripped body, announce them in the header, then round-trip again
     // so the header hash follows.
-    let mut block: Block = cbor::decode(to_cbor(&block).as_slice()).expect("stripped block should round-trip");
+    let mut block: Block = amaru_kernel::from_cbor_no_leftovers(amaru_kernel::to_cbor(&block).as_slice())
+        .expect("stripped block should round-trip");
     let (body_size, body_hash) = (block.body_len() as u32, block.body_hash());
     block.header_mut().body_mut().set_block_body_size(body_size);
     block.header_mut().body_mut().set_block_body_hash(body_hash);
-    cbor::decode(to_cbor(&block).as_slice()).expect("stripped block should round-trip")
+    amaru_kernel::from_cbor_no_leftovers(amaru_kernel::to_cbor(&block).as_slice())
+        .expect("stripped block should round-trip")
 }
 
 pub fn empty_block_at(slot: u64) -> Block {
@@ -272,7 +274,8 @@ pub fn invalid_block_at(slot: u64) -> Block {
     let mut block = empty_block_at(slot);
     let body_size = (block.body_len() as u32).wrapping_add(1);
     block.header_mut().body_mut().set_block_body_size(body_size);
-    let block: Block = cbor::decode(to_cbor(&block).as_slice()).expect("tampered block should round-trip");
+    let block: Block = amaru_kernel::from_cbor_no_leftovers(amaru_kernel::to_cbor(&block).as_slice())
+        .expect("tampered block should round-trip");
     block
 }
 

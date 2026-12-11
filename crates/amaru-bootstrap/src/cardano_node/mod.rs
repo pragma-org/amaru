@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use amaru_kernel::{
     Epoch, EraBound, EraHistory, EraName, EraParams, EraSummary, GlobalParameters, HeaderHash, Nonce, Point,
+    cbor::DecoderExt,
 };
 use amaru_observability::warn;
 use amaru_ouroboros::{Nonces, OpcertSequenceNumbers};
@@ -99,19 +100,19 @@ pub(super) fn extract_snapshot_chain_state_after_ledger(
     d.array()?;
     d.skip()?;
     d.u64()?;
-    let opcert_sequence_numbers: OpcertSequenceNumbers = d.decode()?;
+    let opcert_sequence_numbers: OpcertSequenceNumbers = d.decode_default()?;
 
     d.array()?;
     d.skip()?;
-    let evolving: Nonce = d.decode()?;
+    let evolving: Nonce = d.decode_default()?;
 
     d.array()?;
     d.skip()?;
-    let candidate: Nonce = d.decode()?;
+    let candidate: Nonce = d.decode_default()?;
 
     d.array()?;
     d.skip()?;
-    let active: Nonce = d.decode()?;
+    let active: Nonce = d.decode_default()?;
 
     d.skip()?;
     d.skip()?;
@@ -155,7 +156,7 @@ fn decode_current_era(
     d.array()?;
     let slot = d.u64()?;
     let block_height = d.u64()?.into();
-    let hash: HeaderHash = d.decode()?;
+    let hash: HeaderHash = d.decode_default()?;
 
     let ledger_data_begin = d.position();
 

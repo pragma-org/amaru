@@ -139,11 +139,11 @@ impl<'a> BlockBodyBuilder<'a> {
 
         let witnesses = transaction.witnesses();
 
-        let mut protocol_version = constraints.protocol_version;
+        let protocol_version = constraints.protocol_version;
         let sizes = self.sizes();
 
         // Compute sizes and check whether the transaction pushes us off limit.
-        let witnesses_size = u64::try_from(cbor::to_cbor_with(&witnesses, &mut protocol_version).len())
+        let witnesses_size = u64::try_from(cbor::to_versioned_cbor(&witnesses, protocol_version).len())
             .map_err(|_| BlockBodyBuilderError::SizeOverflow)?;
         let serialization_size = match self {
             BlockBodyBuilder::Conway(_) => ConwayBlockBodyBuilder::transaction_size(transaction, index, witnesses_size),
@@ -319,12 +319,12 @@ mod tests {
 
     #[test]
     fn try_push_derives_a_reference_script_bound_from_fee_headroom() {
-        let mut protocol_version = ProtocolVersion::default();
+        let protocol_version = PROTOCOL_VERSION_11;
         let mut encoded_reference_input = vec![0x81, 0x82, 0x58, 0x20];
         encoded_reference_input.extend([0; 32]);
         encoded_reference_input.push(0);
         let reference_inputs: ReferenceInputs =
-            cbor::from_cbor_no_leftovers_with(&encoded_reference_input, &mut protocol_version)
+            cbor::from_versioned_cbor_no_leftovers(&encoded_reference_input, protocol_version)
                 .expect("valid reference input");
         let mut transaction = default_transaction();
         transaction.body_mut().reference_inputs = Some(reference_inputs);
@@ -379,9 +379,9 @@ mod tests {
         // An indefinite witness map can be decoded into the same value as a definite map. The
         // block encoder emits the latter, so the input size retained by WithSize is not the size
         // that the block body will contain.
-        let mut protocol_version = ProtocolVersion::default();
+        let protocol_version = PROTOCOL_VERSION_11;
         let witnesses: WithSize<WitnessSet> =
-            cbor::from_cbor_no_leftovers_with(&[0xbf, 0xff], &mut protocol_version).expect("indefinite witness map");
+            cbor::from_versioned_cbor_no_leftovers(&[0xbf, 0xff], protocol_version).expect("indefinite witness map");
         let transaction = default_transaction().set_witnesses(witnesses);
         let constraints = BlockBuilderConstraints::unlimited();
         for protocol_version in &[PROTOCOL_VERSION_11, PROTOCOL_VERSION_12] {
@@ -400,7 +400,7 @@ mod tests {
             })),
             ..WitnessSet::default()
         };
-        let witness_size = cbor::to_cbor_with(&witnesses, &mut ProtocolVersion::new(12, 0)).len();
+        let witness_size = cbor::to_versioned_cbor(&witnesses, ProtocolVersion::new(12, 0)).len();
         let transaction = default_transaction().set_witnesses(WithSize::new(witnesses, witness_size));
         let mut constraints = BlockBuilderConstraints::unlimited();
         constraints.protocol_version = ProtocolVersion::new(12, 0);
@@ -534,18 +534,18 @@ mod tests {
             0,
         );
         let witnesses = WitnessSet::default();
-        let mut protocol_version = ProtocolVersion::default();
-        let witness_size = cbor::to_vec_with(&witnesses, &mut protocol_version).expect("valid witness set").len();
+        let protocol_version = PROTOCOL_VERSION_11;
+        let witness_size = cbor::to_versioned_cbor(&witnesses, protocol_version).len();
         Transaction::new(body, WithSize::new(witnesses, witness_size), true, None)
     }
 
     fn transaction_with_ex_units() -> Transaction {
-        let mut protocol_version = ProtocolVersion::default();
+        let protocol_version = PROTOCOL_VERSION_11;
         let redeemers: Redeemers =
-            cbor::from_cbor_no_leftovers_with(&[0x81, 0x84, 0x00, 0x00, 0x00, 0x82, 0x07, 0x0b], &mut protocol_version)
+            cbor::from_versioned_cbor_no_leftovers(&[0x81, 0x84, 0x00, 0x00, 0x00, 0x82, 0x07, 0x0b], protocol_version)
                 .expect("valid redeemer");
         let witnesses = WitnessSet { redeemer: Some(redeemers), ..WitnessSet::default() };
-        let witness_size = cbor::to_vec_with(&witnesses, &mut protocol_version).expect("valid witness set").len();
+        let witness_size = cbor::to_versioned_cbor(&witnesses, protocol_version).len();
         default_transaction().set_witnesses(WithSize::new(witnesses, witness_size))
     }
 

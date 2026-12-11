@@ -20,7 +20,7 @@ use proptest::{
     sample::select,
 };
 
-use crate::cbor;
+use crate::{PROTOCOL_VERSION_11, PROTOCOL_VERSION_12, ProtocolVersion, cbor};
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, PartialOrd, Ord, Hash)]
 #[repr(u8)]
@@ -51,6 +51,23 @@ const ERA_STRINGS: [&str; 8] = ["Byron", "Shelley", "Allegra", "Mary", "Alonzo",
 impl EraName {
     pub const fn is_tagged_on_network(self) -> bool {
         !matches!(self, EraName::Byron)
+    }
+
+    /// The protocol version that data of this era is read with, when its encoding depends on it.
+    ///
+    /// Only the eras that Amaru reads have one: Conway data is read like protocol version 11 and
+    /// Dijkstra data like protocol version 12.
+    pub const fn protocol_version(self) -> Option<ProtocolVersion> {
+        match self {
+            EraName::Conway => Some(PROTOCOL_VERSION_11),
+            EraName::Dijkstra => Some(PROTOCOL_VERSION_12),
+            EraName::Byron
+            | EraName::Shelley
+            | EraName::Allegra
+            | EraName::Mary
+            | EraName::Alonzo
+            | EraName::Babbage => None,
+        }
     }
 
     pub const fn as_str(self) -> &'static str {
@@ -205,7 +222,7 @@ mod tests {
         #[test]
         fn era_name_encode_decode_roundtrip(era_name in any::<EraName>()) {
             let buffer = cbor::to_vec(era_name).unwrap();
-            let decoded: EraName = cbor::decode(&buffer).unwrap();
+            let decoded: EraName = crate::from_cbor_no_leftovers(&buffer).unwrap();
             assert_eq!(era_name, decoded);
         }
 

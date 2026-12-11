@@ -260,7 +260,7 @@ struct HeaderWrapper {
 
 impl HeaderWrapper {
     fn get_header(&mut self) -> Result<Header, cbor::decode::Error> {
-        cbor::decode(self.bytes.as_slice())
+        amaru_kernel::from_versioned_cbor_no_leftovers(self.bytes.as_slice(), amaru_kernel::PROTOCOL_VERSION_11)
     }
 }
 

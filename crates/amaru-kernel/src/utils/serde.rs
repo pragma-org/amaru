@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::{MemoizedTransactionOutput, TransactionInput, cbor, from_cbor_no_leftovers};
+use crate::{MemoizedTransactionOutput, ProtocolVersion, TransactionInput, cbor, from_cbor_no_leftovers, to_cbor};
 
 // ----------------------------------------------------------------------------------- Generic utils
 
@@ -49,8 +49,10 @@ where
     entries
         .into_iter()
         .map(|entry| {
-            let input: TransactionInput = cbor::decode(&entry.input).map_err(serde::de::Error::custom)?;
-            let output: MemoizedTransactionOutput = cbor::decode(&entry.output).map_err(serde::de::Error::custom)?;
+            let input: TransactionInput =
+                crate::from_cbor_no_leftovers(&entry.input).map_err(serde::de::Error::custom)?;
+            let output: MemoizedTransactionOutput =
+                crate::from_cbor_no_leftovers(&entry.output).map_err(serde::de::Error::custom)?;
             Ok((input, output))
         })
         .collect()
@@ -66,7 +68,7 @@ impl<T> From<T> for SerdeUsingCbor<T> {
     }
 }
 
-impl<T: cbor::Encode<()>> serde::Serialize for SerdeUsingCbor<T> {
+impl<T: cbor::Encode<ProtocolVersion>> serde::Serialize for SerdeUsingCbor<T> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serialize_using_cbor(&self.0, serializer)
     }
@@ -75,9 +77,9 @@ impl<T: cbor::Encode<()>> serde::Serialize for SerdeUsingCbor<T> {
 pub fn serialize_using_cbor<S, T>(value: &T, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: serde::Serializer,
-    T: cbor::Encode<()>,
+    T: cbor::Encode<ProtocolVersion>,
 {
-    let bytes = cbor::to_cbor(value);
+    let bytes = to_cbor(value);
 
     if serializer.is_human_readable() {
         serializer.serialize_str(&hex::encode(bytes))
@@ -86,7 +88,7 @@ where
     }
 }
 
-impl<'de, T: for<'d> cbor::Decode<'d, ()>> serde::Deserialize<'de> for SerdeUsingCbor<T> {
+impl<'de, T: for<'d> cbor::Decode<'d, ProtocolVersion>> serde::Deserialize<'de> for SerdeUsingCbor<T> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         deserialize_using_cbor(d).map(SerdeUsingCbor)
     }
@@ -95,7 +97,7 @@ impl<'de, T: for<'d> cbor::Decode<'d, ()>> serde::Deserialize<'de> for SerdeUsin
 pub fn deserialize_using_cbor<'de, T, D>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
-    T: for<'d> cbor::Decode<'d, ()>,
+    T: for<'d> cbor::Decode<'d, ProtocolVersion>,
 {
     if deserializer.is_human_readable() {
         let encoded = String::deserialize(deserializer)?;

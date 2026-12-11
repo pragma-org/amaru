@@ -220,8 +220,8 @@ mod tests {
     #[test_case(&[0xa2, 0x00, 0x81, 0x01, 0x00, 0x81, 0x02]       => matches Err(_) ; "a known language twice")]
     #[test_case(&[0xa2, 0x18, 0x63, 0x80, 0x18, 0x63, 0x80]       => matches Err(_) ; "an unknown language twice")]
     fn decode_rejects_duplicate_languages(bytes: &[u8]) -> Result<CostModels, cbor::decode::Error> {
-        let mut version = PROTOCOL_VERSION_10;
-        cbor::from_cbor_no_leftovers_with(bytes, &mut version)
+        let version = PROTOCOL_VERSION_10;
+        cbor::from_versioned_cbor_no_leftovers(bytes, version)
     }
 
     fn cost_model(value: i64) -> CostModel {
