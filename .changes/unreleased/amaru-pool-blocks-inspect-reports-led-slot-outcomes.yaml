@@ -1,0 +1,6 @@
+kind: Added
+body: New `amaru pool blocks inspect` command reporting, for every slot a pool led in an epoch, whether a block was forged, whether it is on the best chain and at what depth, and the hash, issuer, parent and VRF output of competing blocks at the same slot or height. Slots the chain database does not cover are reported as unknown rather than absent.
+time: 2026-12-04T15:30:00.000000+01:00
+custom:
+    Area: amaru
+    Issues: "1666"
