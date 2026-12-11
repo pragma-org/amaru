@@ -35,7 +35,11 @@ where
 {
     let mut encoder = Encoder::default();
 
-    encoder.word(program.version.major).word(program.version.minor).word(program.version.patch);
+    if let Some(version) = program.flat_version {
+        encoder.buffer.extend_from_slice(version);
+    } else {
+        encoder.word(program.version.major).word(program.version.minor).word(program.version.patch);
+    }
 
     encode_term(&mut encoder, program.term)?;
 

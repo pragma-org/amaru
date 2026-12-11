@@ -23,13 +23,26 @@ use crate::{
 
 #[derive(Debug, PartialEq)]
 pub struct Program<'a, V> {
+    /// Version used for syntax and evaluation checks. Oversized components are capped at
+    /// `usize::MAX`, which preserves their ordering against supported versions.
     pub version: MachineVersion,
     pub term: &'a Term<'a, V>,
+    /// Original Flat version header when a component exceeds the machine word size.
+    pub(crate) flat_version: Option<&'a [u8]>,
 }
 
 impl<'a, V> Program<'a, V> {
     pub fn new(arena: &'a Arena, version: MachineVersion, term: &'a Term<'a, V>) -> &'a Self {
-        let program = Program { version, term };
+        Self::new_with_flat_version(arena, version, term, None)
+    }
+
+    pub(crate) fn new_with_flat_version(
+        arena: &'a Arena,
+        version: MachineVersion,
+        term: &'a Term<'a, V>,
+        flat_version: Option<&'a [u8]>,
+    ) -> &'a Self {
+        let program = Program { version, term, flat_version };
 
         arena.alloc(program)
     }
@@ -37,7 +50,7 @@ impl<'a, V> Program<'a, V> {
     pub fn apply(&'a self, arena: &'a Arena, term: &'a Term<'a, V>) -> &'a Self {
         let term = self.term.apply(arena, term);
 
-        Self::new(arena, self.version, term)
+        Self::new_with_flat_version(arena, self.version, term, self.flat_version)
     }
 }
 
@@ -48,7 +61,8 @@ where
     /// Evaluate a program for the given `CostModel` and budget.
     /// Reject unavailable program versions before running any term or spending budget.
     pub fn eval(&'a self, arena: &'a Arena, cost_model: CostModel, budget: ExBudget) -> EvalResult<'a, V> {
-        let version_available = cost_model.semantics.supports_program_version(self.version);
+        let version_available =
+            self.flat_version.is_none() && cost_model.semantics.supports_program_version(self.version);
         let mut machine = Machine::new(arena, budget, cost_model);
         let value = if version_available {
             machine.run(self.term)

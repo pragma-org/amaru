@@ -1,0 +1,5 @@
+kind: Fixed
+body: Amaru now follows blocks containing otherwise valid Plutus reference scripts with large program version numbers.
+time: 2026-12-10T08:52:54.336219+01:00
+custom:
+    Area: amaru-ledger

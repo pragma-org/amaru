@@ -95,9 +95,13 @@ where
 {
     let mut decoder = Decoder::new(bytes);
 
-    let major = decoder.word()?;
-    let minor = decoder.word()?;
-    let patch = decoder.word()?;
+    let version = [
+        decode_version_component(&mut decoder)?,
+        decode_version_component(&mut decoder)?,
+        decode_version_component(&mut decoder)?,
+    ];
+    let flat_version = version.contains(&None).then(|| &*arena.as_bump().alloc_slice_copy(&bytes[..decoder.pos]));
+    let [major, minor, patch] = version.map(|component| component.unwrap_or(usize::MAX));
     let machine_version = MachineVersion::new(major, minor, patch);
 
     let mut ctx = Ctx { arena, machine_version, protocol_version, plutus_version };
@@ -108,7 +112,21 @@ where
 
     let remainder = decoder.buffer.len() - decoder.pos;
 
-    Ok((Program::new(arena, machine_version, term), remainder))
+    Ok((Program::new_with_flat_version(arena, machine_version, term, flat_version), remainder))
+}
+
+/// Read a byte-aligned Flat natural through its terminating byte. An out-of-range value is reported
+/// separately from a truncated encoding.
+fn decode_version_component(decoder: &mut Decoder<'_>) -> Result<Option<usize>, FlatDecodeError> {
+    debug_assert_eq!(decoder.used_bits, 0);
+    let bytes = &decoder.buffer[decoder.pos..];
+    let last = bytes.iter().position(|byte| byte & 0x80 == 0).ok_or(FlatDecodeError::NotEnoughBits(8))?;
+    decoder.pos += last + 1;
+
+    Ok(bytes[..=last]
+        .iter()
+        .rev()
+        .try_fold(0usize, |value, byte| value.checked_mul(128)?.checked_add(usize::from(byte & 0x7f))))
 }
 
 #[stacksafe]
@@ -415,7 +433,48 @@ mod tests {
     use hex;
 
     use super::*;
-    use crate::{arena::Arena, binder::DeBruijn, constant::Integer};
+    use crate::{
+        arena::Arena,
+        binder::DeBruijn,
+        constant::Integer,
+        flat::{Encoder, encode},
+        machine::{ExBudget, MachineError},
+    };
+
+    const ABOVE_U64: u128 = 1 << u64::BITS;
+
+    #[test_case::test_case([ABOVE_U64, 0, 0], true; "major")]
+    #[test_case::test_case([1, ABOVE_U64, 0], true; "minor")]
+    #[test_case::test_case([1, 0, ABOVE_U64], false; "patch")]
+    #[test_case::test_case([0, ABOVE_U64, 0], false; "minor below the major threshold")]
+    fn large_program_versions_round_trip(components: [u128; 3], constr_case_available: bool) {
+        let mut encoder = Encoder::default();
+        for component in components {
+            encoder.big_word(component.into());
+        }
+        let header_len = encoder.buffer.len();
+        let bytes = &encoder.bits(TERM_TAG_WIDTH as i64, tag::ERROR).filler().buffer;
+
+        let arena = Arena::new();
+        let (program, remainder) = decode::<DeBruijn>(&arena, bytes, PlutusVersion::V3, PROTOCOL_VERSION_10).unwrap();
+        assert_eq!(remainder, 0);
+        assert_eq!(program.version.is_constr_case_available(), constr_case_available);
+        assert_eq!(encode(program).unwrap(), *bytes);
+        assert!(encode(program.apply(&arena, program.term)).unwrap().starts_with(&bytes[..header_len]));
+
+        let result = program.eval_default(&arena);
+        assert!(matches!(result.error(), Some(MachineError::UnavailableProgramVersion(_))));
+        assert_eq!(result.info.consumed_budget, ExBudget { mem: 0, cpu: 0 });
+    }
+
+    #[test]
+    fn version_components_accept_zero_extension_and_require_termination() {
+        let mut bytes = vec![0x80; usize::BITS.div_ceil(7) as usize];
+        bytes[0] |= 1;
+        assert!(decode_version_component(&mut Decoder::new(&bytes)).is_err());
+        bytes.push(0);
+        assert_eq!(decode_version_component(&mut Decoder::new(&bytes)).unwrap(), Some(1));
+    }
 
     #[test]
     fn decode_program_big_constr_tag() {
