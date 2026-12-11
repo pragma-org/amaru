@@ -165,25 +165,6 @@ Keep your schedule private: it tells an attacker when your block producer must b
 
 ## 5. Optional: block producer behind relays
 
-:::info version reference
-`AMARU_PEERS_SHARING_OFF` exists only from release `v10.11.20261210`. Earlier releases ignore the variable, and reject the `--peers-sharing-off` flag.
-:::
-
-:::warning Releases through v10.11.20261210
-An Amaru relay that has reached `AMARU_PEERS_MAX_DOWNSTREAM` refuses new connections, including those from your own block producer. After a restart, a hidden block producer can then lose its relays, and its blocks do not reach the network.
-
-On those releases, keep at least one cardano-node relay, and check after every restart that each Amaru relay follows the block producer. If the check below is missing or older than the restart, restart the relay.
-:::
-
-A relay keeps an inbound connection whose source socket is exactly a `--peer` address, port included, even when `--peers-max-downstream` is full. That connection can negotiate full duplex. A block producer that connects from an ephemeral source port does not match, and that inbound is closed after one second once the soft limit is full. The relay still dials the configured socket. Connections past the hard limit (30% above the downstream limit, and at least one extra) are still refused, including a configured peer. Check after a restart that each Amaru relay follows the block producer. On the relay, the last line must be newer than the restart and show `diffusion`:
-
-```bash
-$ journalctl -u amaru -o cat | grep local_use_applied | grep <block producer IP> | tail -1
-2026-12-02T16:06:55.631231Z  INFO amaru::protocols: manager.peer.local_use_applied peer="203.0.113.10:3001" conn_id=32 local_use="diffusion"
-```
-
-If that line is missing, older than the restart, or does not say `diffusion`, restart the relay.
-
 By default, the block producer gathers peers by itself and connects to them directly. As with cardano-node, you can hide it from the internet: it then only talks to your own relays, which talk to the rest of the network. The relays can be cardano-node or Amaru.
 
 ```mermaid
@@ -198,15 +179,15 @@ On the block producer, list the relays as upstream peers, keep only them, and tu
 
 ```bash title="/etc/default/amaru"
 [...]
-AMARU_PEER=relay1.example.com:3001,relay2.example.com:3001
-# Only the --peer list: no shared, snapshot, ledger or inbound peers
-AMARU_PEERS_MIX="static~1"
-AMARU_PEERS_MAX_UPSTREAM=2
-# Do not share peer addresses with peers, nor ask them for theirs
-AMARU_PEERS_SHARING_OFF=true
+AMARU_PEER=X.X.X.X:3001,relay2.example.com:3001
+AMARU_PEERS_MAX_UPSTREAM=0
+AMARU_PEERS_SHARING=false
 ```
 
-`static~1` selects no dynamic peers, so the node stays on its `--peer` list. Those addresses are always connected and are not counted toward `AMARU_PEERS_MAX_UPSTREAM`. `static!n` keeps only the first `n` addresses.
+`AMARU_PEER` addresses are always connected and are not counted toward `AMARU_PEERS_MAX_UPSTREAM`, which limits only the peers the node selects by itself.  
+`AMARU_PEERS_MAX_UPSTREAM=0`: the node selects no peers by itself: it connects only to the `AMARU_PEER` addresses.  
+`AMARU_PEERS_MIX="static!n"`: keeps only the first `n` `AMARU_PEER` addresses.
+
 
 Then allow the Amaru port only from the relays' IP addresses (see the [nftables example](04-amaru-advanced-hardening.md#firewall--nftables)):
 
@@ -218,6 +199,15 @@ Then allow the Amaru port only from the relays' IP addresses (see the [nftables 
 On each relay, add the block producer to its upstream peers (`AMARU_PEER` on an Amaru relay, a local root in `topology.json` on a cardano-node relay) so that it fetches the blocks the producer forges.
 
 Restart the block producer to apply the new settings: `sudo systemctl restart amaru`.
+
+:::tip Quick check
+After a restart, check that each Amaru relay follows the block producer. The log must be newer than the restart and show `diffusion`:
+
+```bash
+$ journalctl -u amaru -o cat | grep local_use_applied | grep <block producer IP> | tail -1
+2026-12-02T16:06:55.631231Z  INFO amaru::protocols: manager.peer.local_use_applied peer="203.0.113.10:3001" conn_id=32 local_use="diffusion"
+```
+:::
 
 ## 6. Rotating the KES key
 
@@ -322,4 +312,4 @@ Blocks forged by Amaru carry its producer ID and release day in the header's pro
 amaru dev software-tag current
 ```
 
-To not share this information, set `AMARU_SOFTWARE_TAG_OFF=true` (or pass `--software-tag-off`). Your blocks then only say that the operator opted out, without naming Amaru or its release.
+To not share this information, set `AMARU_SOFTWARE_TAG=false` (or pass `--software-tag false`). Your blocks then only say that the operator opted out, without naming Amaru or its release.

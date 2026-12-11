@@ -217,7 +217,7 @@ The pane holds logs in memory up to the `--tui-log-retention` limit, `100MiB` by
 | Next 10% | `warn` and above |
 | Oldest 10% | `error` only |
 
-DEBUG lines vanishing as you scroll back is expected behaviour. The middle of the toggle row shows how full each part is, for example `debug+ 70%  info+ 10%  warn+ 10%  error 100%  [68.2 MiB]`. For complete logs, run with `--tui-off` and send output to a file or collector.
+DEBUG lines vanishing as you scroll back is expected behaviour. The middle of the toggle row shows how full each part is, for example `debug+ 70%  info+ 10%  warn+ 10%  error 100%  [68.2 MiB]`. For complete logs, run with `--tui false` and send output to a file or collector.
 
 ## Copying text
 
