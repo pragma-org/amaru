@@ -11,13 +11,12 @@ on:
     types: [published]
 
 permissions:
-  contents: write
-  packages: write
-  pull-requests: write
+  contents: read
 
 jobs:
   release-metadata:
     name: Determine release metadata
+    if: github.repository == 'pragma-org/amaru' && (github.event_name == 'release' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -39,6 +38,10 @@ jobs:
           set -euo pipefail
 
           release_tag="${INPUT_RELEASE_TAG:-$EVENT_RELEASE_TAG}"
+          if [[ ! "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
+            echo "::error::release_tag must match v<major>.<minor>.<patch>, got '$release_tag'" >&2
+            exit 1
+          fi
           release_json="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${release_tag}")"
           target_commitish="$(jq -r '.target_commitish' <<< "$release_json")"
           published_at="$(jq -r '.published_at' <<< "$release_json")"
@@ -58,6 +61,9 @@ jobs:
     name: Finalize published release
     needs: release-metadata
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # https://github.com/actions/checkout/releases/tag/v7.0.1
@@ -200,6 +206,9 @@ jobs:
 
   docker-release:
     needs: release-metadata
+    permissions:
+      contents: read
+      packages: write
     uses: ./.github/workflows/template-docker-publish.yml
     with:
       artifact_source: release-asset
@@ -208,4 +217,3 @@ jobs:
       checkout_ref: ${{ needs.release-metadata.outputs.target_commitish }}
       image_name: ghcr.io/pragma-org/amaru
       tag_version: ${{ needs.release-metadata.outputs.release_tag }}
-    secrets: inherit

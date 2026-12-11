@@ -6,7 +6,6 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUSTUP_LOG: error
-  # NOTE: Unused below, but necessary if caller references it.
   RUST_NIGHTLY_TOOLCHAIN: nightly-2026-09-04
 
 on:
@@ -17,7 +16,7 @@ on:
         type: string
 
       runner:
-        description: "Runner to use for the workflow; one of: ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025"
+        description: "Runner to use for the workflow (e.g. ubuntu-24.04, ubuntu-24.04-arm, macos-26, blacksmith-6vcpu-macos-26, blacksmith-4vcpu-windows-2025)"
         required: true
         type: string
 
@@ -37,11 +36,11 @@ on:
         type: string
         default: "test --workspace"
 
-      setup:
-        description: "Additional setup command to run prior to build."
+      nightly:
+        description: "Run cargo with +$RUST_NIGHTLY_TOOLCHAIN"
         required: false
-        type: string
-        default: ""
+        type: boolean
+        default: false
 
       nocapture:
         description: "Pass --nocapture and RUST_BACKTRACE=1 so libtest prints stdout/stderr live"
@@ -79,34 +78,54 @@ jobs:
         with:
           mode: ${{ inputs.cache-mode }}
 
+      - name: Setup wasm32 target
+        if: inputs.target == 'wasm32-unknown-unknown'
+        shell: bash
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Setup riscv32 toolchain
+        if: inputs.target == 'riscv32gc-unknown-linux-gnu'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # When targeting RISC-V, providing the specific RISC-V gnu clang compiler allows it to build.
+          rustup component add rust-src --toolchain "$RUST_NIGHTLY_TOOLCHAIN"
+          curl --fail --show-error --location --retry 3 -o riscv32-glibc-llvm.tar.xz \
+            "https://github.com/riscv-collab/riscv-gnu-toolchain/releases/download/2025.11.04/riscv32-glibc-ubuntu-24.04-llvm.tar.xz"
+          echo "cc77d15ebb9ac9edfcf546db4052818326e1a4aacb7d2b0726350d061d6c71ee  riscv32-glibc-llvm.tar.xz" \
+            | sha256sum --check --strict
+          tar -xvf riscv32-glibc-llvm.tar.xz
+          echo "CC_riscv32gc_unknown_linux_gnu=$(pwd)/riscv/bin/riscv32-unknown-linux-gnu-clang" >> "$GITHUB_ENV"
+
       - name: Build and Test
         shell: bash
         env:
-          SETUP_COMMAND: ${{ inputs.setup }}
+          CARGO_COMMAND: ${{ inputs.command }}
+          CARGO_TARGET: ${{ inputs.target }}
+          NOCAPTURE: ${{ inputs.nocapture }}
+          USE_NIGHTLY: ${{ inputs.nightly }}
         run: |
-          set -e
+          set -euo pipefail
 
-          if [[ -n "$SETUP_COMMAND" ]]; then
-            printf 'Running setup command:\n%s\n' "$SETUP_COMMAND"
-            # shellcheck disable=SC2294
-            eval "$SETUP_COMMAND"
+          read -ra CARGO_ARGS <<< "$CARGO_COMMAND"
+          ARGS=()
+          if [[ "$USE_NIGHTLY" == "true" ]]; then
+            ARGS+=("+$RUST_NIGHTLY_TOOLCHAIN")
           fi
+          ARGS+=("${CARGO_ARGS[@]}" --locked --target "$CARGO_TARGET")
 
-          COMMAND="${{ inputs.command }}"
-          EXTRA=()
-
-          if [[ "${{ inputs.nocapture }}" == "true" ]]; then
+          if [[ "$NOCAPTURE" == "true" ]]; then
             export RUST_BACKTRACE=1
             # Panic backtraces only: anyhow Debug otherwise injects "Stack backtrace:"
             # into tracing captures and breaks log assertions.
             export RUST_LIB_BACKTRACE=0
             # `--locked --target` must stay cargo flags; libtest args go after `--`.
-            case "$COMMAND" in
-              test|test\ *) EXTRA=(-- --nocapture) ;;
-            esac
+            if [[ "${CARGO_ARGS[0]:-}" == "test" ]]; then
+              ARGS+=(-- --nocapture)
+            fi
           fi
 
-          cargo $COMMAND --locked --target "${{ inputs.target }}" "${EXTRA[@]}"
+          cargo "${ARGS[@]}"
 
       - name: Upload test artifacts on failure
         if: failure()

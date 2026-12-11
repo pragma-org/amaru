@@ -42,6 +42,8 @@ env:
 jobs:
   publish:
     name: Create & publish ${{ matrix.network }} bootstrap snapshots
+    # Restrict to main on the canonical repository so untrusted branches or forks cannot access R2 credentials.
+    if: github.repository == 'pragma-org/amaru' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, snapshots]
     timeout-minutes: 2880
     strategy:
@@ -71,15 +73,18 @@ jobs:
               exit 1
             fi
           fi
+          if ! [[ "$CARDANO_NODE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
+            echo "::error::cardano_node_version must be a valid release tag, got '$CARDANO_NODE_VERSION'" >&2
+            exit 1
+          fi
 
       - name: Resolve persistent cache directories
         shell: bash
+        env:
+          SNAPSHOTS_CACHE_DIR: ${{ vars.SNAPSHOTS_CACHE_DIR }}
         run: |
           set -euo pipefail
-          CACHE_ROOT="${{ vars.SNAPSHOTS_CACHE_DIR || '' }}"
-          if [ -z "$CACHE_ROOT" ]; then
-            CACHE_ROOT="$HOME/amaru-snapshots"
-          fi
+          CACHE_ROOT="${SNAPSHOTS_CACHE_DIR:-$HOME/amaru-snapshots}"
           mkdir -p "$CACHE_ROOT/$AMARU_NETWORK"
           echo "CACHE_ROOT=$CACHE_ROOT" >> "$GITHUB_ENV"
           echo "AMARU_DIST=$CACHE_ROOT/$AMARU_NETWORK/dist" >> "$GITHUB_ENV"

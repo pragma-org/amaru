@@ -2,12 +2,6 @@ name: Template Ledger Epoch Snapshots
 
 on:
   workflow_call:
-    inputs:
-      network:
-        description: "Network to run (leave empty for both)"
-        type: string
-        required: false
-        default: ""
 
 env:
   CARGO_TERM_COLOR: always
@@ -28,7 +22,7 @@ jobs:
       matrix:
         network: [preprod, preview]
     env:
-      AMARU_NETWORK: ${{ inputs.network || matrix.network }}
+      AMARU_NETWORK: ${{ matrix.network }}
       AMARU_PEERS_MAX_UPSTREAM: 1
       AMARU_LOG_OTLP: "true"
       START_EPOCH: ${{ matrix.network == 'preprod' && '270' || '1119' }}
@@ -42,10 +36,6 @@ jobs:
       RUST_BACKTRACE: 1
 
     steps:
-      - name: Support longpaths
-        run: git config --system core.longpaths true
-        if: runner.os == 'Windows'
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # https://github.com/actions/checkout/releases/tag/v7.0.1
         with:
           persist-credentials: false
@@ -56,25 +46,20 @@ jobs:
           ./scripts/cleanup-runner.sh
 
       - uses: ./.github/actions/stage-peer-snapshots
-        if: ${{ inputs.network == '' || inputs.network == matrix.network }}
 
       - uses: ./.github/actions/cache
-        if: ${{ inputs.network == '' || inputs.network == matrix.network }}
 
       - name: Bootstrap DBs
-        if: ${{ inputs.network == '' || inputs.network == matrix.network }}
         uses: ./.github/actions/bootstrap-db
         with:
           network: ${{ matrix.network }}
           epoch: ${{ env.START_EPOCH }}
 
       - name: Build OTLP contract test
-        if: ${{ inputs.network == '' || inputs.network == matrix.network }}
         timeout-minutes: 10
         run: cargo test --locked -p amaru --test telemetry_otlp --no-run
 
       - name: Start OTLP collector
-        if: ${{ inputs.network == '' || inputs.network == matrix.network }}
         shell: bash
         run: |
           docker run -d --network host \
@@ -91,12 +76,10 @@ jobs:
             'until docker logs otlp-collector 2>&1 | grep -q "Everything is ready"; do sleep 0.1; done'
 
       - name: Check OTLP exports
-        if: ${{ inputs.network == '' || inputs.network == matrix.network }}
         timeout-minutes: 10
         run: cargo test --locked -p amaru --test telemetry_otlp -- --collector
 
       - name: Run epoch snapshot tests
-        if: ${{ inputs.network == '' || inputs.network == matrix.network }}
         timeout-minutes: 60
         shell: bash
         env:
@@ -110,7 +93,6 @@ jobs:
             "$TARGET_EPOCH"
 
       - name: Wait for Amaru metrics
-        if: ${{ inputs.network == '' || inputs.network == matrix.network }}
         shell: bash
         run: |
           timeout 120 bash -c \
@@ -121,7 +103,6 @@ jobs:
           }
 
       - name: Check metrics against cardano-node reference
-        if: ${{ inputs.network == '' || inputs.network == matrix.network }}
         shell: bash
         run: |
           scripts/compare-metrics \
@@ -130,7 +111,7 @@ jobs:
             --summary
 
       - name: Upload metrics report
-        if: ${{ always() && (inputs.network == '' || inputs.network == matrix.network) }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # https://github.com/actions/upload-artifact/releases/tag/v7.0.1
         with:
           name: metrics-coverage-report-${{ matrix.network }}
@@ -138,7 +119,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Teardown metrics collector
-        if: ${{ always() && (inputs.network == '' || inputs.network == matrix.network) }}
+        if: ${{ always() }}
         shell: bash
         run: |
           docker logs --tail 50 otlp-collector || true

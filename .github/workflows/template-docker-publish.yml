@@ -141,11 +141,12 @@ jobs:
 
       - name: Export digest
         shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/digests
-          digest="${{ steps.build.outputs.digest }}"
-          touch "/tmp/digests/${digest#sha256:}"
+          touch "/tmp/digests/${DIGEST#sha256:}"
 
       - name: Upload digest
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # https://github.com/actions/upload-artifact/releases/tag/v7.0.1
@@ -239,5 +240,7 @@ jobs:
 
       - name: Inspect image
         shell: bash
+        env:
+          PRIMARY_TAG: ${{ steps.tags.outputs.primary_tag }}
         run: |
-          docker buildx imagetools inspect "${{ steps.tags.outputs.primary_tag }}"
+          docker buildx imagetools inspect "$PRIMARY_TAG"

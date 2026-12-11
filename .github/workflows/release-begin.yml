@@ -24,10 +24,6 @@ env:
 
 permissions:
   contents: read
-  pages: write
-  packages: write
-  attestations: write
-  id-token: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
@@ -127,59 +123,24 @@ jobs:
             target: x86_64-unknown-linux-musl
             build: zigbuild
             executable: amaru
-            setup: |
-              sudo apt-get install -y pkg-config musl musl-dev musl-tools rpm
-              if ! cargo deb --version >/dev/null 2>&1; then
-                cargo install cargo-deb
-              fi
-              if ! cargo generate-rpm --version >/dev/null 2>&1; then
-                cargo install cargo-generate-rpm
-              fi
-              # zig >= 0.17 ships a libc whose strdup/realpath allocate behind jemalloc's back,
-              # which corrupts the heap of musl builds; keep this pinned to a verified release.
-              python3 -m pip install --break-system-packages ziglang==0.15.2
-              if ! command -v cargo-zigbuild >/dev/null 2>&1; then
-                cargo install cargo-zigbuild
-              fi
-              rustup target add x86_64-unknown-linux-musl
             runner: ubuntu-24.04
 
           - title: linux-aarch64
             target: aarch64-unknown-linux-musl
             build: zigbuild
             executable: amaru
-            setup: |
-              sudo apt-get install -y pkg-config musl musl-dev musl-tools rpm
-              if ! cargo deb --version >/dev/null 2>&1; then
-                cargo install cargo-deb
-              fi
-              if ! cargo generate-rpm --version >/dev/null 2>&1; then
-                cargo install cargo-generate-rpm
-              fi
-
-              # zig >= 0.17 ships a libc whose strdup/realpath allocate behind jemalloc's back,
-              # which corrupts the heap of musl builds; keep this pinned to a verified release.
-              python3 -m pip install --break-system-packages ziglang==0.15.2
-              if ! command -v cargo-zigbuild >/dev/null 2>&1; then
-                cargo install cargo-zigbuild
-              fi
-              rustup target add aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
 
           - title: macos-aarch64
             target: aarch64-apple-darwin
             build: build
             executable: amaru
-            runner: macos-15
+            runner: macos-26
 
           - title: windows-x86_64
             target: x86_64-pc-windows-msvc
             build: build
             executable: amaru.exe
-            setup: |
-              if ! cargo wix --version >/dev/null 2>&1; then
-                cargo install cargo-wix
-              fi
             runner: windows-latest
 
     runs-on: ${{ matrix.environments.runner }}
@@ -196,6 +157,35 @@ jobs:
 
       - uses: ./.github/actions/stage-peer-snapshots
 
+      - name: Setup Linux build and packaging tools
+        if: ${{ startsWith(matrix.environments.title, 'linux-') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y pkg-config musl musl-dev musl-tools rpm
+          if ! cargo deb --version >/dev/null 2>&1; then
+            cargo install --locked --version 3.8.0 cargo-deb
+          fi
+          if ! cargo generate-rpm --version >/dev/null 2>&1; then
+            cargo install --locked --version 0.21.1 cargo-generate-rpm
+          fi
+          # zig >= 0.17 ships a libc whose strdup/realpath allocate behind jemalloc's back,
+          # which corrupts the heap of musl builds; keep this pinned to a verified release.
+          python3 -m pip install --break-system-packages ziglang==0.15.2
+          if ! command -v cargo-zigbuild >/dev/null 2>&1; then
+            cargo install --locked --version 0.24.1 cargo-zigbuild
+          fi
+          rustup target add ${{ matrix.environments.target }}
+
+      - name: Setup Windows packaging tools
+        if: ${{ matrix.environments.title == 'windows-x86_64' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! cargo wix --version >/dev/null 2>&1; then
+            cargo install --locked --version 0.3.9 cargo-wix
+          fi
+
       - name: cargo build
         shell: bash
         env:
@@ -203,9 +193,6 @@ jobs:
           JEMALLOC_SYS_WITH_MALLOC_CONF: 'background_thread:true,narenas:2,dirty_decay_ms:250,muzzy_decay_ms:0,tcache_max:512'
         run: |
           set -euo pipefail
-          if [[ -n "${{ matrix.environments.setup }}" ]]; then
-            ${{ matrix.environments.setup || 'echo "no setup needed..."' }}
-          fi
           cargo ${{ matrix.environments.build }} --release --locked --target ${{ matrix.environments.target }} --features amaru-uplc/malachite
 
       - name: Update README installation snippets
@@ -303,7 +290,6 @@ jobs:
     uses: ./.github/workflows/template-conformance-reports.yml
     with:
       artifact_prefix: amaru-${{ needs.build-metadata.outputs.version }}
-    secrets: inherit
 
   draft-release:
     name: Create draft release
@@ -559,6 +545,9 @@ jobs:
   docker-nightly:
     if: ${{ github.event_name == 'schedule' }}
     needs: [build-metadata, rust-build]
+    permissions:
+      contents: read
+      packages: write
     uses: ./.github/workflows/template-docker-publish.yml
     with:
       artifact_source: workflow-artifact
@@ -566,7 +555,6 @@ jobs:
       checkout_ref: ${{ github.sha }}
       image_name: ghcr.io/pragma-org/amaru
       tag_latest: true
-    secrets: inherit
 
   publish-pages:
     name: Publish to GitHub Pages
@@ -583,6 +571,11 @@ jobs:
     needs: [build-metadata, rust-build, conformance-reports]
 
     runs-on: ubuntu-24.04
+
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
 
     # publish-conformance-reports.yml can also deploy the site so sharing this group keeps one deploy from overwriting
     # the other with stale content.
