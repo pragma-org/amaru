@@ -14,41 +14,22 @@
 
 use std::fmt::Display;
 
-use amaru_kernel::{
-    EraName, Transaction, TransactionId, cbor, cbor::WithOriginalBytes, from_cbor_no_leftovers_with, to_cbor,
-    utils::string::display_collection,
-};
+use amaru_kernel::{cbor, to_cbor, utils::string::display_collection};
 
-use crate::tx_submission::Blocking;
-
-/// A transaction id paired with the era it was created in. Encoded on the wire as
-/// `[era_index, tx_id]`, matching the Haskell hard-fork combinator's `GenTxId` shape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-pub struct EraTaggedTxId {
-    pub era: EraName,
-    pub id: TransactionId,
-}
-
-/// A transaction paired with the era it was created in. Encoded on the wire as
-/// `[era_index, cbor tx]`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct EraTaggedTx {
-    pub era: EraName,
-    pub tx: WithOriginalBytes<Transaction>,
-}
+use crate::tx_submission::{Blocking, MempoolTransaction, MempoolTransactionId};
 
 /// Messages for the txsubmission mini-protocol.
 ///
-/// Each item carries its own era tag via [`EraTaggedTxId`] / [`EraTaggedTx`].
+/// Each item carries its own era tag via [`MempoolTransactionId`] / [`MempoolTransaction`].
 #[derive(Debug, PartialEq, Eq, Clone, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum Message {
     Init,
     RequestTxIdsBlocking(u16, u16),
     RequestTxIdsNonBlocking(u16, u16),
-    RequestTxs(Vec<EraTaggedTxId>),
-    ReplyTxIds(Vec<(EraTaggedTxId, u32)>),
-    ReplyTxs(Vec<EraTaggedTx>),
+    RequestTxs(Vec<MempoolTransactionId>),
+    ReplyTxIds(Vec<(MempoolTransactionId, u32)>),
+    ReplyTxs(Vec<MempoolTransaction>),
     Done,
 }
 
@@ -202,72 +183,6 @@ impl<'b> cbor::Decode<'b, ()> for Message {
     }
 }
 
-impl cbor::Encode<()> for EraTaggedTxId {
-    fn encode<W: cbor::encode::Write>(
-        &self,
-        e: &mut cbor::Encoder<W>,
-        _ctx: &mut (),
-    ) -> Result<(), cbor::encode::Error<W::Error>> {
-        e.array(2)?.u16(self.era.header_variant() as u16)?.encode(self.id)?;
-        Ok(())
-    }
-}
-
-impl<'b> cbor::Decode<'b, ()> for EraTaggedTxId {
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
-        let era = decode_era_tag(d)?;
-        let id = d.decode()?;
-        Ok(EraTaggedTxId { era, id })
-    }
-}
-
-impl cbor::Encode<()> for EraTaggedTx {
-    fn encode<W: cbor::encode::Write>(
-        &self,
-        e: &mut cbor::Encoder<W>,
-        _ctx: &mut (),
-    ) -> Result<(), cbor::encode::Error<W::Error>> {
-        let bytes = to_cbor(&self.tx);
-        e.array(2)?.u16(self.era.header_variant() as u16)?.tag(cbor::IanaTag::Cbor)?.bytes(&bytes)?;
-        Ok(())
-    }
-}
-
-impl<'b> cbor::Decode<'b, ()> for EraTaggedTx {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
-        let era = decode_era_tag(d)?;
-        let tag = d.tag()?;
-        if tag != cbor::IanaTag::Cbor.tag() {
-            return Err(cbor::decode::Error::message(format!(
-                "unexpected tag for txsubmission transaction: expected {}, got {}",
-                cbor::IanaTag::Cbor.tag(),
-                tag
-            )));
-        }
-        // Conformance: the Haskell node unwraps CBOR-in-CBOR with cborg's `decodeBytes`,
-        // which rejects indefinite-length byte strings, so we reject them too.
-        #[allow(clippy::disallowed_methods)]
-        let tx = from_cbor_no_leftovers_with(d.bytes()?, ctx)?;
-        Ok(EraTaggedTx { era, tx })
-    }
-}
-
-/// Decode the `[era_index, _]` prefix and return the era. Leaves the decoder positioned at the
-/// inner payload of the 2-element array.
-///
-/// For now we only support the Conway era
-fn decode_era_tag(d: &mut cbor::Decoder<'_>) -> Result<EraName, cbor::decode::Error> {
-    let len = d.array()?;
-    cbor::check_tagged_array_length(0, len, 2)?;
-    let variant: u8 = d.u16()?.try_into().map_err(|_| cbor::decode::Error::message("invalid txsubmission era tag"))?;
-    let era_name = EraName::from_header_variant(variant).map_err(|e| cbor::decode::Error::message(format!("{e}")))?;
-    if era_name != EraName::Conway {
-        Err(cbor::decode::Error::message(format!("unsupported era tag {variant}: only Conway is supported")))
-    } else {
-        Ok(era_name)
-    }
-}
-
 /// Decode a CBOR array — definite or indefinite-length — of items implementing `Decode`.
 fn decode_list<'b, T>(d: &mut cbor::Decoder<'b>) -> Result<Vec<T>, cbor::decode::Error>
 where
@@ -293,7 +208,7 @@ where
 
 /// Decode the payload of a `ReplyTxIds` message: a (possibly indefinite-length) array of
 /// `[[era_index, tx_id], size]` pairs.
-fn decode_reply_tx_ids(d: &mut cbor::Decoder<'_>) -> Result<Vec<(EraTaggedTxId, u32)>, cbor::decode::Error> {
+fn decode_reply_tx_ids(d: &mut cbor::Decoder<'_>) -> Result<Vec<(MempoolTransactionId, u32)>, cbor::decode::Error> {
     let len = d.array()?;
     let mut items = Vec::new();
     match len {
@@ -313,7 +228,7 @@ fn decode_reply_tx_ids(d: &mut cbor::Decoder<'_>) -> Result<Vec<(EraTaggedTxId, 
 }
 
 /// Decode a single `[[era_index, tx_id], size]` pair from a `ReplyTxIds` payload.
-fn decode_reply_tx_id(d: &mut cbor::Decoder<'_>) -> Result<(EraTaggedTxId, u32), cbor::decode::Error> {
+fn decode_reply_tx_id(d: &mut cbor::Decoder<'_>) -> Result<(MempoolTransactionId, u32), cbor::decode::Error> {
     let pair_len = d.array()?;
     cbor::check_tagged_array_length(0, pair_len, 2)?;
     Ok((d.decode()?, d.u32()?))
@@ -350,11 +265,7 @@ impl Display for Message {
                 write!(
                     f,
                     "ReplyTxs(txs: [{}])",
-                    display_collection(txs.iter().map(|tagged| format!(
-                        "{}/{}",
-                        tagged.era,
-                        tagged.tx.tx_id().short()
-                    )))
+                    display_collection(txs.iter().map(|tagged| format!("{}/{}", tagged.era(), tagged.tx_id().short())))
                 )
             }
             Message::Done => write!(f, "Done"),
@@ -365,7 +276,9 @@ impl Display for Message {
 /// Roundtrip property tests for txsubmission messages.
 #[cfg(test)]
 mod tests {
-    use amaru_kernel::{Hash, prop_cbor_roundtrip, to_cbor};
+    use amaru_kernel::{
+        EraName, Hash, TransactionId, decode_era_tag, from_cbor_no_leftovers_with, prop_cbor_roundtrip, to_cbor,
+    };
     use prop::collection::vec;
     use proptest::{prelude::*, prop_compose};
 
@@ -387,8 +300,7 @@ mod tests {
 
     #[test]
     fn reply_txs_decoding() {
-        let tx = create_transaction(0);
-        let message = Message::ReplyTxs(vec![EraTaggedTx { era: EraName::Conway, tx }]);
+        let message = Message::ReplyTxs(vec![create_transaction(0)]);
         let encoded = to_cbor(&message);
 
         let mut d = cbor::Decoder::new(&encoded);
@@ -421,7 +333,7 @@ mod tests {
     /// being replaced by our own re-encoding of it.
     #[test]
     fn reply_txs_preserves_original_transaction_bytes() {
-        let tx_bytes = non_canonical_transaction_cbor(&create_transaction(0));
+        let tx_bytes = non_canonical_transaction_cbor(create_transaction(0).as_ref());
 
         let mut encoded = Vec::new();
         let mut e = cbor::Encoder::new(&mut encoded);
@@ -433,13 +345,14 @@ mod tests {
 
         let message: Message = from_cbor_no_leftovers_with(&encoded, &mut ()).expect("decode a reply_txs message");
         let Message::ReplyTxs(txs) = &message else { panic!("expected a reply_txs message, got {message:?}") };
-        assert_eq!(to_cbor(&txs[0].tx), tx_bytes);
+        assert_eq!(txs[0].as_ref(), tx_bytes.as_slice());
         assert_eq!(to_cbor(&message), encoded);
     }
 
     #[test]
     fn reply_tx_ids_decoding() {
-        let ids = vec![(EraTaggedTxId { era: EraName::Conway, id: TransactionId::new(Hash::new([1u8; 32])) }, 42)];
+        let ids =
+            vec![(MempoolTransactionId { era: EraName::Conway, id: TransactionId::new(Hash::new([1u8; 32])) }, 42)];
         let encoded = to_cbor(&Message::ReplyTxIds(ids));
 
         let mut d = cbor::Decoder::new(&encoded);
@@ -460,7 +373,7 @@ mod tests {
 
     #[test]
     fn request_txs_decoding() {
-        let ids = vec![EraTaggedTxId { era: EraName::Conway, id: TransactionId::new(Hash::new([3u8; 32])) }];
+        let ids = vec![MempoolTransactionId { era: EraName::Conway, id: TransactionId::new(Hash::new([3u8; 32])) }];
         let encoded = to_cbor(&Message::RequestTxs(ids));
 
         let mut d = cbor::Decoder::new(&encoded);
@@ -500,8 +413,8 @@ mod tests {
     #[test]
     fn reply_tx_ids_non_empty_roundtrip() {
         let ids = vec![
-            (EraTaggedTxId { era: EraName::Conway, id: TransactionId::new(Hash::new([1u8; 32])) }, 42),
-            (EraTaggedTxId { era: EraName::Conway, id: TransactionId::new(Hash::new([2u8; 32])) }, 99),
+            (MempoolTransactionId { era: EraName::Conway, id: TransactionId::new(Hash::new([1u8; 32])) }, 42),
+            (MempoolTransactionId { era: EraName::Conway, id: TransactionId::new(Hash::new([2u8; 32])) }, 99),
         ];
         assert_roundtrip(Message::ReplyTxIds(ids));
     }
@@ -514,8 +427,8 @@ mod tests {
     #[test]
     fn request_txs_non_empty_roundtrip() {
         let ids = vec![
-            EraTaggedTxId { era: EraName::Conway, id: TransactionId::new(Hash::new([3u8; 32])) },
-            EraTaggedTxId { era: EraName::Conway, id: TransactionId::new(Hash::new([4u8; 32])) },
+            MempoolTransactionId { era: EraName::Conway, id: TransactionId::new(Hash::new([3u8; 32])) },
+            MempoolTransactionId { era: EraName::Conway, id: TransactionId::new(Hash::new([4u8; 32])) },
         ];
         assert_roundtrip(Message::RequestTxs(ids));
     }
@@ -532,7 +445,8 @@ mod tests {
 
     #[test]
     fn reply_tx_ids_mixed_eras_roundtrip() {
-        let ids = vec![(EraTaggedTxId { era: EraName::Conway, id: TransactionId::new(Hash::new([1u8; 32])) }, 42)];
+        let ids =
+            vec![(MempoolTransactionId { era: EraName::Conway, id: TransactionId::new(Hash::new([1u8; 32])) }, 42)];
         assert_roundtrip(Message::ReplyTxIds(ids));
     }
 
@@ -540,8 +454,7 @@ mod tests {
 
     /// Re-encode a transaction's outer array header with a redundant one-byte length: still valid
     /// CBOR, but no longer byte-identical to what our encoder produces.
-    fn non_canonical_transaction_cbor(tx: &WithOriginalBytes<Transaction>) -> Vec<u8> {
-        let canonical = to_cbor(tx);
+    fn non_canonical_transaction_cbor(canonical: &[u8]) -> Vec<u8> {
         assert_eq!(canonical[0], 0x84, "expected a definite-length array of 4 elements");
         [&[0x98, 0x04][..], &canonical[1..]].concat()
     }
@@ -569,8 +482,8 @@ mod tests {
     }
 
     prop_compose! {
-        fn any_era_tagged_tx_id()(id in any_tx_id()) -> EraTaggedTxId {
-            EraTaggedTxId { era: EraName::Conway, id }
+        fn any_era_tagged_tx_id()(id in any_tx_id()) -> MempoolTransactionId {
+            MempoolTransactionId { era: EraName::Conway, id }
         }
     }
 
@@ -578,26 +491,26 @@ mod tests {
         fn any_tagged_id_and_sizes_vec()(
             ids in vec(any_era_tagged_tx_id(), 0..20),
             sizes in vec(any::<u32>(), 0..20),
-        ) -> Vec<(EraTaggedTxId, u32)> {
+        ) -> Vec<(MempoolTransactionId, u32)> {
             ids.into_iter().zip(sizes).collect()
         }
     }
 
     prop_compose! {
-        fn any_tagged_id_vec()(ids in vec(any_era_tagged_tx_id(), 0..20)) -> Vec<EraTaggedTxId> {
+        fn any_tagged_id_vec()(ids in vec(any_era_tagged_tx_id(), 0..20)) -> Vec<MempoolTransactionId> {
             ids
         }
     }
 
     prop_compose! {
-        fn any_tagged_tx_vec()(txs in vec(any_tagged_tx(), 0..10)) -> Vec<EraTaggedTx> {
+        fn any_tagged_tx_vec()(txs in vec(any_tagged_tx(), 0..10)) -> Vec<MempoolTransaction> {
             txs
         }
     }
 
     prop_compose! {
-        fn any_tagged_tx()(n in 0u16..=1000) -> EraTaggedTx {
-            EraTaggedTx { era: EraName::Conway, tx: create_transaction(n) }
+        fn any_tagged_tx()(n in 0u16..=1000) -> MempoolTransaction {
+            create_transaction(n)
         }
     }
 

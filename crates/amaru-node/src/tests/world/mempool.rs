@@ -24,7 +24,7 @@
 use std::sync::Arc;
 
 use amaru_consensus::effects::ResourceTxValidation;
-use amaru_kernel::{Hash, Point, Slot, Transaction, cbor::WithOriginalBytes, to_cbor};
+use amaru_kernel::{Hash, MempoolTransaction, Point, Slot, Transaction};
 use amaru_ledger::state::volatile::VolatileFragment;
 use amaru_mempool::MempoolConfig;
 use amaru_ouroboros::{MempoolMsg, MempoolSeqNo, ResourceMempool, TxOrigin};
@@ -43,7 +43,7 @@ struct MempoolWorld {
     world: WorldLoop,
     _runtime: Runtime,
     mempool_stage: StageRef<MempoolMsg>,
-    mempool: ResourceMempool<Transaction, VolatileFragment>,
+    mempool: ResourceMempool<VolatileFragment>,
     ledger_tip: Arc<Mutex<Point>>,
 }
 
@@ -57,8 +57,7 @@ impl MempoolWorld {
             .with_seed(0x004D_454D_504F_4F4C);
         let (running, mempool_stage) =
             build_world_node_with_mempool_stage(&config, provider.clone(), runtime.handle()).expect("world node");
-        let mempool =
-            running.resources().get::<ResourceMempool<Transaction, VolatileFragment>>().expect("mempool").clone();
+        let mempool = running.resources().get::<ResourceMempool<VolatileFragment>>().expect("mempool").clone();
         let world = WorldLoop::new(provider, vec![running]);
         Self { world, _runtime: runtime, mempool_stage, mempool, ledger_tip: Arc::new(Mutex::new(Point::Origin)) }
     }
@@ -87,7 +86,7 @@ impl MempoolWorld {
         self.world.graph(0).resources().put(validator);
     }
 
-    fn insert_batch(&mut self, txs: Vec<WithOriginalBytes<Transaction>>) {
+    fn insert_batch(&mut self, txs: Vec<MempoolTransaction>) {
         self.world.enqueue_msg(
             0,
             &self.mempool_stage,
@@ -127,8 +126,8 @@ fn world_mempool_duplicate_storm_does_not_consume_capacity_or_sequence_numbers()
     test.validate_expected_validity();
 
     let tx = create_transaction(5);
-    let max_bytes = to_cbor(&tx).len() as u64;
-    let limited: ResourceMempool<Transaction, VolatileFragment> =
+    let max_bytes = tx.size_bytes() as u64;
+    let limited: ResourceMempool<VolatileFragment> =
         Arc::new(Pool::new(MempoolConfig::default().with_max_bytes(max_bytes)));
     test.world.graph(0).resources().put(limited.clone());
     test.mempool = limited;
@@ -146,8 +145,8 @@ fn world_mempool_rejects_transactions_after_capacity_without_partial_overflow() 
     test.validate_expected_validity();
 
     let first = create_transaction(2);
-    let max_bytes = to_cbor(&first).len() as u64;
-    let limited: ResourceMempool<Transaction, VolatileFragment> =
+    let max_bytes = first.size_bytes() as u64;
+    let limited: ResourceMempool<VolatileFragment> =
         Arc::new(Pool::new(MempoolConfig::default().with_max_bytes(max_bytes)));
     test.world.graph(0).resources().put(limited.clone());
     test.mempool = limited;
@@ -180,7 +179,7 @@ fn world_mempool_revalidation_evicts_expired_transactions() {
 
     let mut tx = create_transaction(6).into_inner();
     tx.body.validity_interval_end = Some(Slot::from(10));
-    test.insert_batch(vec![WithOriginalBytes::from(tx)]);
+    test.insert_batch(vec![tx.into()]);
 
     let tip = Point::Specific(Slot::from(10), Hash::new([2; 32]), 1.into());
     test.advance_ledger_tip(tip);

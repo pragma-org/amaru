@@ -22,7 +22,7 @@ use std::{
     time::Duration,
 };
 
-use amaru_kernel::{NonEmptyBytes, Peer, Transaction};
+use amaru_kernel::{NonEmptyBytes, Peer};
 use amaru_network::connection::TokioConnections;
 use amaru_observability::tracing;
 use amaru_ouroboros_traits::{
@@ -60,7 +60,7 @@ pub(super) type ResourceTxValidation = Arc<dyn CanValidateTxs + Send + Sync>;
 /// In particular set up an in-memory chain store with different chain lengths for the initiator and responder.
 pub(super) fn set_resources(
     chain_store: Arc<InMemoryChainStore>,
-    mempool: ResourceMempool<Transaction>,
+    mempool: ResourceMempool,
     network: &mut TokioBuilder,
     connections: TokioConnections,
 ) -> anyhow::Result<Arc<InMemoryPeerTracking>> {
@@ -70,7 +70,7 @@ pub(super) fn set_resources(
 /// Add resources for each role with a custom connection provider.
 pub(super) fn set_resources_with_connections(
     chain_store: Arc<InMemoryChainStore>,
-    mempool: ResourceMempool<Transaction>,
+    mempool: ResourceMempool,
     network: &mut TokioBuilder,
     connections: ConnectionsResource,
 ) -> anyhow::Result<Arc<InMemoryPeerTracking>> {
@@ -82,7 +82,7 @@ pub(super) fn set_resources_with_connections(
     network.resources().put::<ResourceHasStakePools>(Arc::new(MockHasStakePools));
     network.resources().put::<ResourceTxValidation>(Arc::new(MockCanValidateTxs));
     network.resources().put::<ConnectionsResource>(connections);
-    network.resources().put::<ResourceMempool<Transaction>>(mempool);
+    network.resources().put::<ResourceMempool>(mempool);
     network.resources().put::<PeerTrackingResource>(tracking.clone());
     Ok(tracking)
 }

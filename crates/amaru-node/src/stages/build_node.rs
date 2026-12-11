@@ -24,8 +24,7 @@ use amaru_consensus::{
     performance::{BlockDelayWindow, Performance},
 };
 use amaru_kernel::{
-    ConsensusParameters, EraHistory, GlobalParameters, HeaderHash, IsHeader, PeerCandidate, Point, Transaction,
-    cbor::WithOriginalBytes,
+    ConsensusParameters, EraHistory, GlobalParameters, HeaderHash, IsHeader, MempoolTransaction, PeerCandidate, Point,
 };
 use amaru_ledger::{
     observers::LedgerObservers,
@@ -259,7 +258,8 @@ fn launch_node(config: Config, runtime: &Handle) -> Result<NodeRunning, NodeStar
     let lifecycle = stage_builder.resources().take::<NodeLifecycle>()?;
     let sender = stage_builder.input(node_stages.mempool_stage());
     let tokio_running = stage_builder.run(runtime.clone());
-    let (mempool, mempool_guard) = MempoolServices::new(&pool, sender, tokio_running.termination());
+    let (mempool, mempool_guard) =
+        MempoolServices::new(&pool, sender, tokio_running.termination(), Arc::new(config.era_history().clone()));
     Ok(NodeRunning { tokio_running, mempool, mempool_guard, lifecycle, listen_address })
 }
 
@@ -565,9 +565,9 @@ fn register_resources(
     let connections =
         Arc::new(TokioConnections::with_bind_outbound_to_listen_port(65535, config.bind_outbound_to_listen_port));
     stage_graph.resources().put::<ConnectionsResource>(connections.clone());
-    let mempool = Arc::new(InMemoryMempool::<WithOriginalBytes<Transaction>, VolatileFragment>::new(mempool_config));
+    let mempool = Arc::new(InMemoryMempool::<MempoolTransaction, VolatileFragment>::new(mempool_config));
     mempool.set_tip(ledger_tip);
-    stage_graph.resources().put::<ResourceMempool<Transaction, VolatileFragment>>(mempool.clone());
+    stage_graph.resources().put::<ResourceMempool<VolatileFragment>>(mempool.clone());
 
     stage_graph.resources().put::<ResourceConsensusParameters>(consensus_parameters);
     stage_graph.resources().put::<ResourceEraHistory>(era_history);

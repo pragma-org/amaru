@@ -15,10 +15,8 @@
 use std::sync::Arc;
 
 use amaru_kernel::{
-    Hash, PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS, Slot, Transaction, TransactionBody, TransactionInput,
-    WitnessSet,
-    cbor::{WithOriginalBytes, WithSize},
-    size::TRANSACTION_BODY,
+    EraName, Hash, MempoolTransaction, PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS, Slot, Transaction,
+    TransactionBody, TransactionInput, WitnessSet, cbor::WithSize, size::TRANSACTION_BODY,
 };
 use amaru_ledger::state::volatile::VolatileFragment;
 use amaru_metrics::{MetricsEvent, mempool::MempoolMetrics};
@@ -45,14 +43,14 @@ use crate::{
 pub struct TestPrep {
     pub msg: MempoolMsg,
     pub rt: Runtime,
-    pub mempool: ResourceMempool<Transaction, VolatileFragment>,
+    pub mempool: ResourceMempool<VolatileFragment>,
     pub validator: ResourceTxValidation,
     pub chain_store: amaru_protocols::store_effects::ResourceHeaderStore,
 }
 
 #[derive(serde::Serialize)]
 struct InsertEffectPayload {
-    tx: WithOriginalBytes<Transaction>,
+    tx: MempoolTransaction,
     state: VolatileFragment,
     tx_origin: TxOrigin,
 }
@@ -82,7 +80,7 @@ pub fn setup(prep: &TestPrep) -> (SimulationRunning, DeserializerGuards, Logs) {
     network.resources().put::<ResourceParameters>(global_parameters.clone());
     network.resources().put::<ResourceEraHistory>(era_history.clone());
     network.resources().put::<ResourceBlockValidation>(std::sync::Arc::new(MockBlockValidator::default()));
-    network.resources().put::<ResourceMempool<Transaction, VolatileFragment>>(prep.mempool.clone());
+    network.resources().put::<ResourceMempool<VolatileFragment>>(prep.mempool.clone());
     network.resources().put::<ResourceTxValidation>(prep.validator.clone());
     network.resources().put::<amaru_protocols::store_effects::ResourceHeaderStore>(prep.chain_store.clone());
 
@@ -112,12 +110,7 @@ pub fn te_volatile_tip(at_stage: &str) -> TraceEntry {
     TraceEntry::suspend(Effect::external(at_stage, Box::new(VolatileTipEffect)))
 }
 
-pub fn te_insert(
-    at_stage: &str,
-    tx: &WithOriginalBytes<Transaction>,
-    state: VolatileFragment,
-    tx_origin: TxOrigin,
-) -> TraceEntry {
+pub fn te_insert(at_stage: &str, tx: &MempoolTransaction, state: VolatileFragment, tx_origin: TxOrigin) -> TraceEntry {
     let payload = InsertEffectPayload { tx: tx.clone(), state, tx_origin };
     let value = SendDataValue::from_json("payload", &payload).cast::<SendDataValue>().unwrap().value;
     let effect: Box<dyn ExternalEffect> = Box::new(UnknownExternalEffect::new(SendDataValue {
@@ -159,7 +152,7 @@ pub fn te_record_metrics(at_stage: &str, metrics: MempoolMetrics) -> TraceEntry 
     ))
 }
 
-pub fn create_transaction(input_index: u16) -> WithOriginalBytes<Transaction> {
+pub fn create_transaction(input_index: u16) -> MempoolTransaction {
     let tx_input = TransactionInput { transaction_id: Hash::new([1; TRANSACTION_BODY]), index: input_index };
     let body = TransactionBody::new([tx_input], [], 0);
     Transaction {
@@ -168,5 +161,5 @@ pub fn create_transaction(input_index: u16) -> WithOriginalBytes<Transaction> {
         is_expected_valid: true,
         auxiliary_data: None,
     }
-    .into()
+    .in_era(EraName::Conway)
 }

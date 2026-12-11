@@ -121,8 +121,7 @@ mod tests {
         stages::mempool::MempoolStageState,
     };
     use amaru_kernel::{
-        Block, Transaction, cardano::network_block::NetworkBlock, cbor::WithOriginalBytes, from_cbor, include_cbor,
-        to_cbor,
+        Block, MempoolTransaction, Transaction, cardano::network_block::NetworkBlock, from_cbor, include_cbor, to_cbor,
     };
     use amaru_ledger::state::volatile::VolatileFragment;
     use amaru_mempool::MempoolConfig;
@@ -151,7 +150,7 @@ mod tests {
 
         let tx = create_transaction(0);
         let expected_tx_id = tx.tx_id();
-        let body = amaru_kernel::to_cbor(&tx);
+        let body = tx.as_ref().to_vec();
 
         let resp = submit_tx(addr, body).await?;
         assert_eq!(resp.status(), 202);
@@ -198,7 +197,7 @@ mod tests {
         let read = mempool.read();
         let stored_transactions = read.get(&[expected_tx_id]);
         let stored = stored_transactions.first().map(|(tx, _)| tx).expect("the submitted transaction in the mempool");
-        assert_eq!(to_cbor(&stored), body);
+        assert_eq!(stored.as_ref(), body.as_slice());
         Ok(())
     }
 
@@ -217,7 +216,7 @@ mod tests {
         let (addr, _guard) = start_test_server().await?;
 
         let tx = create_transaction(0);
-        let body = amaru_kernel::to_cbor(&tx);
+        let body = tx.as_ref().to_vec();
 
         // First submission should succeed
         let resp = submit_tx(addr, body.clone()).await?;
@@ -235,14 +234,14 @@ mod tests {
         let first = create_transaction(0);
         let second = create_transaction(1);
 
-        let max_bytes = to_cbor(&first).len() as u64;
+        let max_bytes = first.size_bytes() as u64;
         let mempool = Arc::new(Pool::new(MempoolConfig::default().with_max_bytes(max_bytes)));
         let (addr, _guard) = start_test_server_with_mempool(mempool).await?;
 
-        let resp = submit_tx(addr, amaru_kernel::to_cbor(&first)).await?;
+        let resp = submit_tx(addr, first.as_ref().to_vec()).await?;
         assert_eq!(resp.status(), 202);
 
-        let resp = submit_tx(addr, amaru_kernel::to_cbor(&second)).await?;
+        let resp = submit_tx(addr, second.as_ref().to_vec()).await?;
         assert_eq!(resp.status(), 503);
         assert_eq!(resp.headers()[CONTENT_TYPE], "text/plain; charset=utf-8");
         Ok(())
@@ -255,7 +254,7 @@ mod tests {
             start_test_server_with_mempool_and_validator(mempool, Arc::new(reject_transactions)).await?;
 
         let tx = create_transaction(0);
-        let resp = submit_tx(addr, amaru_kernel::to_cbor(&tx)).await?;
+        let resp = submit_tx(addr, tx.as_ref().to_vec()).await?;
         assert_eq!(resp.status(), 400);
         assert_eq!(resp.headers()[CONTENT_TYPE], "text/plain; charset=utf-8");
         assert_eq!(resp.text().await?, "transaction rejected for testing");
@@ -272,7 +271,7 @@ mod tests {
         let tx = create_transaction(0);
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, "application/cbor".parse()?);
-        let resp = super::submit_tx(State(services), headers, Bytes::from(amaru_kernel::to_cbor(&tx))).await;
+        let resp = super::submit_tx(State(services), headers, Bytes::from(tx.as_ref().to_vec())).await;
         assert_eq!(resp.status(), 503);
         assert_eq!(resp.headers()[CONTENT_TYPE], "text/plain; charset=utf-8");
         assert_eq!(to_bytes(resp.into_body(), usize::MAX).await?, "mempool unavailable");
@@ -294,7 +293,7 @@ mod tests {
         let (addr, _guard) = start_test_server().await?;
 
         let tx = create_transaction(0);
-        let body = amaru_kernel::to_cbor(&tx);
+        let body = tx.as_ref().to_vec();
 
         let resp = submit_tx_with_content_type(addr, "application/cbor; charset=binary", body).await?;
         assert_eq!(resp.status(), 202);
@@ -306,8 +305,8 @@ mod tests {
 
     /// Re-encode a transaction's outer array header with a redundant one-byte length: still valid
     /// CBOR, but no longer byte-identical to what our encoder produces.
-    fn non_canonical_transaction_cbor(tx: &WithOriginalBytes<Transaction>) -> Vec<u8> {
-        let canonical = to_cbor(tx);
+    fn non_canonical_transaction_cbor(tx: &MempoolTransaction) -> Vec<u8> {
+        let canonical = tx.as_ref();
         assert_eq!(canonical[0], 0x84, "expected a definite-length array of 4 elements");
         [&[0x98, 0x04][..], &canonical[1..]].concat()
     }
@@ -347,13 +346,14 @@ mod tests {
         stage_graph.resources().put::<ResourceParameters>(config.global_parameters().clone());
         stage_graph.resources().put::<ResourceEraHistory>(config.era_history().clone());
         stage_graph.resources().put::<ResourceBlockValidation>(Arc::new(MockBlockValidator::default()));
-        stage_graph.resources().put::<ResourceMempool<Transaction, VolatileFragment>>(mempool.clone());
+        stage_graph.resources().put::<ResourceMempool<VolatileFragment>>(mempool.clone());
         stage_graph.resources().put::<ResourceTxValidation>(validator);
 
         let sender = stage_graph.input(mempool_stage.without_state());
         let running = stage_graph.run(Handle::current());
 
-        let (services, guard) = MempoolServices::new(&mempool, sender, running.termination());
+        let (services, guard) =
+            MempoolServices::new(&mempool, sender, running.termination(), Arc::new(config.era_history().clone()));
         (services, running, guard)
     }
 

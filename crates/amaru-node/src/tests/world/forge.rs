@@ -36,10 +36,10 @@ use amaru_consensus::{
     },
 };
 use amaru_kernel::{
-    Block, BlockBodyBuilder, BlockBuilderConstraints, ConsensusParameters, Epoch, HasTransactionId, HeaderHash,
-    IsHeader, Nonce, PREPROD_DEFAULT_PROTOCOL_PARAMETERS, PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS, Point,
-    ProtocolVersion, Redeemers, ReferenceInputs, Slot, Transaction, TransactionBody, WitnessSet,
-    cbor::WithOriginalBytes, maths::FixedDecimal,
+    Block, BlockBodyBuilder, BlockBuilderConstraints, ConsensusParameters, Epoch, HeaderHash, IsHeader,
+    MempoolTransaction, Nonce, PREPROD_DEFAULT_PROTOCOL_PARAMETERS, PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS,
+    Point, ProtocolVersion, Redeemers, ReferenceInputs, Slot, Transaction, TransactionBody, WitnessSet,
+    maths::FixedDecimal,
 };
 use amaru_ledger::state::volatile::VolatileFragment;
 use amaru_ouroboros::{MempoolMsg, ResourceMempool, TxOrigin, in_memory_chain_store::InMemoryChainStore};
@@ -78,7 +78,7 @@ impl CanReadBlockBuilderConstraints for FixedConstraints {
 
 struct TipChangingConstraints {
     response: BlockBuilderConstraintsResponse,
-    mempool: ResourceMempool<Transaction, VolatileFragment>,
+    mempool: ResourceMempool<VolatileFragment>,
     tip: Point,
 }
 
@@ -94,9 +94,9 @@ struct ForgeWorld {
     world: WorldLoop,
     _runtime: Runtime,
     forge: StageRef<ForgeBlockMsg>,
-    submit: StageRef<WithOriginalBytes<Transaction>>,
+    submit: StageRef<MempoolTransaction>,
     mempool_stage: StageRef<MempoolMsg>,
-    mempool: ResourceMempool<Transaction, VolatileFragment>,
+    mempool: ResourceMempool<VolatileFragment>,
     store: Arc<InMemoryChainStore>,
 }
 
@@ -171,7 +171,7 @@ impl ForgeWorld {
         let submit_stage =
             builder.wire_up(submit_stage, SubmitterState { mempool: mempool_stage.clone().without_state() });
         builder.resources().put::<ResourceHeaderStore>(store.clone());
-        builder.resources().put::<ResourceMempool<Transaction, VolatileFragment>>(mempool.clone());
+        builder.resources().put::<ResourceMempool<VolatileFragment>>(mempool.clone());
         builder.resources().put::<ResourceBlockValidation>(Arc::new(MockBlockValidator::new(Point::Origin)));
         builder.resources().put::<ResourceBlockBuilderConstraints>(validator);
         builder.resources().put::<ResourceConsensusParameters>(Arc::new(consensus_parameters));
@@ -195,7 +195,7 @@ impl ForgeWorld {
             forge: forge_stage.without_state(),
             submit: submit_stage.without_state(),
             mempool_stage: mempool_stage.without_state(),
-            mempool: mempool as ResourceMempool<Transaction, VolatileFragment>,
+            mempool: mempool as ResourceMempool<VolatileFragment>,
             store,
         }
     }
@@ -204,11 +204,11 @@ impl ForgeWorld {
         self.world.enqueue_msg(0, &self.forge, ForgeBlockMsg::from(DueLead { slot: simulation_slot(), generation: 0 }));
     }
 
-    fn submit(&mut self, tx: WithOriginalBytes<Transaction>) {
+    fn submit(&mut self, tx: MempoolTransaction) {
         self.world.enqueue_msg(0, &self.submit, tx);
     }
 
-    fn submit_and_settle(&mut self, tx: WithOriginalBytes<Transaction>) {
+    fn submit_and_settle(&mut self, tx: MempoolTransaction) {
         self.submit(tx);
         self.world.run_until_horizon(1);
     }
@@ -249,7 +249,7 @@ enum CapacityDimension {
     Cpu,
 }
 
-fn reference_script_transaction(id: u16) -> WithOriginalBytes<Transaction> {
+fn reference_script_transaction(id: u16) -> MempoolTransaction {
     let mut transaction = create_transaction(id).into_inner();
     let mut reference_input = vec![0x81, 0x82, 0x58, 0x20];
     reference_input.extend([0; 32]);
@@ -263,7 +263,7 @@ fn reference_script_transaction(id: u16) -> WithOriginalBytes<Transaction> {
     transaction.into()
 }
 
-fn execution_units_transaction(id: u16) -> WithOriginalBytes<Transaction> {
+fn execution_units_transaction(id: u16) -> MempoolTransaction {
     let mut protocol_version = ProtocolVersion::default();
     let redeemers: Redeemers = amaru_kernel::cbor::from_cbor_no_leftovers_with(
         &[0x81, 0x84, 0x00, 0x00, 0x00, 0x82, 0x07, 0x0b],
@@ -280,9 +280,7 @@ fn execution_units_transaction(id: u16) -> WithOriginalBytes<Transaction> {
     .into()
 }
 
-fn capacity_transactions(
-    dimension: CapacityDimension,
-) -> (WithOriginalBytes<Transaction>, WithOriginalBytes<Transaction>) {
+fn capacity_transactions(dimension: CapacityDimension) -> (MempoolTransaction, MempoolTransaction) {
     match dimension {
         CapacityDimension::Size => (create_transaction(14), create_transaction(15)),
         CapacityDimension::ReferenceScript => (reference_script_transaction(14), reference_script_transaction(15)),
@@ -292,14 +290,11 @@ fn capacity_transactions(
     }
 }
 
-fn capacity_constraints(
-    dimension: CapacityDimension,
-    first: &WithOriginalBytes<Transaction>,
-) -> BlockBuilderConstraints {
+fn capacity_constraints(dimension: CapacityDimension, first: &MempoolTransaction) -> BlockBuilderConstraints {
     let mut parameters = (*PREPROD_DEFAULT_PROTOCOL_PARAMETERS).clone();
     let baseline = BlockBuilderConstraints::from(&parameters);
     let mut builder = BlockBodyBuilder::default();
-    assert!(builder.try_push(first, &baseline).expect("first transaction must be measurable"));
+    assert!(builder.try_push(first.transaction(), &baseline).expect("first transaction must be measurable"));
 
     match dimension {
         CapacityDimension::Size => parameters.max_block_body_size = builder.serialization_size(),
