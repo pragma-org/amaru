@@ -15,7 +15,7 @@
 #[cfg(any(test, feature = "test-utils"))]
 use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any};
 
-use crate::{ProposalId, Voter, cbor};
+use crate::{ProposalId, Voter, cbor, cbor::EncoderExt};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct BallotId {
@@ -31,7 +31,8 @@ impl BallotId {
         e: &mut cbor::Encoder<W>,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(2)?;
-        e.encode(proposal)?;
+        // A proposal id is encoded the same way at every protocol version.
+        e.encode_default(proposal)?;
         Ok(())
     }
 }

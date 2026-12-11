@@ -15,7 +15,7 @@
 use std::{sync::Arc, time::SystemTime};
 
 use amaru_kernel::{
-    Point, TransactionId,
+    Point, ProtocolVersion, TransactionId,
     cbor::{self, WithOriginalBytes},
     to_cbor,
 };
@@ -38,7 +38,7 @@ pub struct MempoolEntry<Tx, State = ()> {
     pub admitted_at: SystemTime,
 }
 
-impl<Tx: cbor::Encode<()>, State> MempoolEntry<Tx, State> {
+impl<Tx: cbor::Encode<ProtocolVersion>, State> MempoolEntry<Tx, State> {
     /// Return the transaction's serialized bytes.
     pub fn original_bytes(&self) -> Vec<u8> {
         to_cbor(&self.tx)

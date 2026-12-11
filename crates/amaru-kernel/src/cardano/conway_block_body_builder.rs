@@ -78,13 +78,13 @@ impl<'a> ConwayBlockBodyBuilder<'a> {
     pub fn finalize(self) -> Result<(BlockBodyParts, Vec<TransactionId>), BlockBodyBuilderError> {
         let mut protocol_version = self.sizes.protocol_version;
         let encoded = vec![
-            cbor::to_cbor_with(&IndefiniteArray(self.transaction_bodies.iter().copied()), &mut protocol_version),
-            cbor::to_cbor_with(&IndefiniteArray(self.transaction_witnesses.iter().copied()), &mut protocol_version),
+            cbor::to_versioned_cbor(&IndefiniteArray(self.transaction_bodies.iter().copied()), protocol_version),
+            cbor::to_versioned_cbor(&IndefiniteArray(self.transaction_witnesses.iter().copied()), protocol_version),
             cbor::to_cbor_with(
                 &IndefiniteMap(self.auxiliary_data.iter().map(|(index, data)| (index, *data))),
                 &mut protocol_version,
             ),
-            cbor::to_cbor_with(&IndefiniteArray(self.invalid_transactions.iter()), &mut protocol_version),
+            cbor::to_versioned_cbor(&IndefiniteArray(self.invalid_transactions.iter()), protocol_version),
         ];
 
         let encoded_size = encoded.iter().try_fold(0u32, |size, part| {

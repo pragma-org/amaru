@@ -130,6 +130,13 @@ pub fn count_bytes<T: minicbor::Encode<()>>(value: &T) -> usize {
     encoder.into_writer().length
 }
 
+/// Count the bytes of the CBOR encoding of a value with a context, without building the encoding.
+pub fn count_bytes_with<C, T: minicbor::Encode<C>>(value: &T, ctx: &mut C) -> usize {
+    let mut encoder = cbor::Encoder::new(ByteCounter::default());
+    encoder.encode_with(value, ctx).unwrap_or_else(|_| unreachable!("writing to a ByteCounter cannot fail"));
+    encoder.into_writer().length
+}
+
 /// A CBOR sink that only counts bytes
 #[derive(Default)]
 pub struct ByteCounter {

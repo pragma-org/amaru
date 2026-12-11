@@ -69,7 +69,7 @@ mod tests {
     #[test_case(&[0xd8, 0x18, 0x42, 0x01, 0xff] => false ; "trailing break")]
     #[test_case(&[0xd8, 0x18, 0x42, 0x01, 0x01] => false ; "second value")]
     fn decodes_exactly_one_value(bytes: &[u8]) -> bool {
-        let mut version = PROTOCOL_VERSION_10;
-        cbor::from_cbor_no_leftovers_with::<_, SerialisedAsCbor<u8>>(bytes, &mut version).is_ok()
+        let version = PROTOCOL_VERSION_10;
+        cbor::from_versioned_cbor_no_leftovers::<SerialisedAsCbor<u8>>(bytes, version).is_ok()
     }
 }

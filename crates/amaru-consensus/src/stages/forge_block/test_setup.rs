@@ -15,8 +15,8 @@
 use std::sync::{Arc, Mutex};
 
 use amaru_kernel::{
-    ConsensusParameters, KesPeriod, PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS, PoolId, ProtocolVersion,
-    Transaction, cbor::WithOriginalBytes,
+    ConsensusParameters, KesPeriod, PREPROD_DEFAULT_PROTOCOL_PARAMETERS, PREPROD_ERA_HISTORY,
+    PREPROD_GLOBAL_PARAMETERS, PoolId, Transaction, cbor::WithOriginalBytes,
 };
 use amaru_ledger::state::volatile::VolatileFragment;
 use amaru_mempool::InMemoryMempool;
@@ -75,7 +75,7 @@ pub fn test_prep() -> TestPrep {
             PREPROD_GLOBAL_PARAMETERS.system_start,
             PREPROD_GLOBAL_PARAMETERS.consensus_security_param,
             PoolId::new([0; 28]),
-            ProtocolVersion::new(11, 0),
+            PREPROD_DEFAULT_PROTOCOL_PARAMETERS.protocol_version,
             credentials.issuer_fields(),
         ),
         rt: crate::stages::test_utils::test_runtime(),

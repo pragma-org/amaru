@@ -92,14 +92,14 @@ mod tests {
     #[test_case(PROTOCOL_VERSION_12, definite(33) => matches Err(_))]
     #[test_case(PROTOCOL_VERSION_12, chunked(&[16, 16]) => matches Ok(_))]
     #[test_case(PROTOCOL_VERSION_12, chunked(&[16, 15]) => matches Err(_))]
-    fn decode(mut version: ProtocolVersion, bytes: Vec<u8>) -> Result<ChainCode, cbor::decode::Error> {
-        cbor::from_cbor_no_leftovers_with(&bytes, &mut version)
+    fn decode(version: ProtocolVersion, bytes: Vec<u8>) -> Result<ChainCode, cbor::decode::Error> {
+        cbor::from_versioned_cbor_no_leftovers(&bytes, version)
     }
 
     #[test]
     fn re_encodes_as_a_single_definite_string() {
-        let mut version = PROTOCOL_VERSION_12;
-        let chain_code: ChainCode = cbor::from_cbor_no_leftovers_with(&chunked(&[16, 16]), &mut version).unwrap();
-        assert_eq!(cbor::to_cbor_with(&chain_code, &mut version), definite(32));
+        let version = PROTOCOL_VERSION_12;
+        let chain_code: ChainCode = cbor::from_versioned_cbor_no_leftovers(&chunked(&[16, 16]), version).unwrap();
+        assert_eq!(cbor::to_versioned_cbor(&chain_code, version), definite(32));
     }
 }

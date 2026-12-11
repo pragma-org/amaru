@@ -198,8 +198,8 @@ mod tests {
     #[test_case("d81e821bffffffffffffffff01", PROTOCOL_VERSION_12 => matches Ok(_) ; "the largest numerator, from v12")]
     fn terms_must_fit_in_64_bits_from_protocol_version_12(
         input: &str,
-        mut version: crate::ProtocolVersion,
+        version: crate::ProtocolVersion,
     ) -> Result<RationalNumber, cbor::decode::Error> {
-        cbor::from_cbor_no_leftovers_with(&hex::decode(input).unwrap(), &mut version)
+        cbor::from_versioned_cbor_no_leftovers(&hex::decode(input).unwrap(), version)
     }
 }

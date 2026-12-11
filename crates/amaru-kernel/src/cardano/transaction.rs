@@ -12,7 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{AuxiliaryData, TransactionBody, TransactionId, TransactionRef, WitnessSet, cbor, cbor::WithSize};
+use crate::{
+    AuxiliaryData, TransactionBody, TransactionId, TransactionRef, WitnessSet, cbor,
+    cbor::{WithOriginalBytes, WithSize},
+    protocol_version,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Transaction {
@@ -188,17 +192,26 @@ impl Transaction {
     }
 }
 
+/// A transaction that is submitted or relayed keeps the bytes it is encoded to at the default protocol version.
+impl From<Transaction> for WithOriginalBytes<Transaction> {
+    fn from(transaction: Transaction) -> Self {
+        WithOriginalBytes::new_with(transaction, &mut { protocol_version::DEFAULT })
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::{Transaction, include_cbor, to_cbor};
+    use crate::{PROTOCOL_VERSION_11, Transaction, include_cbor, to_versioned_cbor};
 
     #[test]
     fn size_without_reencoding() {
         // A transaction constructed using Eternl, whose choice of encoding differs in a few aspects
         // (indefinite vs definite, ...). So it's a good candidate for size/re-encoding validations.
-        let transaction: Transaction =
-            include_cbor!("transaction.len/99949da314af224cff611d22feece9e6f150ad232f6b421e9294c74aae0d5d81.cbor");
+        let transaction: Transaction = include_cbor!(
+            "transaction.len/99949da314af224cff611d22feece9e6f150ad232f6b421e9294c74aae0d5d81.cbor",
+            crate::PROTOCOL_VERSION_11
+        );
         assert_eq!(transaction.len(), 293);
-        assert_eq!(to_cbor(&transaction).len(), 294);
+        assert_eq!(to_versioned_cbor(&transaction, PROTOCOL_VERSION_11).len(), 294);
     }
 }

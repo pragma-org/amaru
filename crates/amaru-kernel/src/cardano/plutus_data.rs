@@ -734,7 +734,7 @@ mod tests {
             #[test]
             fn cbor_roundtrip(original_data in any::<MemoizedPlutusData>()) {
                 let bytes = cbor::to_vec(&original_data).unwrap();
-                let data: MemoizedPlutusData = cbor::decode(&bytes).unwrap();
+                let data: MemoizedPlutusData = crate::from_cbor_no_leftovers(&bytes).unwrap();
                 assert_eq!(data, original_data);
             }
         }

@@ -18,7 +18,6 @@ use amaru_kernel::{
     Block, ConwayBlock, ProtocolVersion, TransactionIndex,
     cbor::{self, data::Type},
 };
-use amaru_minicbor_extra::{from_cbor_no_leftovers_with, to_cbor_with};
 
 use crate::AUXILIARY_DATA_IN_BLOCK;
 
@@ -29,9 +28,8 @@ pub fn round_trip<T>(bytes: &[u8], version: ProtocolVersion) -> Result<Vec<u8>, 
 where
     T: for<'b> cbor::Decode<'b, ProtocolVersion> + cbor::Encode<ProtocolVersion>,
 {
-    let mut version = version;
-    let value: T = from_cbor_no_leftovers_with(bytes, &mut version)?;
-    Ok(to_cbor_with(&value, &mut version))
+    let value: T = amaru_kernel::from_versioned_cbor_no_leftovers(bytes, version)?;
+    Ok(amaru_kernel::to_versioned_cbor(&value, version))
 }
 
 /// Decode a block and re-encode it, writing its auxiliary data entries in the order of the sample.
@@ -41,10 +39,10 @@ where
 /// of the entries comes from the sample: every key and value is written from the decoded block.
 pub fn round_trip_block(bytes: &[u8], version: ProtocolVersion) -> Result<Vec<u8>, cbor::decode::Error> {
     let mut version = version;
-    let block: Block = from_cbor_no_leftovers_with(bytes, &mut version)?;
+    let block: Block = amaru_kernel::from_versioned_cbor_no_leftovers(bytes, version)?;
     if matches!(block, Block::Dijkstra(_)) {
         // A Dijkstra transaction carries its own auxiliary data, so there is no map whose order could differ.
-        return Ok(to_cbor_with(&block, &mut version));
+        return Ok(amaru_kernel::to_versioned_cbor(&block, version));
     }
     let order = auxiliary_data_order(bytes)?;
     encode_block(&block, &order, &mut version)

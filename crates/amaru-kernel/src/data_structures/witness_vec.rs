@@ -178,10 +178,10 @@ mod tests {
     #[test_case(PROTOCOL_VERSION_12, vkey_witnesses(&[(1, 1), (2, 1)]) => matches Ok(_)  ; "other vkey, same signature")]
     #[test_case(PROTOCOL_VERSION_10, vkey_witnesses(&[(1, 1), (1, 1)]) => matches Ok(_)  ; "duplicates before v12")]
     fn verification_key_witnesses(
-        mut version: crate::ProtocolVersion,
+        version: crate::ProtocolVersion,
         bytes: Vec<u8>,
     ) -> Result<WitnessVec<VerificationKeyWitness>, cbor::decode::Error> {
-        cbor::from_cbor_no_leftovers_with(&bytes, &mut version)
+        cbor::from_versioned_cbor_no_leftovers(&bytes, version)
     }
 
     #[test_case(PROTOCOL_VERSION_12, bootstrap_witnesses(&[(1, 1), (1, 1)]) => matches Err(_) ; "same root and signature")]
@@ -189,10 +189,10 @@ mod tests {
     #[test_case(PROTOCOL_VERSION_12, bootstrap_witnesses(&[(1, 1), (2, 1)]) => matches Ok(_)  ; "other root")]
     #[test_case(PROTOCOL_VERSION_10, bootstrap_witnesses(&[(1, 1), (1, 2)]) => matches Ok(_)  ; "duplicates before v12")]
     fn bootstrap_witnesses_are_told_apart_by_their_root(
-        mut version: crate::ProtocolVersion,
+        version: crate::ProtocolVersion,
         bytes: Vec<u8>,
     ) -> Result<WitnessVec<BootstrapWitness>, cbor::decode::Error> {
-        cbor::from_cbor_no_leftovers_with(&bytes, &mut version)
+        cbor::from_versioned_cbor_no_leftovers(&bytes, version)
     }
 
     /// Two encodings of one script have two hashes, so they are two elements.
@@ -200,10 +200,10 @@ mod tests {
     #[test_case(PROTOCOL_VERSION_12, vec![0x82, 0x82, 0x01, 0x80, 0x82, 0x01, 0x80] => matches Err(_) ; "same bytes twice")]
     #[test_case(PROTOCOL_VERSION_12, vec![0x82, 0x82, 0x01, 0x80, 0x82, 0x01, 0x9f, 0xff] => matches Ok(_) ; "same tree, other bytes")]
     fn native_scripts_are_told_apart_by_their_bytes(
-        mut version: crate::ProtocolVersion,
+        version: crate::ProtocolVersion,
         bytes: Vec<u8>,
     ) -> Result<WitnessVec<NativeScript>, cbor::decode::Error> {
-        cbor::from_cbor_no_leftovers_with(&bytes, &mut version)
+        cbor::from_versioned_cbor_no_leftovers(&bytes, version)
     }
 
     // HELPERS

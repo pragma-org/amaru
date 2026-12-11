@@ -600,12 +600,12 @@ mod tests {
     #[test_case("a11835f6"               ; "key 53, no bootstrap round")]
     fn new_parameters_need_protocol_version_12(input: &str) {
         let bytes = hex::decode(input.split(' ').next().unwrap()).unwrap();
-        let mut version = crate::protocol_version::PROTOCOL_VERSION_11;
-        assert!(cbor::from_cbor_no_leftovers_with::<_, ProtocolParamUpdate>(&bytes, &mut version).is_err());
+        let version = crate::protocol_version::PROTOCOL_VERSION_11;
+        assert!(cbor::from_versioned_cbor_no_leftovers::<ProtocolParamUpdate>(&bytes, version).is_err());
 
-        let mut version = PROTOCOL_VERSION_12;
-        let update: ProtocolParamUpdate = cbor::from_cbor_no_leftovers_with(&bytes, &mut version).unwrap();
-        assert_eq!(cbor::to_cbor_with(&update, &mut version), bytes, "the update is not written as it was read");
+        let version = PROTOCOL_VERSION_12;
+        let update: ProtocolParamUpdate = cbor::from_versioned_cbor_no_leftovers(&bytes, version).unwrap();
+        assert_eq!(cbor::to_versioned_cbor(&update, version), bytes, "the update is not written as it was read");
     }
 
     #[test_case("a11824 00"                 ; "a stride of zero")]
@@ -613,7 +613,7 @@ mod tests {
     #[test_case("a1182b1a00010000"          ; "a committee size above 16 bits")]
     fn invalid_new_parameters_are_rejected(input: &str) {
         let bytes = hex::decode(input.replace(' ', "")).unwrap();
-        let mut version = PROTOCOL_VERSION_12;
-        assert!(cbor::from_cbor_no_leftovers_with::<_, ProtocolParamUpdate>(&bytes, &mut version).is_err());
+        let version = PROTOCOL_VERSION_12;
+        assert!(cbor::from_versioned_cbor_no_leftovers::<ProtocolParamUpdate>(&bytes, version).is_err());
     }
 }

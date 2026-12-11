@@ -264,7 +264,10 @@ mod tests {
         ($id:expr) => {{
             (
                 Hash::try_from(&hex::decode($id).unwrap()[..]).unwrap(),
-                $crate::try_include_cbor!(concat!("cbor.decode/block/conway/", $id, "/sample.cbor")),
+                $crate::try_include_cbor!(
+                    concat!("cbor.decode/block/conway/", $id, "/sample.cbor"),
+                    crate::PROTOCOL_VERSION_11
+                ),
             )
         }};
     }

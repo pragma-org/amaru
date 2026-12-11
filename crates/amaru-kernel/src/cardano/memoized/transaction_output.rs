@@ -349,7 +349,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::cbor::Encode;
+    use crate::cbor::{DecoderExt, EncoderExt};
 
     #[test]
     fn test_encode_decode_output_with_datum_hash() {
@@ -366,12 +366,11 @@ mod tests {
         );
 
         let mut encoder = cbor::Encoder::new(Vec::new());
-        let mut ctx = ();
-        original.encode(&mut encoder, &mut ctx).unwrap();
+        encoder.encode_default(&original).unwrap();
         let encoded_bytes = encoder.writer().clone();
 
         let mut decoder = cbor::Decoder::new(&encoded_bytes);
-        let decoded: MemoizedTransactionOutput = decoder.decode_with(&mut ctx).unwrap();
+        let decoded: MemoizedTransactionOutput = decoder.decode_default().unwrap();
 
         assert_eq!(original, decoded);
     }
@@ -391,12 +390,11 @@ mod tests {
         );
 
         let mut encoder = cbor::Encoder::new(Vec::new());
-        let mut ctx = ();
-        original.encode(&mut encoder, &mut ctx).unwrap();
+        encoder.encode_default(&original).unwrap();
         let encoded_bytes = encoder.writer().clone();
 
         let mut decoder = cbor::Decoder::new(&encoded_bytes);
-        let decoded: MemoizedTransactionOutput = decoder.decode_with(&mut ctx).unwrap();
+        let decoded: MemoizedTransactionOutput = decoder.decode_default().unwrap();
 
         assert_eq!(original, decoded);
     }
@@ -411,12 +409,11 @@ mod tests {
         );
 
         let mut encoder = cbor::Encoder::new(Vec::new());
-        let mut ctx = ();
-        original.encode(&mut encoder, &mut ctx).unwrap();
+        encoder.encode_default(&original).unwrap();
         let encoded_bytes = encoder.writer().clone();
 
         let mut decoder = cbor::Decoder::new(&encoded_bytes);
-        let decoded: MemoizedTransactionOutput = decoder.decode_with(&mut ctx).unwrap();
+        let decoded: MemoizedTransactionOutput = decoder.decode_default().unwrap();
 
         assert_eq!(original, decoded);
     }
@@ -451,20 +448,23 @@ mod tests {
     #[test_case::test_case(&[0xa2, 0x01, 0x00, 0x01, 0x01] ; "the value key twice")]
     #[test_case::test_case(&[0xa1, 0x04, 0x00]             ; "a key beyond the last one")]
     fn decode_rejects_unknown_and_duplicate_keys(input: &[u8]) {
-        let mut version = crate::protocol_version::PROTOCOL_VERSION_10;
-        let decoded: Result<MemoizedTransactionOutput, _> = cbor::from_cbor_no_leftovers_with(input, &mut version);
+        let version = crate::protocol_version::PROTOCOL_VERSION_10;
+        let decoded: Result<MemoizedTransactionOutput, _> = cbor::from_versioned_cbor_no_leftovers(input, version);
         assert!(decoded.is_err(), "expected a decoding failure, got {decoded:?}");
     }
 
     #[cfg(test)]
     #[test_case::test_case(&[0x82], 0xe0, &[0x00]       ; "legacy output with a key stake address")]
-    #[test_case::test_case(&[0x82], 0xf0, &[0x00]       ; "legacy output with a script stake address")]
-    #[test_case::test_case(&[0xa2, 0x00], 0xe0, &[0x01, 0x00] ; "modern output with a key stake address")]
-    #[test_case::test_case(&[0xa2, 0x00], 0xf0, &[0x01, 0x00] ; "modern output with a script stake address")]
+    #[test_case::test_case(&[0x82], 0xf0, &[0x00]       ; "legacy output with a script stake address"
+    )]
+    #[test_case::test_case(&[0xa2, 0x00], 0xe0, &[0x01, 0x00] ; "modern output with a key stake address"
+    )]
+    #[test_case::test_case(&[0xa2, 0x00], 0xf0, &[0x01, 0x00] ; "modern output with a script stake address"
+    )]
     fn decode_rejects_stake_address(prefix: &[u8], header: u8, suffix: &[u8]) {
         let input = [prefix, &[0x58, 0x1d, header], &[0x42; 28], suffix].concat();
-        let mut version = crate::protocol_version::PROTOCOL_VERSION_10;
-        let decoded: Result<MemoizedTransactionOutput, _> = cbor::from_cbor_no_leftovers_with(&input, &mut version);
+        let version = crate::protocol_version::PROTOCOL_VERSION_10;
+        let decoded: Result<MemoizedTransactionOutput, _> = cbor::from_versioned_cbor_no_leftovers(&input, version);
         assert!(decoded.is_err(), "expected a decoding failure, got {decoded:?}");
     }
 
@@ -479,7 +479,7 @@ mod tests {
     #[test_case::test_case(&[0xbb, 0, 0, 0, 0, 0, 0, 0, 0x02] => false         ; "8-byte length")]
     fn decode_map_length_heads(map_head: &[u8]) -> bool {
         let input = [map_head, &[0x00, 0x58, 0x1d, 0x61], &[0x42; 28], &[0x01, 0x00]].concat();
-        let mut version = crate::protocol_version::PROTOCOL_VERSION_10;
-        cbor::from_cbor_no_leftovers_with::<_, MemoizedTransactionOutput>(&input, &mut version).is_ok()
+        let version = crate::protocol_version::PROTOCOL_VERSION_10;
+        cbor::from_versioned_cbor_no_leftovers::<MemoizedTransactionOutput>(&input, version).is_ok()
     }
 }

@@ -14,7 +14,9 @@
 
 use std::path::Path;
 
-use amaru_kernel::{BlockHeight, HeaderHash, IsHeader, NetworkTip, ORIGIN_HASH, Point, cbor, size::HEADER, to_cbor};
+use amaru_kernel::{
+    BlockHeight, HeaderHash, IsHeader, NetworkTip, ORIGIN_HASH, Point, cbor, cbor::DecoderExt, size::HEADER, to_cbor,
+};
 use amaru_observability::{info, warn};
 use amaru_ouroboros_traits::{BaseReadChainStore, DiagnosticChainStore, StoreError};
 use rocksdb::{DB, IteratorMode, PrefixRange, ReadOptions};
@@ -294,6 +296,6 @@ fn load_stored_header_point(store: &RocksDBStore<DB>, hash: &HeaderHash) -> Opti
     decoder.array().ok()?;
     let height = decoder.u64().ok()?;
     let slot = decoder.u64().ok()?;
-    let parent = decoder.decode().ok()?;
+    let parent = decoder.decode_default().ok()?;
     Some((Point::Specific(slot.into(), *hash, BlockHeight::from(height)), parent))
 }

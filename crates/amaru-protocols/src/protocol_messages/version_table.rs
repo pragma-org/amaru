@@ -105,14 +105,14 @@ impl<T: Display + Ord> Display for VersionTable<T> {
     }
 }
 
-impl<T> cbor::Encode<()> for VersionTable<T>
+impl<C, T> cbor::Encode<C> for VersionTable<T>
 where
     T: fmt::Debug + Clone + cbor::Encode<VersionNumber>,
 {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        _ctx: &mut (),
+        _ctx: &mut C,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         let mut versions: Vec<VersionNumber> =
             self.values.keys().copied().chain(self.unknown.keys().copied()).collect();
@@ -134,11 +134,11 @@ where
     }
 }
 
-impl<'b, T> cbor::Decode<'b, ()> for VersionTable<T>
+impl<'b, C, T> cbor::Decode<'b, C> for VersionTable<T>
 where
     T: fmt::Debug + Clone + cbor::Decode<'b, VersionNumber>,
 {
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
+    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let len = d.map()?.ok_or(cbor::decode::Error::message("expected def-length map for versiontable"))?;
         let mut values = BTreeMap::new();
         let mut unknown = BTreeMap::new();

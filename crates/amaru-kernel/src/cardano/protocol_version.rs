@@ -37,7 +37,7 @@ pub const PROTOCOL_VERSION_12: ProtocolVersion = ProtocolVersion::new(12, 0);
 
 pub const PROTOCOL_VERSION_13: ProtocolVersion = ProtocolVersion::new(13, 0);
 
-pub const DEFAULT: ProtocolVersion = PROTOCOL_VERSION_11;
+pub const DEFAULT: ProtocolVersion = PROTOCOL_VERSION_12;
 
 pub const MINIMUM_SUPPORTED: ProtocolVersion = PROTOCOL_VERSION_10;
 
@@ -133,18 +133,7 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for ProtocolVersion {
     }
 }
 
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    serde::Serialize,
-    serde::Deserialize
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 #[repr(transparent)]
 pub struct MajorProtocolVersion(u32);
 
@@ -186,7 +175,8 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for MajorProtocolVersi
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("protocol version {}.{} is too old; minimum supported version is {}.{}", snapshot_version.major(), snapshot_version.minor(), minimum_version.major(), minimum_version.minor())]
+#[error("protocol version {}.{} is too old; minimum supported version is {}.{}", snapshot_version.major(), snapshot_version.minor(), minimum_version.major(), minimum_version.minor()
+)]
 pub struct ProtocolVersionTooOld {
     pub snapshot_version: ProtocolVersion,
     pub minimum_version: ProtocolVersion,
@@ -220,12 +210,17 @@ mod tests {
         cbor::from_cbor_no_leftovers_with::<_, ProtocolVersion>(&bytes, &mut version).is_ok()
     }
 
-    #[test_case(ProtocolVersion::new(10, 2), ProtocolVersion::new(11, 0) => true; "next major version")]
-    #[test_case(ProtocolVersion::new(10, 2), ProtocolVersion::new(10, 3) => true; "next minor version")]
+    #[test_case(ProtocolVersion::new(10, 2), ProtocolVersion::new(11, 0) => true; "next major version"
+    )]
+    #[test_case(ProtocolVersion::new(10, 2), ProtocolVersion::new(10, 3) => true; "next minor version"
+    )]
     #[test_case(ProtocolVersion::new(10, 2), ProtocolVersion::new(10, 2) => false; "same version")]
-    #[test_case(ProtocolVersion::new(10, 2), ProtocolVersion::new(11, 1) => false; "next major version with nonzero minor")]
-    #[test_case(ProtocolVersion::new(10, 2), ProtocolVersion::new(12, 0) => false; "skipped major version")]
-    #[test_case(ProtocolVersion::new(10, 2), ProtocolVersion::new(10, 4) => false; "skipped minor version")]
+    #[test_case(ProtocolVersion::new(10, 2), ProtocolVersion::new(11, 1) => false; "next major version with nonzero minor"
+    )]
+    #[test_case(ProtocolVersion::new(10, 2), ProtocolVersion::new(12, 0) => false; "skipped major version"
+    )]
+    #[test_case(ProtocolVersion::new(10, 2), ProtocolVersion::new(10, 4) => false; "skipped minor version"
+    )]
     #[test_case(ProtocolVersion::new(10, 2), ProtocolVersion::new(9, 0) => false; "older version")]
     fn can_follow(current: ProtocolVersion, new: ProtocolVersion) -> bool {
         new.can_follow(current)

@@ -356,7 +356,7 @@ mod tests {
 
     macro_rules! fixture {
         ($path:literal) => {
-            include_cbor!(concat!("phase-two/mainnet/74558bb6/", $path))
+            include_cbor!(concat!("phase-two/mainnet/74558bb6/", $path), amaru_kernel::PROTOCOL_VERSION_11)
         };
     }
 

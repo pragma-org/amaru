@@ -305,15 +305,17 @@ mod tests {
 
     use super::TransactionBody;
     use crate::{
-        Block, Transaction, cardano::network_block::NetworkBlock, cbor, from_cbor, hash, include_cbor, to_cbor,
+        Block, PROTOCOL_VERSION_11, Transaction, cardano::network_block::NetworkBlock, cbor, from_versioned_cbor, hash,
+        include_cbor, to_versioned_cbor,
     };
 
     #[test]
     fn body_id_matches_on_chain_hash() {
         let block: NetworkBlock = include_cbor!(
-            "../../tests/data/cbor.decode/block/conway/b9bef52dd8dedf992837d20c18399a284d80fde0ae9435f2a33649aaee7c5698/sample.cbor"
+            "../../tests/data/cbor.decode/block/conway/b9bef52dd8dedf992837d20c18399a284d80fde0ae9435f2a33649aaee7c5698/sample.cbor",
+            crate::PROTOCOL_VERSION_11
         );
-        let block: Block = from_cbor(block.encoded_block()).unwrap();
+        let block: Block = from_versioned_cbor(block.encoded_block(), PROTOCOL_VERSION_11).unwrap();
         let (_, tx) = block.into_iter().next().unwrap();
         assert_eq!(tx.body().id(), hash!("43f396b0d5c55e34b507cfe9964672586370cc09912a4790488fba4079f96429"));
     }
@@ -321,11 +323,13 @@ mod tests {
     #[test]
     fn body_id_preserved_through_cbor_roundtrip() {
         let block: NetworkBlock = include_cbor!(
-            "../../tests/data/cbor.decode/block/conway/b9bef52dd8dedf992837d20c18399a284d80fde0ae9435f2a33649aaee7c5698/sample.cbor"
+            "../../tests/data/cbor.decode/block/conway/b9bef52dd8dedf992837d20c18399a284d80fde0ae9435f2a33649aaee7c5698/sample.cbor",
+            crate::PROTOCOL_VERSION_11
         );
-        let block: Block = from_cbor(block.encoded_block()).unwrap();
+        let block: Block = from_versioned_cbor(block.encoded_block(), PROTOCOL_VERSION_11).unwrap();
         let (_, tx) = block.into_iter().next().unwrap();
-        let round_tripped: Transaction = cbor::decode(&to_cbor(&tx)).unwrap();
+        let round_tripped: Transaction =
+            crate::from_cbor_no_leftovers(&to_versioned_cbor(&tx, PROTOCOL_VERSION_11)).unwrap();
         assert_eq!(round_tripped.body().id(), tx.body().id());
     }
 
@@ -347,7 +351,7 @@ mod tests {
                 "/",
                 $id,
                 "/sample.cbor",
-            ))
+            ), crate::PROTOCOL_VERSION_11)
         }};
     }
 

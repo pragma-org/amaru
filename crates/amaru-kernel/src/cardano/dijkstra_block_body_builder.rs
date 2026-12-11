@@ -75,10 +75,10 @@ impl<'a> DijkstraBlockBodyBuilder<'a> {
     /// Seal the block builder and construct the relevant block body parts for signature. Also
     /// returns the id of all selected transactions in the block.
     pub fn finalize(self) -> Result<(BlockBodyParts, Vec<TransactionId>), BlockBodyBuilderError> {
-        let mut protocol_version = self.sizes.protocol_version;
+        let protocol_version = self.sizes.protocol_version;
 
         let mut body = vec![BLOCK_BODY_ARRAY_HEADER];
-        body.extend(cbor::to_cbor_with(&BlockTransactions(&self.transactions), &mut protocol_version));
+        body.extend(cbor::to_versioned_cbor(&BlockTransactions(&self.transactions), protocol_version));
         body.extend([CBOR_NULL, CBOR_NULL]);
 
         let encoded_size = u32::try_from(body.len()).map_err(|_| BlockBodyBuilderError::SizeOverflow)?;

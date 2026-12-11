@@ -203,7 +203,7 @@ impl PlutusRedeemers<'_> {
 
 #[cfg(test)]
 mod tests {
-    use amaru_minicbor_extra::from_cbor_no_leftovers_with;
+
     use test_case::test_case;
 
     use super::*;
@@ -216,8 +216,8 @@ mod tests {
     #[test_case(&[0x80]              ; "empty definite list")]
     #[test_case(&[0x9f, 0xff]        ; "empty indefinite list")]
     fn rejects_empty_redeemers(bytes: &[u8]) {
-        let mut version = PROTOCOL_VERSION_10;
-        assert!(from_cbor_no_leftovers_with::<_, Redeemers>(bytes, &mut version).is_err());
+        let version = PROTOCOL_VERSION_10;
+        assert!(crate::from_versioned_cbor_no_leftovers::<Redeemers>(bytes, version).is_err());
     }
 
     /// The same key twice in a map, with different data: `{[0, 0] => [0, [0, 0]], [0, 0] => [1, [0, 0]]}`.
@@ -228,9 +228,9 @@ mod tests {
     #[test_case(PROTOCOL_VERSION_10 => matches Ok(_)  ; "a repeated key before v12")]
     #[test_case(PROTOCOL_VERSION_12 => matches Err(_) ; "a repeated key from v12")]
     fn repeated_keys_are_refused_from_version_12(
-        mut version: crate::ProtocolVersion,
+        version: crate::ProtocolVersion,
     ) -> Result<Redeemers, cbor::decode::Error> {
-        from_cbor_no_leftovers_with(MAP_WITH_A_REPEATED_KEY, &mut version)
+        crate::from_versioned_cbor_no_leftovers(MAP_WITH_A_REPEATED_KEY, version)
     }
 
     /// One redeemer `[tag, index, data, ex_units]`, in the list form.
@@ -246,10 +246,10 @@ mod tests {
     #[test_case(PROTOCOL_VERSION_10, MAP_WITH_ONE_REDEEMER  => matches Ok(_)  ; "map form before v12")]
     #[test_case(PROTOCOL_VERSION_12, MAP_WITH_ONE_REDEEMER  => matches Ok(_)  ; "map form from v12")]
     fn rejects_the_list_encoding_from_version_12(
-        mut version: crate::ProtocolVersion,
+        version: crate::ProtocolVersion,
         bytes: &[u8],
     ) -> Result<Redeemers, cbor::decode::Error> {
-        from_cbor_no_leftovers_with(bytes, &mut version)
+        crate::from_versioned_cbor_no_leftovers(bytes, version)
     }
 
     /// The ledger picks the map encoding of redeemers only when cborg reports `TypeMapLen` or
@@ -261,8 +261,8 @@ mod tests {
     #[test_case(&[0xbb, 0, 0, 0, 0, 0, 0, 0, 0x01] => false     ; "8-byte length")]
     fn decode_map_length_heads(map_head: &[u8]) -> bool {
         let bytes = [map_head, &MAP_WITH_ONE_REDEEMER[1..]].concat();
-        let mut version = PROTOCOL_VERSION_10;
-        from_cbor_no_leftovers_with::<_, Redeemers>(&bytes, &mut version).is_ok()
+        let version = PROTOCOL_VERSION_10;
+        crate::from_versioned_cbor_no_leftovers::<Redeemers>(&bytes, version).is_ok()
     }
 
     #[test]

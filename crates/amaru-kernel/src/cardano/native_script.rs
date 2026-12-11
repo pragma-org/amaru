@@ -382,7 +382,7 @@ mod variable_encoding_native_script {
         #[test]
         fn roundtrip_cbor(original_script in VariableEncodingNativeScript::any(3)) {
             let original_bytes = to_cbor(&original_script);
-            let result: NativeScript = cbor::decode(&original_bytes).unwrap();
+            let result: NativeScript = crate::from_cbor_no_leftovers(&original_bytes).unwrap();
 
             assert_eq!(result.original_bytes(), &original_bytes);
             assert_eq!(result, NativeScript::from(original_script));

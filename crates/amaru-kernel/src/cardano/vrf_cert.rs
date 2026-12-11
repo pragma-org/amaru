@@ -63,10 +63,10 @@ mod tests {
     #[test_case(PROTOCOL_VERSION_12, indefinite() => matches Ok(_)  ; "indefinite from v12")]
     #[test_case(PROTOCOL_VERSION_10, too_long()   => matches Err(_) ; "three elements")]
     fn decode_requires_a_definite_two_element_array(
-        mut version: crate::ProtocolVersion,
+        version: crate::ProtocolVersion,
         bytes: Vec<u8>,
     ) -> Result<VrfCert, cbor::decode::Error> {
-        cbor::from_cbor_no_leftovers_with(&bytes, &mut version)
+        cbor::from_versioned_cbor_no_leftovers(&bytes, version)
     }
 
     /// Starting from v12 the output of the certificate must be exactly 64 bytes.
@@ -76,10 +76,10 @@ mod tests {
     #[test_case(PROTOCOL_VERSION_12, certificate(65) => matches Err(_) ; "65 bytes from v12")]
     #[test_case(PROTOCOL_VERSION_12, certificate(0)  => matches Err(_) ; "no bytes from v12")]
     fn the_output_has_64_bytes_from_protocol_version_12(
-        mut version: crate::ProtocolVersion,
+        version: crate::ProtocolVersion,
         bytes: Vec<u8>,
     ) -> Result<VrfCert, cbor::decode::Error> {
-        cbor::from_cbor_no_leftovers_with(&bytes, &mut version)
+        cbor::from_versioned_cbor_no_leftovers(&bytes, version)
     }
 
     // HELPERS
