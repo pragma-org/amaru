@@ -20,9 +20,7 @@ use amaru_kernel::{
     size::SCRIPT,
 };
 use amaru_metrics::ledger::LedgerMetrics;
-use amaru_observability::{
-    debug_span, error_record, info, info_record, info_span, trace, trace_record, warn, warn_record,
-};
+use amaru_observability::{debug_span, error_record, info, info_record, info_span, trace, trace_record, warn};
 use amaru_ouroboros_traits::{
     ForkSwitchOutcome, InvalidBlock, ValidationMode, has_stake_distribution::LatestPoolSummaries,
 };
@@ -339,6 +337,26 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
 
         debug_span!(ledger::block::APPLY, point_slot = immutable_slot).in_scope(
             || {
+                // NOTE: flush the overlay if we truly must, at the last possible moment.
+                //
+                // This copes with a rare scenario where a fork would empty the entire volatile, and
+                // start immediately in *the next epoch*. The k+1th block from that fork would push
+                // the oldest fragment out of the volatile, causing it to be applied, yet with a
+                // transition not yet applied due to how we defer flush during a fork switch.
+                //
+                // See also the scenario: `a_failed_switch_from_the_immutable_tip_across_an_epoch_boundary_does_not_flush_and_restores_the_replaced_chain`
+                if immutable_epoch == self.volatile.epoch() && self.volatile.has_pending_epoch_transition() {
+                    self.flush_epoch_transition()?;
+                    self.latest_snapshot.finalize(immutable_epoch - 1, self.volatile.protocol_parameters())?;
+                }
+
+                debug_assert!(
+                    immutable_epoch == self.most_recent_snapshot() + 1 || immutable_epoch == *Epoch::ZERO,
+                    "invariant violation: missing snapshots when applying blocks; current immutable fragment is \
+                    from epoch {immutable_epoch}, but the most recent snapshot is only at {}!",
+                    self.most_recent_snapshot()
+                );
+
                 let protocol_parameters = self.protocol_parameters_for(immutable_epoch).unwrap_or_else(|| unreachable! {
                     "invariant violation: asking protocol parameters for an unreachable epoch; immutable epoch = {}; volatile epoch = {}",
                     immutable_epoch,
@@ -410,6 +428,10 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         let next_epoch = self.era_history.unsafe_slot_to_epoch(next_tip.slot_or_default());
 
         if next_epoch > self.epoch() {
+            if next_epoch > self.epoch() + 1 || self.volatile.has_pending_epoch_transition() {
+                return Err(StateError::MultipleEpochTransitions { from: self.epoch(), to: next_epoch });
+            }
+
             let old_protocol_version = self.protocol_version();
 
             self.epoch_transition(next_epoch)?;
@@ -549,7 +571,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
 
     /// Take the snapshot of the closing epoch, when the ledger state allows it at `slot`: once the
     /// closing epoch has no volatile block left, or once the epoch of the tip is stable at `slot`,
-    /// see [`LatestSnapshot::must_take_new_snapshot_at`]. A rollback cannot change that snapshot.
+    /// A rollback cannot change that snapshot.
     ///
     /// This flushes the pending epoch transition to the stable store, and it starts the stake
     /// distribution and rewards computation that reads the snapshot. It does nothing without a
@@ -577,13 +599,28 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
     ///            │                       └ snapshot e−1: the blocks of each pool in epoch e−1, the pots,
     ///            │                         and the stake distribution of epoch e−1 for the headers of epoch e+1
     ///            └ snapshot e−3: the stake that the rewards are shared on
-    fn try_take_snapshot(&mut self, slot: Slot) -> Result<(), StateError> {
-        if self.volatile.has_pending_epoch_transition()
-            && (self.volatile.is_draining_empty() || self.latest_snapshot.must_take_new_snapshot_at(slot))
+    fn try_flush_epoch_transition_if_any(&mut self, slot: Slot, flush_policy: FlushPolicy) -> Result<(), StateError> {
+        let has_pending_transition = self.volatile.has_pending_epoch_transition();
+
+        let all_previous_fragments_are_stable = self.volatile.is_draining_empty();
+
+        // NOTE: using a pattern-match to force exhaustiveness
+        let deferred_due_to_chain_switch = match flush_policy {
+            FlushPolicy::Normal => false,
+            FlushPolicy::DeferDuringForkSwitch => true,
+        };
+
+        // TODO: Change with "last snapshot opportunity" which is after epoch_length - 3k/f
+        let beyond_stability_window = self.era_history.is_stable(slot);
+
+        if has_pending_transition
+            && !deferred_due_to_chain_switch
+            && (all_previous_fragments_are_stable || beyond_stability_window)
         {
             self.flush_epoch_transition()?;
             self.latest_snapshot.finalize(self.volatile.epoch() - 1, self.volatile.protocol_parameters())?;
         }
+
         Ok(())
     }
 
@@ -792,6 +829,15 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         block: &Block,
         arena_pool: &ArenaPool,
     ) -> BlockValidation<LedgerMetrics, anyhow::Error> {
+        self.roll_forward_with(block, arena_pool, FlushPolicy::Normal)
+    }
+
+    fn roll_forward_with(
+        &mut self,
+        block: &Block,
+        arena_pool: &ArenaPool,
+        flush_policy: FlushPolicy,
+    ) -> BlockValidation<LedgerMetrics, anyhow::Error> {
         debug_span!(ledger::state::ROLL_FORWARD).in_scope(|| {
             let point = block.point();
 
@@ -818,7 +864,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             )?;
 
             // 4. Record new volatile state
-            let fragment = VolatileFragment::from(context).anchor(point, issuer);
+            let fragment = self.notify_fragment(block, VolatileFragment::from(context).anchor(point, issuer));
             if let Some(now_stable) = BlockValidation::from(self.push_fragment(fragment))? {
                 // 5. Apply now-stable block
                 BlockValidation::from(self.apply_block(now_stable))?;
@@ -826,25 +872,23 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
 
             // 6. Flush the epoch transition, and
             // 7. Start the stake distribution and rewards calculation if possible
-            let slot = point.slot_or_default();
-            BlockValidation::from(self.try_take_snapshot(slot))?;
+            BlockValidation::from(self.try_flush_epoch_transition_if_any(point.slot_or_default(), flush_policy))?;
 
-            if self.block_observer.wants_events() {
-                // Borrow UTxO DiffSet from the fragment we just pushed (still at the tip).
-                #[expect(clippy::expect_used)]
-                let anchored =
-                    self.volatile.view_back().expect("roll_forward pushed a fragment before notifying observers");
-                debug_assert_eq!(anchored.point(), point);
-                let epoch = self.era_history.unsafe_slot_to_epoch(slot);
-                let adopted = crate::observers::AdoptedBlock::from_block(epoch, block, &anchored.fragment.utxo);
-                self.block_observer.notify_adopted(adopted);
-            }
-
-            let era_history = Arc::clone(&self.era_history);
-            self.tip_update_emitter.notify(Instant::now(), &point, &metrics, &era_history);
+            self.tip_update_emitter.notify(Instant::now(), &point, &metrics, &self.era_history);
 
             BlockValidation::Valid(metrics)
         })
+    }
+
+    /// Forward a fragment to an external observer, alongside the fragment's UTxO
+    fn notify_fragment(&self, block: &Block, anchored: AnchoredVolatileFragment) -> AnchoredVolatileFragment {
+        if self.block_observer.wants_events() {
+            let epoch = self.era_history.unsafe_slot_to_epoch(anchored.point().slot());
+            let adopted = crate::observers::AdoptedBlock::from_block(epoch, block, &anchored.fragment.utxo);
+            self.block_observer.notify_adopted(adopted);
+        }
+
+        anchored
     }
 
     /// A function to roll forward a fragment supposedly produced from a block, while still
@@ -898,16 +942,14 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
     /// Blocks are applied with the regular [`Self::roll_forward`], so epoch
     /// transitions, rewards and snapshots are processed exactly as during normal chain extension.
     ///
-    /// A block failing to apply is reported in the returned [`ForkSwitchOutcome`] value:
+    /// The outcome is reported in the returned [`ForkSwitchOutcome`] value:
     ///
-    /// - If the applied prefix is shorter than the rolled-back chain and nothing was written
-    ///   to the stable store, the pre-switch state is fully restored
+    /// - If every block on the fork is valid, the new tip is committed
+    ///   ([`ForkSwitchOutcome::Completed`]).
+    /// - If any block on the fork is invalid, the pre-switch state is fully restored
     ///   ([`ForkSwitchOutcome::Failed`]).
-    /// - If the fork is strictly longer than the chain it replaces, i.e. if some blocks have been
-    ///   persisted into the stable store, the valid prefix is kept and reported as
-    ///   [`ForkSwitchOutcome::Partial`].
     ///
-    /// Only infrastructure failures (missing blocks, storage errors) surface as `Err`.
+    /// Only infrastructure failures (missing blocks, storage errors, multi-epoch forks) surface as `Err`.
     pub fn switch_to_fork<I>(
         &mut self,
         fork_point: &Point,
@@ -923,8 +965,6 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
 
         let _span =
             info_span!(ledger::state::SWITCH_TO_FORK, fork_point, fork_length, rollback_length = 0usize).entered();
-
-        let initial_immutable_tip = self.immutable_tip();
 
         // Rollback to the fork point and snapshot the initial volatile state
         // in case we need to recover it later.
@@ -943,8 +983,8 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         }
 
         // Silence observers during replay; emit undos then adopts only after full success.
-        // Keep blocks for transaction material, each with a copy of its UTxO diff: a later block of
-        // the fork can flush an epoch transition, which moves the block out of the volatile state.
+        // Keep blocks for transaction material, each with a copy of its UTxO diff: flushing a
+        // deferred epoch transition at the end of the switch can move blocks out of the volatile state.
         let real_on_block = self.block_observer.take();
         let keep_blocks = real_on_block.is_some();
         let mut deferred_blocks: Vec<(Block, UtxoDiff)> =
@@ -954,12 +994,12 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         let mut metrics = LedgerMetrics::default();
 
         // Try to apply each block in the fork, and stop at the first failure.
+        // Epoch transition flushes are deferred until the entire fork validates, so an invalid
+        // block on the fork cannot leave a premature snapshot or flushed tail in the stable store.
         for block in blocks {
             let block_tip = block.point();
 
-            let result = self.roll_forward(&block, arena_pool);
-            let stable_modified = self.immutable_tip() != initial_immutable_tip
-                || self.latest_snapshot.is_finalized_since(&state_recovery.latest_snapshot);
+            let result = self.roll_forward_with(&block, arena_pool, FlushPolicy::DeferDuringForkSwitch);
 
             match result {
                 BlockValidation::Valid(new_metrics) => {
@@ -978,34 +1018,31 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                     self.block_observer.put(real_on_block);
                     let failure = InvalidBlock { tip, reason: details.to_string() };
 
-                    // The length precondition keeps every eviction behind the fork's last block,
-                    // so a failed replay is always recoverable — unless an epoch transition was
-                    // forced to the stable store mid-replay, which only happens when the chain
-                    // violates the Chain Growth property (see `flush_epoch_transition`).
-                    if !stable_modified {
-                        info_record!(ledger::state::SWITCH_TO_FORK, outcome = "failed");
-                        // The invalid block is the cause: keep it as the error, and the failed
-                        // recovery as its context.
-                        if let Err(recovery_error) = self.recover(state_recovery) {
-                            return Err(anyhow::anyhow!(
-                                "invalid block {} on the fork: {}",
-                                failure.tip,
-                                failure.reason
-                            )
+                    // The length precondition keeps every eviction behind the fork's last block
+                    // and epoch-transition flushes are deferred until after replay, so an invalid
+                    // block never follows a stable-store write.
+                    debug_assert_ne!(
+                        self.volatile_tip(),
+                        Some(block_tip),
+                        "fork switch pushed a fragment before rejecting an invalid block"
+                    );
+                    info_record!(ledger::state::SWITCH_TO_FORK, outcome = "failed");
+                    // The invalid block is the cause: keep it as the error, and the failed
+                    // recovery as its context.
+                    if let Err(recovery_error) = self.recover(state_recovery) {
+                        return Err(anyhow::anyhow!("invalid block {} on the fork: {}", failure.tip, failure.reason)
                             .context(format!(
                                 "cannot restore the ledger after a failed fork switch: {recovery_error}"
                             )));
-                        }
-                        return Ok(ForkSwitchOutcome::Failed { failure });
                     }
-
-                    warn_record!(ledger::state::SWITCH_TO_FORK, outcome = "partial");
-                    return Ok(ForkSwitchOutcome::Partial { applied_tip, metrics, failure });
+                    return Ok(ForkSwitchOutcome::Failed { failure });
                 }
                 BlockValidation::Err(error) => {
                     self.block_observer.put(real_on_block);
-                    // Restore the pre-switch state while nothing has reached the stable store.
-                    // If the error is a `RewardsSummaryNotReady` we might want to retry.
+                    // `push_fragment` appends `block_tip` right before `apply_block`; if the
+                    // volatile tip moved to `block_tip`, an eviction / stable write has started
+                    // and the error is fatal.
+                    let stable_modified = self.volatile_tip() == Some(block_tip);
                     let error = if stable_modified {
                         error
                     } else {
@@ -1024,8 +1061,14 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             }
         }
 
-        // Success: restore the real handler, emit undos (tip-first, borrowed), then adopts.
+        // All blocks on the fork validated: now flush any deferred epoch transition.
         self.block_observer.put(real_on_block);
+        if let Err(error) = self.try_flush_epoch_transition_if_any(applied_tip.slot_or_default(), FlushPolicy::Normal) {
+            error_record!(ledger::state::SWITCH_TO_FORK, outcome = "error", stable_modified = true);
+            return Err(error.into());
+        }
+
+        // Success: emit undos (tip-first, borrowed), then adopts.
         if self.block_observer.wants_events() {
             for fragment in state_recovery.discarded_tip_first() {
                 let epoch = self.era_history.unsafe_slot_to_epoch(fragment.slot());
@@ -1150,6 +1193,17 @@ where
 
 // Rollback
 // ----------------------------------------------------------------------------
+
+/// Controls when a pending epoch transition is flushed to the stable store during block replay.
+#[derive(Clone, Copy)]
+enum FlushPolicy {
+    /// Normal block application: flush as soon as the closing epoch's draining tail is empty or
+    /// the tip reaches the stability window.
+    Normal,
+    /// Replay inside [`State::switch_to_fork`]: defer flushing until all blocks of the fork have
+    /// validated, unless an already-validated final block evicts a new-epoch block to disk.
+    DeferDuringForkSwitch,
+}
 
 /// Captures what a rollback discards, so a failed fork switch can be undone.
 /// If the fork point is inside the volatile window, we keep only the fragments above that point (moved, not copied)
@@ -1290,6 +1344,9 @@ pub enum StateError {
          match the replaced chain's length or exceed it by exactly one block"
     )]
     InvalidForkLength { rollback_length: usize, fork_length: usize },
+
+    #[error("cannot transition from epoch {from} to {to} while a previous epoch transition is still pending")]
+    MultipleEpochTransitions { from: Epoch, to: Epoch },
 
     #[error("expected effective rewards to apply but found something else")]
     NoEffectiveRewards,
