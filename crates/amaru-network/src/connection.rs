@@ -15,7 +15,7 @@
 use std::{collections::BTreeMap, net::SocketAddr, num::NonZeroUsize, sync::Arc, time::Duration};
 
 use amaru_kernel::{NonEmptyBytes, Peer};
-use amaru_observability::{Instrument, debug, debug_span, info};
+use amaru_observability::{Instrument, debug, debug_span, error, info, warn};
 use amaru_ouroboros::{ConnectionId, ConnectionProvider};
 use amaru_pure_stage::BoxFuture;
 use bytes::{Buf, BytesMut};
@@ -284,7 +284,29 @@ impl ConnectionProvider for TokioConnections {
                         let result = loop {
                             let (stream, peer_addr) = match listener.accept().await {
                                 Ok(connection) => connection,
-                                Err(error) => break Err(error),
+                                // A failed accept rarely ends the listener, see `accept_failure`.
+                                Err(error) => {
+                                    let failure = accept_failure(&error);
+                                    let Some(pause) = failure.pause() else {
+                                        error!(
+                                            network::connection::ACCEPT_LOOP_FAILED,
+                                            local = local.to_string(),
+                                            error = error.to_string()
+                                        );
+                                        break Err(error);
+                                    };
+                                    let (local, error, pause_ms) =
+                                        (local.to_string(), error.to_string(), pause.as_millis() as u64);
+                                    if failure == AcceptFailure::Connection {
+                                        debug!(network::connection::ACCEPT_RETRY, local, error, pause_ms);
+                                    } else {
+                                        warn!(network::connection::ACCEPT_RETRY, local, error, pause_ms);
+                                    }
+                                    if !pause.is_zero() {
+                                        tokio::time::sleep(pause).await;
+                                    }
+                                    continue;
+                                }
                             };
                             let Ok(_) = incoming_tx.send(PendingAccept { stream, peer_addr }).await else {
                                 break Ok(());
@@ -543,6 +565,72 @@ fn connection_closed() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::BrokenPipe, "connection closed")
 }
 
+/// Why a listener's accept failed, which decides whether and when to accept again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AcceptFailure {
+    /// Only the pending connection is lost: accept again at once.
+    Connection,
+    /// Out of descriptors, buffers or memory. The listener stays readable, so accepting again at
+    /// once would spin until something is freed.
+    Resources,
+    /// The listening socket is unusable (EBADF, ENOTSOCK, EINVAL): stop accepting.
+    Listener,
+    /// Anything else, e.g. network down, which lasts on Windows.
+    Other,
+}
+
+impl AcceptFailure {
+    /// Pause before accepting again, or `None` to stop.
+    fn pause(self) -> Option<Duration> {
+        match self {
+            AcceptFailure::Connection => Some(Duration::ZERO),
+            AcceptFailure::Resources => Some(Duration::from_millis(50)),
+            AcceptFailure::Listener => None,
+            AcceptFailure::Other => Some(Duration::from_secs(1)),
+        }
+    }
+}
+
+/// Classifies an error from `accept`, per accept(2) on Linux and macOS and Winsock's `accept`.
+fn accept_failure(error: &std::io::Error) -> AcceptFailure {
+    use std::io::ErrorKind;
+
+    #[cfg(unix)]
+    match error.raw_os_error() {
+        Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM) => return AcceptFailure::Resources,
+        Some(libc::EBADF | libc::ENOTSOCK | libc::EINVAL) => return AcceptFailure::Listener,
+        // Linux passes network errors of the pending connection on from accept.
+        #[cfg(target_os = "linux")]
+        Some(libc::EPROTO | libc::ENOPROTOOPT | libc::EHOSTDOWN | libc::ENONET | libc::EOPNOTSUPP) => {
+            return AcceptFailure::Connection;
+        }
+        _ => {}
+    }
+    #[cfg(windows)]
+    match error.raw_os_error() {
+        // WSAEMFILE, WSAENOBUFS
+        Some(10024 | 10055) => return AcceptFailure::Resources,
+        // WSAEINVAL, WSAENOTSOCK
+        Some(10022 | 10038) => return AcceptFailure::Listener,
+        _ => {}
+    }
+
+    #[expect(clippy::wildcard_enum_match_arm)]
+    match error.kind() {
+        // ECONNRESET only on Windows (WSAECONNRESET). EPERM: on Linux a firewall rule refused that
+        // one connection.
+        ErrorKind::ConnectionAborted
+        | ErrorKind::ConnectionReset
+        | ErrorKind::HostUnreachable
+        | ErrorKind::NetworkUnreachable
+        | ErrorKind::PermissionDenied
+        | ErrorKind::Interrupted
+        | ErrorKind::WouldBlock => AcceptFailure::Connection,
+        ErrorKind::OutOfMemory => AcceptFailure::Resources,
+        _ => AcceptFailure::Other,
+    }
+}
+
 /// Binds a TCP listener to the specified address with
 /// `SO_REUSEADDR` enabled.
 fn bind_address(addr: SocketAddr) -> std::io::Result<TcpListener> {
@@ -776,6 +864,23 @@ mod tests {
         assert_eq!(connections.listen(address).await.unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
         assert!(connections.inner.tasks.lock().await.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn accept_failure_only_stops_when_the_listener_is_unusable() {
+        use std::io::{Error, ErrorKind};
+        for kind in [ErrorKind::ConnectionAborted, ErrorKind::HostUnreachable, ErrorKind::PermissionDenied] {
+            assert_eq!(accept_failure(&Error::from(kind)), AcceptFailure::Connection, "{kind:?}");
+        }
+        assert_eq!(accept_failure(&Error::from(ErrorKind::NetworkDown)), AcceptFailure::Other);
+        #[cfg(unix)]
+        {
+            assert_eq!(accept_failure(&Error::from_raw_os_error(libc::EMFILE)), AcceptFailure::Resources);
+            assert_eq!(accept_failure(&Error::from_raw_os_error(libc::ENOTSOCK)), AcceptFailure::Listener);
+            assert_eq!(AcceptFailure::Listener.pause(), None);
+        }
+        #[cfg(target_os = "linux")]
+        assert_eq!(accept_failure(&Error::from_raw_os_error(libc::EPROTO)), AcceptFailure::Connection);
     }
 
     #[tokio::test]
