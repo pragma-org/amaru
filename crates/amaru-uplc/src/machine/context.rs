@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use bumpalo::collections::Vec as BumpVec;
+
 use super::{env::Env, value::Value};
 use crate::{binder::Eval, term::Term};
 
@@ -23,6 +25,6 @@ where
     AwaitFunTerm(&'a Env<'a, V>, &'a Term<'a, V>),
     AwaitFunValue(&'a Value<'a, V>),
     Force,
-    Constr(&'a Env<'a, V>, usize, &'a [&'a Term<'a, V>], &'a [&'a Value<'a, V>]),
+    Constr(&'a Env<'a, V>, usize, &'a [&'a Term<'a, V>], &'a mut BumpVec<'a, &'a Value<'a, V>>),
     Cases(&'a Env<'a, V>, &'a [&'a Term<'a, V>]),
 }

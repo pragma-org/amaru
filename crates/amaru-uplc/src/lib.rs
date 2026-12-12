@@ -58,6 +58,7 @@ mod tests {
         builtin::DefaultFunction,
         flat,
         machine::{CostModel, ExBudget, MachineError, MachineVersion, RuntimeError},
+        syn::parse_program,
     };
 
     fn alloc_constants<'a>(
@@ -203,6 +204,58 @@ mod tests {
         let result = program.eval_default(&arena);
 
         assert_eq!(result.into_term().unwrap(), Term::integer_from(&arena, 4));
+    }
+
+    #[test]
+    fn constr_evaluation_allocates_linearly_in_field_count() {
+        const FIELDS: usize = 1024;
+        const MAX_BYTES_PER_FIELD: usize = 64;
+
+        let arena = Arena::new();
+
+        let fields: &[_] = arena
+            .alloc(BumpVec::from_iter_in((0..FIELDS as i128).map(|i| Term::integer_from(&arena, i)), arena.as_bump()));
+        let term = Term::constr(&arena, 7, fields);
+        let program = Program::<DeBruijn>::new(&arena, MachineVersion::V1_1_0, term);
+
+        let used_before = arena.used_bytes();
+        let result = program.eval_default(&arena);
+        let used = arena.used_bytes() - used_before;
+
+        assert_eq!(result.info.consumed_budget, ExBudget { mem: 102_600, cpu: 16_400_100 });
+        assert_eq!(result.into_term().unwrap(), term);
+        assert!(used <= FIELDS * MAX_BYTES_PER_FIELD, "evaluating {FIELDS} fields used {used} bytes of arena");
+    }
+
+    #[test]
+    fn constr_loop_within_transaction_budget_stays_within_arena_bound() {
+        const FIELDS: usize = 1024;
+        const ITERATIONS: usize = 157;
+        const MAX_ARENA_BYTES: usize = 16 * 1024 * 1024;
+
+        let fields = "(con integer 0) ".repeat(FIELDS);
+        let source = format!(
+            "(program 1.1.0
+              [ (lam f [ [ f f ] (con integer {ITERATIONS}) ])
+                (lam f (lam n
+                  (force
+                    [ [ [ (force (builtin ifThenElse)) [ [ (builtin equalsInteger) n ] (con integer 0) ] ]
+                        (delay (con unit ())) ]
+                      (delay
+                        [ (lam ignored [ [ f f ] [ [ (builtin subtractInteger) n ] (con integer 1) ] ])
+                          (constr 0 {fields}) ]) ]))) ])"
+        );
+
+        let arena = Arena::new();
+        let program = parse_program(&arena, &source, PROTOCOL_VERSION_11).into_result().unwrap();
+
+        let used_before = arena.used_bytes();
+        let result = program.eval_version_budget(&arena, PlutusVersion::V3, ExBudget::new(16_500_000, 10_000_000_000));
+        let used = arena.used_bytes() - used_before;
+
+        assert!(result.is_unit(), "{result:?}");
+        assert_eq!(result.info.consumed_budget, ExBudget::new(16_488_030, 2_674_142_112));
+        assert!(used <= MAX_ARENA_BYTES, "{ITERATIONS} evaluations of {FIELDS} fields used {used} bytes of arena");
     }
 
     #[test]
