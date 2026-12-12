@@ -3405,7 +3405,7 @@ define_schemas! {
                     required local: String
                     required error: String
                 }
-                /// The accept loop terminated because the channel to accept closed
+                /// The accept loop terminated: the channel to accept closed, or the listener failed
                 public event ACCEPT_LOOP_STOPPED {
                     levels: info
                     required local: String

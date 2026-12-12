@@ -8039,7 +8039,7 @@
       "name": "accept_loop_stopped",
       "kind": "event",
       "target": "amaru::network::connection",
-      "description": "The accept loop terminated because the channel to accept closed",
+      "description": "The accept loop terminated: the channel to accept closed, or the listener failed",
       "public": true,
       "levels": [
         "info"

@@ -617,7 +617,8 @@ fn accept_failure(error: &std::io::Error) -> AcceptFailure {
 
     #[expect(clippy::wildcard_enum_match_arm)]
     match error.kind() {
-        // ECONNRESET only on Windows (WSAECONNRESET); EPERM is a firewall rule on Linux.
+        // ECONNRESET only on Windows (WSAECONNRESET). EPERM: on Linux a firewall rule refused that
+        // one connection.
         ErrorKind::ConnectionAborted
         | ErrorKind::ConnectionReset
         | ErrorKind::HostUnreachable
