@@ -28,26 +28,25 @@
 //!  - Completed: the fork was applied and the ledger tip is updated to the new fork tip.
 //!  - Failed: one of the blocks in the fork was invalid, and the ledger tip is restored to the pre-switch tip.
 //!
-//!  There is however a third outcome, Partial, which is a bit more subtle. It happens when:
-//!   - During the replay of the fork we flush an epoch transition to the stable store, even if there
-//!     aren't enough stable blocks. In that case we take a snapshot that we can't yet revert (this will be fixed).
-//!   - Then, one of the blocks of the fork then fails to be applied.
-//!
-//!  In that case we cannot revert the snapshot, and the best we can do is report a "partial" outcome
-//!  mentioning the last applied block and the failure.
+//!  Epoch transition flushes are deferred until the entire fork validates, so an invalid block on
+//!  the fork can never follow a snapshot flush or stable-store eviction, and the switch stays atomic.
 //!
 //!  We follow this test plan:
 //!
 //!  ASSERTIONS:
 //!   1. The fork point is in the volatile window of the ledger.
 //!   2. The fork tip is at least as high and at most one block higher than the current ledger tip.
+//!   3. A fork cannot cross two epoch boundaries in a single switch.
 //!
 //!  FAILED SWITCH:
 //!   1. Small volatile window (< k blocks) + invalid block on the fork.
 //!   2. Full volatile window (k blocks) + invalid block on the fork.
-//!   3. Full volatile window (k blocks) + fork across and epoch boundary + invalid block after the boundary.
-//!   4. Full volatile window (k blocks) + fork across and epoch boundary + valid block after the boundary but failed epoch transition.
+//!   3. Full volatile window (k blocks) + fork across an epoch boundary + invalid block after the boundary.
+//!   4. Full volatile window (k blocks) + fork across an epoch boundary + valid block after the boundary but failed epoch transition.
 //!   5. Fork across an epoch boundary that the replaced chain was not crossing + invalid block after the boundary.
+//!   6. Fork past the stability window (chain growth violation) + invalid block after it: flush is deferred, pre-switch chain restored.
+//!   7. Fork from the immutable tip that opens the next epoch + invalid block: flush is deferred, pre-switch chain restored.
+//!   8. Fork from the immutable tip after restarting at `SnapshotTaken` + invalid block: Tx 3 flush is deferred, pre-switch chain restored.
 //!
 //!  COMPLETED SWITCH:
 //!   1. Successful fork with no epoch transition but the ledger is not extended (the fork has the same length as the replaced chain).
@@ -55,10 +54,7 @@
 //!   3. Switch to a fork across an epoch transition.
 //!   4. Switch to a fork across an epoch transition, with a block in the stable part of the epoch before the boundary.
 //!   5. Switch to a fork with a block observer + forced snapshot (chain growth violation) that makes a block of the fork stable.
-//!
-//!  PARTIAL SWITCH:
-//!   1. Full volatile window (k blocks) + forced snapshot (chain growth violation) + invalid block on the fork after the snapshot is taken.
-//!   2. Fork from the immutable tip that opens the next epoch (flush of the epoch transition) + invalid block.
+//!   6. Switch from the immutable tip extending across an epoch boundary by k + 1 blocks: flushes the transition before persisting block 1 of the new epoch.
 //!
 
 use std::sync::{Arc, Mutex};
@@ -547,20 +543,17 @@ fn a_switch_to_fork_notifies_the_block_observer_when_a_snapshot_is_forced_during
     );
 }
 
-// PARTIAL SWITCH
+// DEFERRED FLUSH & MULTI-EPOCH INVARIANTS
 // ----------------------------------------------------------------------------
 
 #[test]
-fn a_partial_switch_happens_when_a_snapshot_is_forced_during_the_replay() {
-    let StateAcrossEpochBoundary { mut state, mock_store, boundary_slot, block_before, .. } =
+fn a_failed_switch_past_the_stability_window_does_not_flush_a_snapshot_and_restores_the_replaced_chain() {
+    let StateAcrossEpochBoundary { mut state, mock_store, boundary_slot, block_before, block_after } =
         make_state_across_epoch_boundary();
     let stability_window = u64::from(PREPROD_GLOBAL_PARAMETERS.stability_window());
 
     // Switch to a fork starting below the boundary, whose first block sits a whole stability
-    // window (3·k/f slots) into the new epoch — fewer than `k` blocks in that many slots is a
-    // chain growth violation. Applying block3 re-runs the epoch transition and, with the
-    // pre-boundary tail still unstable, forces it to the stable store: the tail blocks are
-    // flushed and a snapshot is taken (see the note in `flush_epoch_transition`).
+    // window (3·k/f slots) into the new epoch, followed by an invalid block:
     //
     //             epoch e            ╎        epoch e+1
     //     -------------------------- ╎ -------------------------------------------
@@ -569,41 +562,26 @@ fn a_partial_switch_happens_when_a_snapshot_is_forced_during_the_replay() {
     //                      └─────────╎ ── ... ── block3 ── block4 (invalid)  replayed
     //                                   3·k/f ──┘
     //
-    // block4 then fails, but the snapshot cannot be reverted: the switch keeps the applied
-    // prefix and reports a partial outcome.
+    // Epoch-transition flushes are deferred during fork replay, so block3 does not flush the
+    // unstable tail or take a snapshot. When block4 fails, the pre-switch chain is fully restored.
     let block3 = empty_block_at(boundary_slot + stability_window);
     let block4 = invalid_block_at(boundary_slot + stability_window + 1);
-    let block3_tip = block3.point();
     let block4_tip = block4.point();
 
     let result = state.switch_to_fork(&block_before.point(), vec![block3, block4], &ArenaPool::new(1024, 0));
 
     match result {
-        Ok(ForkSwitchOutcome::Partial { applied_tip, failure, .. }) => {
-            assert_eq!(applied_tip, block3_tip);
-            assert_eq!(failure.tip, block4_tip);
-        }
-        other => panic!("expected a partial switch, got: {other:?}"),
+        Ok(ForkSwitchOutcome::Failed { failure }) => assert_eq!(failure.tip, block4_tip),
+        other => panic!("expected a failed switch with full recovery, got: {other:?}"),
     }
 
-    assert_eq!(*state.tip(), block3_tip, "the ledger stays on the last applied block");
-    assert_eq!(
-        mock_store.stable_points(),
-        vec![block_before.point()],
-        "the pre-boundary tail was force-flushed to the stable store, oldest first"
-    );
+    assert_eq!(*state.tip(), block_after.point(), "the pre-switch tip is restored");
+    assert!(mock_store.stable_points().is_empty(), "nothing reached the stable store");
 }
 
-/// A fork from the immutable tip whose first block opens the next epoch flushes the epoch
-/// transition to the stable store at once: the volatile window has no block of the closing epoch.
-///
-/// This flush takes the snapshot of the closing epoch, but writes no block, so the immutable tip
-/// does not move. The pre-switch ledger cannot be restored after it: an invalid block that follows
-/// makes the switch partial.
-///
-/// During the recover phase of the switch, we detect that a new snapshot has been flushed and
-/// we consider the switch as Partial. This situation will be fixed by introducing snapshots that can
-/// be rolled-back.
+/// A fork from the immutable tip whose first block opens the next epoch does not flush the epoch
+/// transition until the entire fork has validated. An invalid block later on the fork therefore
+/// leaves the stable store untouched and restores the replaced chain.
 ///
 ///                  epoch e                    │            epoch e+1
 ///  ───────────────────────────────────────────┼─────────────────────────────────────
@@ -613,14 +591,124 @@ fn a_partial_switch_happens_when_a_snapshot_is_forced_during_the_replay() {
 ///     └── fork ───────────────────────────────┼─ b ── b+1 ── …   the fork (k blocks)
 ///                                             │  ▲     ▲
 ///                                             │  │     └ invalid: the switch stops here
-///                                             │  └ the volatile window has no block of epoch e:
-///                                             │    the flush takes snapshot e, writes no block
-///
-/// b is the first slot of epoch e+1. The rollback to b-k-1, the immutable tip, clears the volatile
-/// window. The blocks of the fork after b+1 are never applied: they only give the fork the length
-/// of the replaced chain.
+///                                             │  └ flush is deferred until the whole fork validates
 #[test]
-fn a_switch_is_partial_when_an_invalid_block_follows_a_flush_of_the_epoch_transition() {
+fn a_failed_switch_from_the_immutable_tip_across_an_epoch_boundary_does_not_flush_and_restores_the_replaced_chain() {
+    let k = PREPROD_GLOBAL_PARAMETERS.consensus_security_param;
+    let (epoch, boundary_slot) = epoch_and_boundary();
+
+    let mock_store = MockStore::new();
+    let cfg = mock_store.cfg.clone();
+    let mut state = mock_store.make_state_with_tip(boundary_slot - k - 2);
+
+    for slot in (boundary_slot - k - 1)..(boundary_slot - 1) {
+        forward_to(&mut state, point(slot));
+    }
+    state.start_computations().unwrap();
+    let original_tip = empty_block_at(boundary_slot - 1);
+    roll_forward(&mut state, &original_tip);
+    let immutable_tip = point(boundary_slot - k - 1);
+    assert_eq!(mock_store.stable_points(), vec![immutable_tip], "the first block left the volatile window");
+
+    let block1 = empty_block_at(boundary_slot);
+    let block2 = invalid_block_at(boundary_slot + 1);
+    let block2_tip = block2.point();
+    let mut blocks = vec![block1, block2];
+    blocks.extend((boundary_slot + 2..boundary_slot + k).map(empty_block_at));
+
+    match state.switch_to_fork(&immutable_tip, blocks, &ArenaPool::new(1024, 0)) {
+        Ok(ForkSwitchOutcome::Failed { failure }) => assert_eq!(failure.tip, block2_tip),
+        other => panic!("expected a failed switch with full recovery, got: {other:?}"),
+    }
+
+    assert_eq!(*state.tip(), original_tip.point(), "the replaced chain tip is restored");
+    assert_eq!(state.epoch(), epoch, "the ledger stays in the replaced chain's epoch");
+    assert_eq!(
+        RocksDBHistoricalStores::new(&cfg, 0).snapshots().expect("listing snapshots succeeds"),
+        vec![epoch - 3, epoch - 2, epoch - 1],
+        "no new snapshot was taken for the failed fork"
+    );
+}
+
+#[test]
+fn a_failed_switch_from_the_immutable_tip_after_snapshot_taken_restores_the_replaced_chain() {
+    let (epoch, boundary_slot) = epoch_and_boundary();
+
+    // Restart with `progress = Some(SnapshotTaken)` and snapshot `epoch` already on disk.
+    let mock_store = MockStore::interrupted_at_snapshot_taken();
+    let immutable_tip = point(boundary_slot - 5);
+    let mut state = mock_store.make_state_on_start(boundary_slot - 5, &[epoch - 2, epoch - 1, epoch]);
+    state.start_computations().unwrap();
+
+    // Two volatile blocks in `epoch` before the boundary.
+    let block1 = empty_block_at(boundary_slot - 4);
+    let block2 = empty_block_at(boundary_slot - 3);
+    roll_forward(&mut state, &block1);
+    roll_forward(&mut state, &block2);
+
+    // Fork from the immutable tip straight into `epoch + 1`, with an invalid second block.
+    let fork1 = empty_block_at(boundary_slot);
+    let fork2 = invalid_block_at(boundary_slot + 1);
+    let fork2_tip = fork2.point();
+    match state.switch_to_fork(&immutable_tip, vec![fork1, fork2], &ArenaPool::new(1024, 0)) {
+        Ok(ForkSwitchOutcome::Failed { failure }) => assert_eq!(failure.tip, fork2_tip),
+        other => panic!("expected a failed switch with full recovery, got: {other:?}"),
+    }
+
+    assert_eq!(*state.tip(), block2.point(), "the pre-switch tip is restored");
+    assert_eq!(state.epoch(), epoch, "the pre-switch epoch is restored");
+    assert!(mock_store.stable_points().is_empty(), "nothing reached the stable store");
+
+    // The restored chain can still cross into `epoch + 1` cleanly afterwards.
+    let next_epoch_block = empty_block_at(boundary_slot + 2);
+    roll_forward(&mut state, &next_epoch_block);
+    assert_eq!(*state.tip(), next_epoch_block.point());
+    assert_eq!(state.epoch(), epoch + 1);
+}
+
+#[test]
+fn a_switch_to_fork_rejects_crossing_two_epoch_boundaries_and_restores_the_replaced_chain() {
+    let (epoch, boundary_slot) = epoch_and_boundary();
+    let epoch_length = PREPROD_GLOBAL_PARAMETERS.epoch_length();
+
+    let mock_store = MockStore::new();
+    let stable_tip = point(boundary_slot - 3);
+    let mut state = mock_store.make_state_with_tip(boundary_slot - 3);
+    state.start_computations().unwrap();
+
+    let block1 = empty_block_at(boundary_slot - 2);
+    roll_forward(&mut state, &block1);
+
+    // A fork that crosses into `epoch + 1` and then tries to cross into `epoch + 2` in one switch.
+    let in_next_epoch = empty_block_at(boundary_slot);
+    let in_epoch_after_next = empty_block_at(boundary_slot + epoch_length);
+    let err =
+        match state.switch_to_fork(&stable_tip, vec![in_next_epoch, in_epoch_after_next], &ArenaPool::new(1024, 0)) {
+            Ok(outcome) => panic!("expected multi-epoch fork switch to be rejected, got: {outcome:?}"),
+            Err(err) => err,
+        };
+    assert!(
+        matches!(
+            err.downcast_ref::<StateError>(),
+            Some(StateError::MultipleEpochTransitions { from, to }) if *from == epoch + 1 && *to == epoch + 2
+        ),
+        "unexpected error: {err:#}"
+    );
+
+    assert_eq!(*state.tip(), block1.point(), "the pre-switch tip is restored");
+    assert_eq!(state.epoch(), epoch, "the pre-switch epoch is restored");
+    assert!(mock_store.stable_points().is_empty(), "nothing reached the stable store");
+
+    // The restored chain can still cross `epoch -> epoch + 1` normally afterwards.
+    let next_block = empty_block_at(boundary_slot + 1);
+    roll_forward(&mut state, &next_block);
+    assert_eq!(*state.tip(), next_block.point());
+    assert_eq!(state.epoch(), epoch + 1);
+}
+
+#[test]
+fn a_completed_switch_from_the_immutable_tip_extending_across_an_epoch_boundary_flushes_before_applying_new_epoch_block()
+ {
     let k = PREPROD_GLOBAL_PARAMETERS.consensus_security_param;
     let (epoch, boundary_slot) = epoch_and_boundary();
 
@@ -634,27 +722,30 @@ fn a_switch_is_partial_when_an_invalid_block_follows_a_flush_of_the_epoch_transi
     state.start_computations().unwrap();
     roll_forward(&mut state, &empty_block_at(boundary_slot - 1));
     let immutable_tip = point(boundary_slot - k - 1);
-    assert_eq!(mock_store.stable_points(), vec![immutable_tip], "the first block left the volatile window");
+    assert_eq!(mock_store.stable_points(), vec![immutable_tip]);
 
-    let block1 = empty_block_at(boundary_slot);
-    let block2 = invalid_block_at(boundary_slot + 1);
-    let (block1_tip, block2_tip) = (block1.point(), block2.point());
-    let mut blocks = vec![block1, block2];
-    blocks.extend((boundary_slot + 2..boundary_slot + k).map(empty_block_at));
+    // A valid fork of `k + 1` blocks all in `epoch + 1`, rooted at `immutable_tip`.
+    // Block `k + 1` evicts block 1 of `epoch + 1`, which requires flushing `epoch -> epoch + 1`
+    // before persisting block 1 of `epoch + 1` to the stable store.
+    let blocks: Vec<_> = (boundary_slot..=boundary_slot + k).map(empty_block_at).collect();
+    let first_new_epoch_tip = blocks[0].point();
+    let last_tip = blocks.last().expect("non-empty fork").point();
 
     match state.switch_to_fork(&immutable_tip, blocks, &ArenaPool::new(1024, 0)) {
-        Ok(ForkSwitchOutcome::Partial { applied_tip, failure, .. }) => {
-            assert_eq!(applied_tip, block1_tip, "the ledger keeps the block that flushed the epoch transition");
-            assert_eq!(failure.tip, block2_tip);
-        }
-        other => panic!("expected a partial switch, got: {other:?}"),
+        Ok(ForkSwitchOutcome::Completed { .. }) => (),
+        other => panic!("expected a completed switch, got: {other:?}"),
     }
 
-    assert_eq!(*state.tip(), block1_tip, "the ledger stays on the valid prefix of the fork");
-    assert_eq!(state.epoch(), epoch + 1, "the ledger stays in the epoch that the flush opened");
+    assert_eq!(*state.tip(), last_tip);
+    assert_eq!(state.epoch(), epoch + 1);
+    assert_eq!(
+        mock_store.stable_points(),
+        vec![immutable_tip, first_new_epoch_tip],
+        "only the evicted first block of epoch + 1 was persisted after flushing the transition"
+    );
     assert_eq!(
         RocksDBHistoricalStores::new(&cfg, 0).snapshots().expect("listing snapshots succeeds"),
         vec![epoch - 2, epoch - 1, epoch],
-        "the flush took the snapshot of the closing epoch"
+        "the snapshot of the closing epoch was taken before persisting the new epoch block"
     );
 }

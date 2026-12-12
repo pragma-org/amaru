@@ -49,9 +49,7 @@ where
 {
     match state.switch_to_fork(point, std::iter::once(empty_block_at(0)), &ArenaPool::new(1024, 0))? {
         ForkSwitchOutcome::Completed { .. } => Ok(()),
-        outcome @ ForkSwitchOutcome::Partial { .. } | outcome @ ForkSwitchOutcome::Failed { .. } => {
-            Err(anyhow!("unexpected fork switch outcome: {outcome:?}"))
-        }
+        outcome @ ForkSwitchOutcome::Failed { .. } => Err(anyhow!("unexpected fork switch outcome: {outcome:?}")),
     }
 }
 

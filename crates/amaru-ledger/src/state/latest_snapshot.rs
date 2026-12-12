@@ -14,7 +14,7 @@
 
 use std::{fmt, sync::Arc};
 
-use amaru_kernel::{Epoch, EraHistory, GlobalParameters, NetworkName, ProtocolParameters, Slot};
+use amaru_kernel::{Epoch, EraHistory, GlobalParameters, NetworkName, ProtocolParameters};
 use amaru_ouroboros_traits::has_stake_distribution::LatestPoolSummaries;
 
 use crate::{
@@ -208,13 +208,6 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
         self.background_task.cancel();
     }
 
-    /// Tell the ledger state if a new snapshot must be taken, depending on the ledger tip.
-    ///
-    /// This is the case once we are 3·k/f slots or more into the epoch of the tip.
-    pub fn must_take_new_snapshot_at(&self, tip_slot: Slot) -> bool {
-        self.era_history.is_stable(tip_slot)
-    }
-
     #[cfg(test)]
     fn set_stake_distribution(&mut self, distribution: StakeDistribution) {
         self.stake_distribution = Some(Arc::new(distribution));
@@ -264,7 +257,7 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
     /// Record the state of the snapshot before a rollback, so that a failed fork switch can
     /// restore it with [`Self::recover`].
     pub fn roll_back(&self) -> BeforeRollback {
-        BeforeRollback { snapshot_epoch: self.snapshot_epoch, computed: self.computed }
+        BeforeRollback { computed: self.computed }
     }
 
     /// End a failed fork switch, once the volatile state of the old chain is back. A replay that
@@ -272,12 +265,6 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
     /// boundary: it needs the computation again.
     pub fn recover(&mut self, before: &BeforeRollback) {
         self.computed = before.computed;
-    }
-
-    /// True when the replay flushed an epoch transition to the stable store. The state before the
-    /// rollback cannot be restored over it.
-    pub fn is_finalized_since(&self, before: &BeforeRollback) -> bool {
-        self.snapshot_epoch > before.snapshot_epoch
     }
 
     /// The epoch after this snapshot: the stake distribution and rewards computation that reads
@@ -290,8 +277,6 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
 /// The latest snapshot as a rollback found it, held until the fork switch ends.
 #[derive(Debug)]
 pub(super) struct BeforeRollback {
-    /// The epoch of the most recent snapshot, before the rollback.
-    snapshot_epoch: Epoch,
     /// Whether the computation was done, before the rollback.
     computed: bool,
 }
@@ -358,13 +343,6 @@ mod tests {
     }
 
     #[test]
-    fn a_slot_past_the_stability_window_forces_a_snapshot() {
-        let latest = latest_snapshot(E);
-        assert!(!latest.must_take_new_snapshot_at(first_slot_of(E)), "the tip is before the stability window");
-        assert!(latest.must_take_new_snapshot_at(stable_slot_of(E)), "the tip is 3·k/f slots or more into its epoch");
-    }
-
-    #[test]
     fn finalizing_a_snapshot_releases_the_older_full_distributions() {
         let parameters = &PREPROD_DEFAULT_PROTOCOL_PARAMETERS;
         let mut latest = latest_snapshot(E);
@@ -398,15 +376,6 @@ mod tests {
             stake_distribution_at(ledger_epoch - 2),
             SnapshotObserver::default(),
         )
-    }
-
-    fn first_slot_of(epoch: Epoch) -> Slot {
-        PREPROD_ERA_HISTORY.epoch_bounds(epoch).unwrap().start
-    }
-
-    /// A slot more than 3·k/f slots into `epoch`.
-    fn stable_slot_of(epoch: Epoch) -> Slot {
-        Slot::from(u64::from(first_slot_of(epoch)) + 200_000)
     }
 
     fn stake_distribution_at(epoch: Epoch) -> StakeDistribution {
