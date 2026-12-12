@@ -68,7 +68,6 @@ enum LedgerRequest {
     ),
     RegisteredRelayCandidates(oneshot::Sender<Result<BTreeSet<PeerCandidate>, BlockValidationError>>),
     BlockBuilderConstraints(oneshot::Sender<BlockBuilderConstraintsResponse>),
-    Start,
 }
 
 /// Worker activity reported when ledger cleanup is still pending.
@@ -83,7 +82,6 @@ pub enum LedgerThreadPhase {
     ValidatingTransaction,
     ReadingRelayCandidates,
     ReadingBlockBuilderConstraints,
-    Starting,
     JoiningRewards,
     ReleasingStores,
 }
@@ -141,14 +139,6 @@ impl LedgerThreadStop {
         }
         panic.clone().map_or(Ok(()), |message| Err(LedgerThreadJoinError::Panicked(message)))
     }
-}
-
-/// Stop the ledger thread when the ledger cannot take a snapshot or start the stake distribution
-/// and rewards computation. The ledger cannot follow the chain after this failure, and
-/// [`LedgerThreadStop::join_timeout`] reports the message.
-#[expect(clippy::panic)]
-fn stop_ledger_thread(err: impl std::fmt::Display) -> ! {
-    panic!("the ledger could not start the stake distribution and rewards computation: {err}")
 }
 
 fn panic_message(payload: Box<dyn Any + Send>) -> String {
@@ -212,11 +202,6 @@ impl BlockValidator {
     /// Shared stop-and-join handle for the ledger worker.
     pub fn thread_stop(&self) -> LedgerThreadStop {
         self.stop.clone()
-    }
-
-    /// Start any rewards and stake-distribution work eligible at the current ledger tip.
-    pub fn start(&self) {
-        self.send(LedgerRequest::Start).unwrap_or(())
     }
 
     fn send(&self, request: LedgerRequest) -> Result<(), LedgerThreadTerminated> {
@@ -374,10 +359,6 @@ impl<S: Store + Send, HS: HistoricalStores + Send + Sync + 'static> LedgerThread
                     tip: self.state.tip().into_owned(),
                     constraints: BlockBuilderConstraints::from(self.state.protocol_parameters()),
                 });
-            }
-            LedgerRequest::Start => {
-                *phase.lock() = LedgerThreadPhase::Starting;
-                self.state.start_computations().unwrap_or_else(|err| stop_ledger_thread(err));
             }
         }
     }

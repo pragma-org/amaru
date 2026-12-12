@@ -14,21 +14,20 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use amaru_kernel::{ConsensusParameters, Epoch, EraHistory, Header, PeerCandidate, Point, Slot, Transaction};
+use amaru_kernel::{ConsensusParameters, EraHistory, Header, PeerCandidate, Point, Slot, Transaction};
 use amaru_ledger::state::volatile::VolatileFragment;
 use amaru_metrics::ledger::LedgerMetrics;
 use amaru_observability::{AttachedSpan, NoParent, TraceContext, amaru::consensus::block::VALIDATE};
 use amaru_ouroboros_traits::{
     BlockValidationError, CanReadBlockBuilderConstraints, CanValidateBlocks, CanValidateTxs, FindCommonAncestorResult,
     ForkSwitchOutcome, HasStakePools, Nonces, TransactionValidationError, ValidationMode,
-    has_stake_distribution::LatestPoolSummaries,
 };
 use amaru_protocols::store_effects::ResourceHeaderStore;
 use amaru_pure_stage::{BoxFuture, Effects, ExternalEffectAPI, Resources, SendData, Void};
 use anyhow::anyhow;
 use opentelemetry::trace::FutureExt;
 
-use crate::validate_header::ValidateHeaderError;
+use crate::{effects::ResourcePoolSummaries, validate_header::ValidateHeaderError};
 
 /// Ledger operations available to a stage.
 /// This trait can have mock implementations for unit testing a stage.
@@ -152,7 +151,6 @@ pub type ResourceTxValidation = Arc<dyn CanValidateTxs<VolatileFragment> + Send 
 pub type ResourceHasStakePools = Arc<dyn HasStakePools + Send + Sync>;
 pub type ResourceEraHistory = EraHistory;
 pub type ResourceConsensusParameters = Arc<ConsensusParameters>;
-pub type ResourcePoolSummaries = LatestPoolSummaries;
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ValidateTxEffect {
@@ -397,26 +395,6 @@ impl ExternalEffectAPI for VolatileTipEffect {
                 None => ledger.tip().await,
             }
         })
-    }
-}
-
-/// Latest epoch whose stake distribution has been published.
-///
-/// A read of [`ResourcePoolSummaries`]. It does not call the ledger thread: the ledger publishes
-/// the stake distributions from its own threads, and stages poll this effect.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MaxStakeEpochEffect;
-
-impl ExternalEffectAPI for MaxStakeEpochEffect {
-    type Response = Epoch;
-
-    #[expect(clippy::expect_used)]
-    fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
-        let epoch = resources
-            .get::<ResourcePoolSummaries>()
-            .expect("MaxStakeEpochEffect requires a ResourcePoolSummaries resource")
-            .max_epoch();
-        self.wrap_sync(epoch)
     }
 }
 

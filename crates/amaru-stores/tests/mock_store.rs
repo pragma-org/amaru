@@ -42,6 +42,7 @@ use amaru_ledger::{
         columns::{accounts, cc_members, dreps, pools, pots, proposals, recently_unregistered_accounts, utxo, votes},
     },
 };
+use amaru_ouroboros_traits::has_stake_distribution::PoolSummaries;
 use amaru_stores::rocksdb::{RocksDB, RocksDBHistoricalStores, RocksDbConfig};
 use anyhow::anyhow;
 
@@ -61,6 +62,9 @@ pub struct MockStore {
     progress: Arc<Mutex<Option<EpochTransitionProgress>>>,
 
     fail_transition_progress: Arc<AtomicBool>,
+
+    /// Pool summaries published by the ledger via `on_stake_dist_updated`.
+    pool_summaries: Arc<Mutex<PoolSummaries>>,
 
     /// Declared last, so that the last clone closes the database before its directory goes. The
     /// ledger state joins its background tasks before it drops its store, so no task uses the
@@ -103,6 +107,7 @@ impl MockStore {
             initial_tip: Arc::new(Mutex::new(Point::Origin)),
             progress: Arc::new(Mutex::new(None)),
             fail_transition_progress: Arc::new(AtomicBool::new(false)),
+            pool_summaries: Arc::new(Mutex::new(PoolSummaries::default())),
             _directory: Arc::new(directory),
         }
     }
@@ -125,6 +130,18 @@ impl MockStore {
     #[expect(clippy::expect_used)]
     pub fn stable_points(&self) -> Vec<Point> {
         self.stable.lock().expect("the lock is not poisoned").clone()
+    }
+
+    /// The highest epoch whose pool summaries have been published by the ledger.
+    #[expect(clippy::expect_used)]
+    pub fn max_published_epoch(&self) -> Epoch {
+        self.pool_summaries.lock().expect("the lock is not poisoned").max_epoch()
+    }
+
+    /// Whether pool summaries for `epoch` have been published by the ledger.
+    #[expect(clippy::expect_used)]
+    pub fn has_published_epoch(&self, epoch: Epoch) -> bool {
+        self.pool_summaries.lock().expect("the lock is not poisoned").has_epoch(&epoch)
     }
 
     /// Create a ledger at a given immutable tip
@@ -178,6 +195,7 @@ impl MockStore {
     }
 
     /// Create a ledger state that owns a clone of this store.
+    #[expect(clippy::expect_used)]
     fn make_state(
         &self,
         epoch: Epoch,
@@ -185,6 +203,7 @@ impl MockStore {
         stake_distribution: StakeDistribution,
         observers: LedgerObservers,
     ) -> State<MockStore, RocksDBHistoricalStores> {
+        let pool_summaries = self.pool_summaries.clone();
         State::new_with(
             self.clone(),
             snapshots,
@@ -197,7 +216,11 @@ impl MockStore {
             None,
             stake_distribution,
             observers,
+            move |mut published| {
+                pool_summaries.lock().expect("the lock is not poisoned").append(&mut published);
+            },
         )
+        .expect("creating mock ledger state succeeds")
     }
 
     /// Store the tip and the snapshots, then resolve the epoch of the ledger as a start of the

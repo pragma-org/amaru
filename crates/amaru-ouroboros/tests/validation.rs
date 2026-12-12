@@ -138,7 +138,7 @@ fn pool_summaries(
     target: Epoch,
 ) -> PoolSummaries {
     match ledger_state.as_deref() {
-        Some("missingPool") => PoolSummaries::new(target),
+        Some("missingPool") => PoolSummaries::new(target, BTreeMap::new()),
         Some("failing") => PoolSummaries::default(),
         _ => mock_ledger_state(context).to_pool_summaries(pool, target),
     }
@@ -163,11 +163,11 @@ fn validate_header(
     let consensus_parameters = Arc::new(consensus_parameters_from_context(context));
 
     let pool_summary = summaries
-        .get_pool_summary(slot, &pool_id, era_history)
+        .get_pool(slot, &pool_id, era_history)
         .map_err(|e| ValidationError::Assert(Box::new(AssertHeaderError::PoolError(e))))?
         .ok_or(ValidationError::UnknownPool)?;
 
-    praos::header::assert_all(consensus_parameters, header, last_opcert_sequence_number, pool_summary, &context.nonce)
+    praos::header::assert_all(consensus_parameters, header, last_opcert_sequence_number, &pool_summary, &context.nonce)
         .and_then(|assertions| assertions.into_iter().try_for_each(|assert| assert()))
         .map_err(|e| ValidationError::Assert(Box::new(e)))
 }

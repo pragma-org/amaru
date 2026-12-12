@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::BTreeMap;
+
 use amaru_kernel::{Epoch, Hash, Lovelace, PoolId, size::VRF_KEY};
 
 use crate::{PoolSummaries, PoolSummary};
@@ -34,11 +36,13 @@ impl MockLedgerState {
     /// Tests that validate headers should ensure the era_history used with get_pool maps the
     /// header's slot such that (slot_epoch - 2) == 0, or populate additional epochs.
     pub fn to_pool_summaries(&self, pool: PoolId, epoch: Epoch) -> PoolSummaries {
-        let mut summaries = PoolSummaries::new(epoch);
-        summaries.set_pool_summary(
+        let mut pools = BTreeMap::new();
+        pools.insert(
             pool,
             PoolSummary { vrf: self.vrf_verification_key_hash, stake: self.stake, active_stake: self.active_stake },
         );
-        summaries
+        let mut by_epoch = BTreeMap::new();
+        by_epoch.insert(epoch, pools);
+        PoolSummaries { by_epoch }
     }
 }

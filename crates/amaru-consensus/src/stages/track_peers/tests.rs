@@ -1455,18 +1455,8 @@ fn test_pipelined_headers_after_height_defer() {
     let h1 = prep.headers[1].clone();
     let h2 = make_block_header(3, h1.slot().as_u64() + 1, Some(h1.hash()));
 
-    let msg1 = TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg {
-        peer,
-        conn_id: prep.conn_id,
-        handler: prep.handler.clone(),
-        msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(&h1, EraName::Conway), h1.point()),
-    });
-    let msg2 = TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg {
-        peer,
-        conn_id: prep.conn_id,
-        handler: prep.handler.clone(),
-        msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(&h2, EraName::Conway), h2.point()),
-    });
+    let msg1 = prep.roll_forward_from_upstream(&peer, &h1);
+    let msg2 = prep.roll_forward_from_upstream(&peer, &h2);
 
     let mut state = prep.state.clone();
     state.insert_peer(peer, prep.conn_id, parent.point(), h2.point());
@@ -1591,18 +1581,8 @@ fn test_pipelined_headers_after_slot_near_future_defer() {
     let h1 = make_block_header(2, curr_slot + 1, Some(parent.hash()));
     let h2 = make_block_header(3, curr_slot + 2, Some(h1.hash()));
 
-    let msg1 = TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg {
-        peer,
-        conn_id: prep.conn_id,
-        handler: prep.handler.clone(),
-        msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(&h1, EraName::Conway), h1.point()),
-    });
-    let msg2 = TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg {
-        peer,
-        conn_id: prep.conn_id,
-        handler: prep.handler.clone(),
-        msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(&h2, EraName::Conway), h2.point()),
-    });
+    let msg1 = prep.roll_forward_from_upstream(&peer, &h1);
+    let msg2 = prep.roll_forward_from_upstream(&peer, &h2);
 
     let mut state = prep.state.clone();
     state.insert_peer(peer, prep.conn_id, parent.point(), h2.point());
@@ -1651,18 +1631,8 @@ fn test_pipelined_stake_defer_and_wake_sequence() {
     let h1 = prep.headers[1].clone();
     let h2 = make_block_header(3, h1.slot().as_u64() + 1, Some(h1.hash()));
 
-    let msg1 = TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg {
-        peer,
-        conn_id: prep.conn_id,
-        handler: prep.handler.clone(),
-        msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(&h1, EraName::Conway), h1.point()),
-    });
-    let msg2 = TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg {
-        peer,
-        conn_id: prep.conn_id,
-        handler: prep.handler.clone(),
-        msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(&h2, EraName::Conway), h2.point()),
-    });
+    let msg1 = prep.roll_forward_from_upstream(&peer, &h1);
+    let msg2 = prep.roll_forward_from_upstream(&peer, &h2);
     // The published epoch covers the missing target, so the recheck retries validation.
     let published_epoch = prep.start_times.epoch;
 

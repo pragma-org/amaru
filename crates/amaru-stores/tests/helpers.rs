@@ -26,7 +26,7 @@ use amaru_ledger::{
     state::{State, volatile::VolatileFragment},
     store::{HistoricalStores, Store},
 };
-use amaru_ouroboros_traits::{ForkSwitchOutcome, LatestPoolSummaries};
+use amaru_ouroboros_traits::ForkSwitchOutcome;
 use amaru_stores::rocksdb::RocksDBHistoricalStores;
 use amaru_uplc::arena_pool::ArenaPool;
 use anyhow::anyhow;
@@ -94,7 +94,6 @@ pub fn make_state_with_tip(tip_slot: u64) -> State<MockStore, RocksDBHistoricalS
 }
 
 /// Create a ledger state whose tip has just crossed an epoch boundary
-#[expect(clippy::expect_used)]
 pub fn make_state_across_epoch_boundary() -> StateAcrossEpochBoundary {
     let (_, boundary_slot) = epoch_and_boundary();
 
@@ -107,8 +106,6 @@ pub fn make_state_across_epoch_boundary() -> StateAcrossEpochBoundary {
     let initial_tip = boundary_slot - 3;
     let mock_store = MockStore::new();
     let mut state = mock_store.make_state_with_tip(initial_tip);
-    // Start the computations for epoch e. They will be waited on when we cross e -> e+1.
-    state.start_computations().expect("the computation starts");
 
     //             epoch e            ╎         epoch e+1
     //     -------------------------- ╎ --------------------------
@@ -205,13 +202,13 @@ pub fn first_slot_of(epoch: Epoch) -> u64 {
 }
 
 /// Wait for the background computation to publish the stake distribution of `epoch`.
-pub fn assert_publishes(summaries: &LatestPoolSummaries, epoch: Epoch) {
+pub fn assert_publishes(store: &MockStore, epoch: Epoch) {
     let deadline = Instant::now() + Duration::from_secs(30);
-    while summaries.max_epoch() != epoch {
+    while store.max_published_epoch() != epoch {
         assert!(
             Instant::now() < deadline,
             "the stake distribution of epoch {epoch} is not published, the most recent epoch is {}",
-            summaries.max_epoch()
+            store.max_published_epoch()
         );
         std::thread::sleep(Duration::from_millis(10));
     }
