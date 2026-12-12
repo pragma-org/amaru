@@ -597,7 +597,6 @@ dependencies = [
  "parking_lot 0.13.0",
  "serde",
  "thiserror 2.0.21",
- "tokio",
 ]
 
 [[package]]

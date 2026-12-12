@@ -270,7 +270,6 @@ fn the_volatile_db_is_restored_when_there_is_a_failed_epoch_transition() {
     // Set a ledger state with a store that will fail the epoch transition.
     let mock_store = MockStore::failing_transition_progress();
     let mut state = mock_store.make_state_with_tip(first_slot - 1);
-    state.start_computations().unwrap();
 
     // Initialize the ledger with roll forwards
     for slot in first_slot..boundary {
@@ -316,9 +315,8 @@ fn a_failed_switch_across_an_epoch_boundary_restarts_the_rewards_computation_of_
     let (_, boundary_slot) = epoch_and_boundary();
     let mock_store = MockStore::new();
     let stable_tip = point(boundary_slot - 3);
+    // The snapshot of epoch e−1 exists, so constructing the ledger starts the rewards computation.
     let mut state = mock_store.make_state_with_tip(boundary_slot - 3);
-    // The snapshot of epoch e−1 exists, so the start of the ledger starts the rewards computation.
-    state.start_computations().unwrap();
 
     // 2. roll forward a block
     let block1 = empty_block_at(boundary_slot - 2);
@@ -503,7 +501,6 @@ fn a_switch_to_fork_notifies_the_block_observer_when_a_snapshot_is_forced_during
 
     let mock_store = MockStore::new();
     let mut state = mock_store.make_state_with_tip_and_observers(boundary_slot - 3, observers);
-    state.start_computations().unwrap();
     let block1 = empty_block_at(boundary_slot - 2);
     let block2 = empty_block_at(boundary_slot);
     roll_forward(&mut state, &block1);
@@ -604,7 +601,6 @@ fn a_failed_switch_from_the_immutable_tip_across_an_epoch_boundary_does_not_flus
     for slot in (boundary_slot - k - 1)..(boundary_slot - 1) {
         forward_to(&mut state, point(slot));
     }
-    state.start_computations().unwrap();
     let original_tip = empty_block_at(boundary_slot - 1);
     roll_forward(&mut state, &original_tip);
     let immutable_tip = point(boundary_slot - k - 1);
@@ -638,7 +634,6 @@ fn a_failed_switch_from_the_immutable_tip_after_snapshot_taken_restores_the_repl
     let mock_store = MockStore::interrupted_at_snapshot_taken();
     let immutable_tip = point(boundary_slot - 5);
     let mut state = mock_store.make_state_on_start(boundary_slot - 5, &[epoch - 2, epoch - 1, epoch]);
-    state.start_computations().unwrap();
 
     // Two volatile blocks in `epoch` before the boundary.
     let block1 = empty_block_at(boundary_slot - 4);
@@ -674,7 +669,6 @@ fn a_switch_to_fork_rejects_crossing_two_epoch_boundaries_and_restores_the_repla
     let mock_store = MockStore::new();
     let stable_tip = point(boundary_slot - 3);
     let mut state = mock_store.make_state_with_tip(boundary_slot - 3);
-    state.start_computations().unwrap();
 
     let block1 = empty_block_at(boundary_slot - 2);
     roll_forward(&mut state, &block1);
@@ -719,7 +713,6 @@ fn a_completed_switch_from_the_immutable_tip_extending_across_an_epoch_boundary_
     for slot in (boundary_slot - k - 1)..(boundary_slot - 1) {
         forward_to(&mut state, point(slot));
     }
-    state.start_computations().unwrap();
     roll_forward(&mut state, &empty_block_at(boundary_slot - 1));
     let immutable_tip = point(boundary_slot - k - 1);
     assert_eq!(mock_store.stable_points(), vec![immutable_tip]);

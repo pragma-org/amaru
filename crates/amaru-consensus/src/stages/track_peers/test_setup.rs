@@ -20,8 +20,8 @@ use amaru_kernel::{
 use amaru_observability::TraceContext;
 use amaru_ouroboros::ConnectionId;
 use amaru_ouroboros_traits::{
-    BaseReadChainStore, LatestPoolSummaries, MockBlockValidator, Nonces, WriteChainStore,
-    has_stake_pools::MockHasStakePools, in_memory_chain_store::InMemoryChainStore,
+    BaseReadChainStore, MockBlockValidator, Nonces, WriteChainStore, has_stake_pools::MockHasStakePools,
+    in_memory_chain_store::InMemoryChainStore,
 };
 use amaru_protocols::{
     chainsync::{self, InitiatorMessage},
@@ -42,7 +42,8 @@ use super::{NewTip, TrackPeers, TrackPeersMsg, stage};
 use crate::{
     effects::{
         MaxStakeEpochEffect, ResourceBlockValidation, ResourceConsensusParameters, ResourceEraHistory,
-        ResourceHasStakePools, ResourcePoolSummaries, TipEffect, ValidateHeaderEffect, VolatileTipEffect,
+        ResourceHasStakePools, ResourcePoolSummaries, StakeDistributionSource, TipEffect, ValidateHeaderEffect,
+        VolatileTipEffect,
     },
     stages::{
         peer_selection::PeerSelectionMsg,
@@ -413,7 +414,7 @@ fn setup_inner(
             let cp = Arc::new(ConsensusParameters::new(global, &era_history));
             resources.put::<ResourceConsensusParameters>(cp);
             resources.put::<ResourceEraHistory>(era_history);
-            resources.put::<ResourcePoolSummaries>(LatestPoolSummaries::default());
+            resources.put::<ResourcePoolSummaries>(StakeDistributionSource::new().1);
         },
         overrides,
         mode,

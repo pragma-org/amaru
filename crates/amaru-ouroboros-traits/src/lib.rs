@@ -16,7 +16,7 @@
 const _: () = amaru_deps::AMARU_DEPS_USED;
 
 pub mod has_stake_distribution;
-pub use has_stake_distribution::{LatestPoolSummaries, PoolSummaries, PoolSummary};
+pub use has_stake_distribution::{PoolSummaries, PoolSummary};
 
 pub mod has_stake_pools;
 pub use has_stake_pools::HasStakePools;

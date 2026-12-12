@@ -613,10 +613,8 @@ fn synthesized_snapshot_splits_stake_evenly() {
     let summaries = PoolSummaries::from(&epoch2);
     let slot = Slot::from(4 * network.global_parameters.epoch_length());
     for credentials in &fixture.pools {
-        let summary = summaries
-            .get_pool_summary(slot, &credentials.pool_id(), &network.era_history)
-            .expect("lookup")
-            .expect("pool");
+        let summary =
+            summaries.get_pool(slot, &credentials.pool_id(), &network.era_history).expect("lookup").expect("pool");
         assert_eq!(summary.stake * POOLS as u64, summary.active_stake);
         let vrf = Hasher::<256>::hash(credentials.vrf_verification_key().as_slice());
         assert_eq!(summary.vrf, vrf);

@@ -121,7 +121,9 @@ impl Bench {
             None,
             StakeDistribution::default(),
             LedgerObservers::default(),
-        );
+            |_stake_dist| {},
+        )
+        .expect("create initial ledger state");
 
         let current_height = Self::warm_volatile(&mut state);
 

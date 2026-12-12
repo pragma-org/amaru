@@ -25,7 +25,6 @@ async-trait.workspace = true
 parking_lot.workspace = true
 serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync"] }
 
 # Internal dependencies ───────────────────────────────────────────────────────┐
 amaru-kernel.workspace = true
@@ -36,7 +35,6 @@ amaru-deps.workspace = true
 
 [dev-dependencies]
 amaru-kernel = { workspace = true, features = ["test-utils"] }
-tokio = { workspace = true, features = ["macros", "rt"] }
 
 [package.metadata.cargo-machete]
 ignored = ["amaru-deps"]

@@ -12,11 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use amaru_kernel::{Epoch, EraHistory, NetworkName};
 use amaru_observability::{info, info_span};
-use amaru_ouroboros_traits::has_stake_distribution::LatestPoolSummaries;
+use amaru_ouroboros_traits::has_stake_distribution::PoolSummaries;
 use num::CheckedSub;
 
 use crate::{
@@ -36,8 +39,8 @@ pub(crate) struct ComputeStakeDistribution<PreviousSnapshot> {
     /// Snapshot of the previous epoch; source of the rotated stake distribution as well as the
     /// block issuers and pots for the rewards calculation.
     previous_epoch_snapshot: PreviousSnapshot,
-    /// The summaries that the ledger holds: the task adds the new distribution to them.
-    summaries: LatestPoolSummaries,
+    /// Callback invoked with the computed pool summaries to publish them to consumers.
+    on_stake_dist_updated: Arc<dyn Fn(PoolSummaries) + Send + Sync>,
     network: NetworkName,
     era_history: EraHistory,
     observer: SnapshotObserver,
@@ -46,18 +49,18 @@ pub(crate) struct ComputeStakeDistribution<PreviousSnapshot> {
 impl<PreviousSnapshot> ComputeStakeDistribution<PreviousSnapshot> {
     pub fn new(
         previous_epoch_snapshot: PreviousSnapshot,
-        summaries: LatestPoolSummaries,
+        on_stake_dist_updated: Arc<dyn Fn(PoolSummaries) + Send + Sync>,
         network: NetworkName,
         era_history: EraHistory,
         observer: SnapshotObserver,
     ) -> Self {
-        Self { previous_epoch_snapshot, summaries, network, era_history, observer }
+        Self { previous_epoch_snapshot, on_stake_dist_updated, network, era_history, observer }
     }
 }
 
 impl<PreviousSnapshot: Snapshot> Runnable<Option<StakeDistribution>> for ComputeStakeDistribution<PreviousSnapshot> {
-    /// Compute the stake distribution from the previous epoch, and add its pool summaries to the
-    /// latest pool summaries, which wakes the consumers that wait for its epoch.
+    /// Compute the stake distribution from the previous epoch and publish its pool summaries via
+    /// the callback, which wakes consumers waiting for its epoch.
     fn run(self, cancellable: Cancellable) -> Result<Option<StakeDistribution>, StateError> {
         cancellable.check_cancelled()?;
         let distribution = compute_stake_distribution(
@@ -69,8 +72,7 @@ impl<PreviousSnapshot: Snapshot> Runnable<Option<StakeDistribution>> for Compute
         )?;
         cancellable.check_cancelled()?;
 
-        let (epoch, new_summaries) = distribution.get_pool_summaries();
-        self.summaries.update(epoch, new_summaries);
+        (self.on_stake_dist_updated)((&distribution).into());
 
         info!(ledger::stake_distribution::ROTATE, new_stake_distribution = self.previous_epoch_snapshot.epoch());
         Ok(Some(distribution))

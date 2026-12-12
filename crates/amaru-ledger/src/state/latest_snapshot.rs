@@ -15,7 +15,7 @@
 use std::{fmt, sync::Arc};
 
 use amaru_kernel::{Epoch, EraHistory, GlobalParameters, NetworkName, ProtocolParameters};
-use amaru_ouroboros_traits::has_stake_distribution::LatestPoolSummaries;
+use amaru_ouroboros_traits::has_stake_distribution::PoolSummaries;
 
 use crate::{
     observers::SnapshotObserver,
@@ -53,8 +53,8 @@ where
     computed: bool,
     /// Full distribution needed for ratification while its epoch transition can still roll back.
     stake_distribution: Option<Arc<StakeDistribution>>,
-    /// The pool summaries created from the two most recent stake distributions.
-    pool_summaries: LatestPoolSummaries,
+    /// Callback invoked whenever a new stake distribution's pool summaries are available.
+    on_stake_dist_updated: Arc<dyn Fn(PoolSummaries) + Send + Sync>,
     /// Observer of snapshot events.
     observer: SnapshotObserver,
 }
@@ -73,8 +73,10 @@ impl<HS: HistoricalStores> fmt::Debug for LatestSnapshot<HS> {
 impl<HS: HistoricalStores> LatestSnapshot<HS> {
     /// Create the latest snapshot from the most recent one of `snapshots`.
     ///
-    /// `pool_summaries` are computed from the snapshot at `epoch - 1` (where `epoch` is the epoch
-    /// of the most recent snapshot).
+    /// Publishes `initial_stake_distribution`'s pool summaries immediately via
+    /// `on_stake_dist_updated` (computed from the snapshot at `epoch - 1`, where `epoch` is the
+    /// epoch of the most recent snapshot).
+    #[expect(clippy::too_many_arguments)]
     pub fn new(
         network: NetworkName,
         global_parameters: Arc<GlobalParameters>,
@@ -83,8 +85,10 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
         protocol_parameters: ProtocolParameters,
         initial_stake_distribution: StakeDistribution,
         observer: SnapshotObserver,
+        on_stake_dist_updated: impl Fn(PoolSummaries) + Send + Sync + 'static,
     ) -> Self {
-        let pool_summaries = LatestPoolSummaries::from(&initial_stake_distribution);
+        let on_stake_dist_updated: Arc<dyn Fn(PoolSummaries) + Send + Sync> = Arc::new(on_stake_dist_updated);
+        on_stake_dist_updated((&initial_stake_distribution).into());
         Self {
             snapshot_epoch: snapshots.most_recent_snapshot(),
             protocol_parameters,
@@ -95,7 +99,7 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
             era_history,
             snapshots,
             stake_distribution: Some(Arc::new(initial_stake_distribution)),
-            pool_summaries,
+            on_stake_dist_updated,
             observer,
         }
     }
@@ -128,11 +132,6 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
             .filter(|distribution| distribution.epoch == epoch)
             .cloned()
             .ok_or(StateError::StakeDistributionNotAvailable(epoch))
-    }
-
-    /// The pool summaries that the stake distribution computation publishes.
-    pub fn pool_summaries(&self) -> LatestPoolSummaries {
-        self.pool_summaries.clone()
     }
 }
 
@@ -169,7 +168,7 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
 
         let stake_distribution = ComputeStakeDistribution::new(
             self.snapshots.for_epoch(self.snapshot_epoch)?,
-            self.pool_summaries.clone(),
+            self.on_stake_dist_updated.clone(),
             self.network,
             (*self.era_history).clone(),
             self.observer.clone(),
@@ -375,6 +374,7 @@ mod tests {
             PREPROD_DEFAULT_PROTOCOL_PARAMETERS.clone(),
             stake_distribution_at(ledger_epoch - 2),
             SnapshotObserver::default(),
+            |_| {},
         )
     }
 

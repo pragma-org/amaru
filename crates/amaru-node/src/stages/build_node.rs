@@ -19,7 +19,7 @@ use amaru_consensus::{
     effects::{
         ConsensusMode, ResourceBlockBuilderConstraints, ResourceBlockValidation, ResourceConsensusParameters,
         ResourceEraHistory, ResourceHasStakePools, ResourceMeter, ResourcePoolSummaries, ResourceTxValidation,
-        find_best_candidate,
+        StakeDistributionSource, find_best_candidate,
     },
     performance::{BlockDelayWindow, Performance},
 };
@@ -40,7 +40,7 @@ use amaru_observability::warn;
 use amaru_ouroboros::{
     BaseReadChainStore, ChainStore, ConnectionsResource, ResourceMempool, StoreError as ChainStoreError,
 };
-use amaru_ouroboros_traits::{Mempool, has_stake_distribution::LatestPoolSummaries};
+use amaru_ouroboros_traits::Mempool;
 use amaru_protocols::{
     manager::ManagerMessage,
     store_effects::{ResourceHeaderStore, ResourceParameters},
@@ -435,7 +435,7 @@ pub fn build_node(
     let chain_store = make_chain_store(config)?;
 
     // Make the ledger state and get its tip
-    let state = make_state(
+    let (state, pool_summaries) = make_state(
         &config.ledger_config,
         Some(with_startup_hook::<RocksDB>),
         config.observers.clone(),
@@ -473,7 +473,6 @@ pub fn build_node(
             kes_period = issuer.operational_cert.operational_cert_kes_period,
         );
     }
-    let pool_summaries = state.pool_summaries();
     let block_validator = Arc::new(make_block_validator(&config.ledger_config, state, chain_store.clone())?);
 
     // Make resources
@@ -510,8 +509,6 @@ pub fn build_node(
         stage_builder,
     );
 
-    block_validator.start();
-
     // Open a port to listen for downstream peers
     stage_builder
         .preload(node_stages.manager_stage.clone(), [ManagerMessage::Listen(listen_address)])
@@ -544,7 +541,7 @@ fn register_resources(
     stage_graph: &mut impl StageGraph,
     chain_store: Arc<dyn ChainStore>,
     global_parameters: &GlobalParameters,
-    pool_summaries: LatestPoolSummaries,
+    pool_summaries: StakeDistributionSource,
     block_validator: Arc<BlockValidator>,
     consensus_parameters: Arc<ConsensusParameters>,
     era_history: EraHistory,
@@ -675,12 +672,13 @@ pub fn make_state(
     on_startup: Option<StartupHook<RocksDB>>,
     observers: LedgerObservers,
     chain_store: Arc<dyn BaseReadChainStore>,
-) -> anyhow::Result<State<RocksDB, RocksDBHistoricalStores>> {
+) -> anyhow::Result<(State<RocksDB, RocksDBHistoricalStores>, StakeDistributionSource)> {
     let store = RocksDB::new(&config.ledger_store)
         .map_err(|error| ledger_store_error(error, StoreOpenOperation::LedgerWritable))?;
     store.set_chain_store(chain_store);
     let snapshots = RocksDBHistoricalStores::new(&config.ledger_store, u64::from(config.max_extra_ledger_snapshots));
-    Ok(State::new(
+    let (publish, pool_summaries) = StakeDistributionSource::new();
+    let state = State::new(
         store,
         snapshots,
         config.network,
@@ -689,7 +687,9 @@ pub fn make_state(
         config.emit_initial_stake_distribution_progress_ticks,
         on_startup,
         observers,
-    )?)
+        publish,
+    )?;
+    Ok((state, pool_summaries))
 }
 
 pub(crate) fn ledger_store_error(error: LedgerStoreError, operation: StoreOpenOperation) -> NodeStartError {

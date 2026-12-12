@@ -21,9 +21,7 @@ use amaru_kernel::{
 };
 use amaru_metrics::ledger::LedgerMetrics;
 use amaru_observability::{debug_span, error_record, info, info_record, info_span, trace, trace_record, warn};
-use amaru_ouroboros_traits::{
-    ForkSwitchOutcome, InvalidBlock, ValidationMode, has_stake_distribution::LatestPoolSummaries,
-};
+use amaru_ouroboros_traits::{ForkSwitchOutcome, InvalidBlock, ValidationMode, has_stake_distribution::PoolSummaries};
 use amaru_uplc::arena_pool::ArenaPool;
 use thiserror::Error;
 use tracing::Span;
@@ -174,6 +172,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         emit_initial_stake_distribution_progress_ticks: bool,
         on_startup: Option<StartupHook<S>>,
         observers: LedgerObservers,
+        on_stake_dist_updated: impl Fn(PoolSummaries) + Send + Sync + 'static,
     ) -> Result<Self, StateError> {
         let protocol_parameters = stable.protocol_parameters()?;
 
@@ -197,7 +196,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             emit_initial_stake_distribution_progress_ticks,
         )?;
 
-        Ok(Self::new_with(
+        Self::new_with(
             stable,
             snapshots,
             epoch,
@@ -209,7 +208,8 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             guardrail_script,
             initial_stake_distribution,
             observers,
-        ))
+            on_stake_dist_updated,
+        )
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -225,7 +225,8 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         guardrail_script: Option<Hash<SCRIPT>>,
         initial_stake_distribution: StakeDistribution,
         observers: LedgerObservers,
-    ) -> Self {
+        on_stake_dist_updated: impl Fn(PoolSummaries) + Send + Sync + 'static,
+    ) -> Result<Self, StateError> {
         let global_parameters = Arc::new(global_parameters);
         let era_history = Arc::new(era_history);
         let snapshots = Arc::new(snapshots);
@@ -238,9 +239,10 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             protocol_parameters.clone(),
             initial_stake_distribution,
             observers.snapshot_observer(),
+            on_stake_dist_updated,
         );
 
-        Self {
+        let mut state = Self {
             stable,
 
             snapshots,
@@ -268,15 +270,11 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             latest_snapshot,
 
             tip_update_emitter: TipUpdateEmitter::default(),
-        }
-    }
+        };
 
-    /// Start the stake distribution and rewards computations.
-    ///
-    /// Note that the epoch of the ledger is not always the epoch of its immutable tip.
-    pub fn start_computations(&mut self) -> Result<(), StateError> {
-        let ledger_epoch = self.volatile.epoch();
-        self.latest_snapshot.start_computations(ledger_epoch)
+        state.latest_snapshot.start_computations(state.volatile.epoch())?;
+
+        Ok(state)
     }
 
     pub fn network(&self) -> NetworkName {
@@ -315,11 +313,6 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
     /// Point of the volatile (`VolatileDB`) sequence only, if non-empty.
     pub fn volatile_tip(&self) -> Option<Point> {
         self.volatile.view_back().map(|fragment| fragment.tip())
-    }
-
-    /// The pool summaries that the stake distribution computation publishes.
-    pub fn pool_summaries(&self) -> LatestPoolSummaries {
-        self.latest_snapshot.pool_summaries()
     }
 
     /// Get registered relay candidates from the stable store (sockets, hostnames, and SRV names).
@@ -822,8 +815,8 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
     ///    allows it: step 6 can take the snapshot of the previous epoch, and this block can be the
     ///    first one 3·k/f slots into the epoch. The headers of the next epoch need the stake
     ///    distribution that it computes. Consensus accepts no further block before it has this
-    ///    distribution, so the computation cannot wait for the next block. [`Self::start_computations`] starts
-    ///    the computation that the ledger state needs before its first block.
+    ///    distribution, so the computation cannot wait for the next block. State construction
+    ///    starts the computation that the ledger needs before its first block.
     pub fn roll_forward(
         &mut self,
         block: &Block,
@@ -1114,7 +1107,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
 
         // In case the computations for stake distribution and rewards were stopped, start them again.
         // This won't do anything if they are currently running.
-        self.start_computations()
+        self.latest_snapshot.start_computations(self.volatile.epoch())
     }
 
     fn rollback_to<'a>(&mut self, to: &'a Point) -> Result<RollbackGuard<'a>, BackwardError> {
