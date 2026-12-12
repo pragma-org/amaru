@@ -121,8 +121,7 @@ mod tests {
         stages::mempool::MempoolStageState,
     };
     use amaru_kernel::{
-        Block, Transaction, cardano::network_block::NetworkBlock, cbor::WithOriginalBytes, from_cbor, include_cbor,
-        to_cbor,
+        Block, Transaction, cardano::network_block::NetworkBlock, cbor::WithOriginalBytes, include_cbor,
     };
     use amaru_ledger::state::volatile::VolatileFragment;
     use amaru_mempool::MempoolConfig;
@@ -170,7 +169,7 @@ mod tests {
         let expected_tx_id = expected_tx.tx_id();
         assert_eq!(expected_tx_id.to_string(), TX_ID);
 
-        let resp = submit_tx(addr, to_cbor(&expected_tx)).await?;
+        let resp = submit_tx(addr, amaru_kernel::to_cbor(&expected_tx)).await?;
         assert_eq!(resp.status(), 202);
         assert_eq!(resp.headers()[CONTENT_TYPE], "application/json");
 
@@ -198,7 +197,7 @@ mod tests {
         let read = mempool.read();
         let stored_transactions = read.get(&[expected_tx_id]);
         let stored = stored_transactions.first().map(|(tx, _)| tx).expect("the submitted transaction in the mempool");
-        assert_eq!(to_cbor(&stored), body);
+        assert_eq!(amaru_kernel::to_cbor(&stored), body);
         Ok(())
     }
 
@@ -235,7 +234,7 @@ mod tests {
         let first = create_transaction(0);
         let second = create_transaction(1);
 
-        let max_bytes = to_cbor(&first).len() as u64;
+        let max_bytes = amaru_kernel::to_cbor(&first).len() as u64;
         let mempool = Arc::new(Pool::new(MempoolConfig::default().with_max_bytes(max_bytes)));
         let (addr, _guard) = start_test_server_with_mempool(mempool).await?;
 
@@ -307,7 +306,7 @@ mod tests {
     /// Re-encode a transaction's outer array header with a redundant one-byte length: still valid
     /// CBOR, but no longer byte-identical to what our encoder produces.
     fn non_canonical_transaction_cbor(tx: &WithOriginalBytes<Transaction>) -> Vec<u8> {
-        let canonical = to_cbor(tx);
+        let canonical = amaru_kernel::to_cbor(tx);
         assert_eq!(canonical[0], 0x84, "expected a definite-length array of 4 elements");
         [&[0x98, 0x04][..], &canonical[1..]].concat()
     }
@@ -394,12 +393,13 @@ mod tests {
     /// Return a transaction extracted from an actual block
     fn fixture_transaction() -> Transaction {
         let block: NetworkBlock = include_cbor!(concat!(
-            "../../../amaru-kernel/tests/data/cbor.decode/block/",
+            "../../../amaru-kernel/tests/data/cbor.decode/block/conway/",
             "b9bef52dd8dedf992837d20c18399a284d80fde0ae9435f2a33649aaee7c5698",
             "/sample.cbor"
         ));
 
-        let block: Block = from_cbor(block.encoded_block()).unwrap();
+        // The block is decoded with the version of its era.
+        let block: Block = block.decode_block().unwrap();
 
         block.into_iter().map(|(_, tx)| tx).next().expect("serialised fixture block contains at least one transaction")
     }

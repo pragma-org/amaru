@@ -192,7 +192,7 @@ mod tests {
     #[test_case(&[0x82, 0x01, 0xd8, 0x18, 0x42, 0x00, 0x00]       => matches Err(_) ; "a second datum left over")]
     #[test_case(&[0x82, 0x01, 0xd8, 0x18, 0x42, 0x00, 0xff]       => matches Err(_) ; "junk left over")]
     fn inline_datum_must_consume_the_whole_payload(bytes: &[u8]) -> Result<MemoizedDatum, cbor::decode::Error> {
-        let mut version = PROTOCOL_VERSION_10;
-        cbor::from_cbor_no_leftovers_with(bytes, &mut version)
+        let version = PROTOCOL_VERSION_10;
+        cbor::from_versioned_cbor_no_leftovers(bytes, version)
     }
 }

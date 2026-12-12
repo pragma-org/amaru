@@ -13,15 +13,16 @@
 // limitations under the License.
 
 use crate::{
-    BlockBodyBuilder, Hash, Hasher, Header, Slot,
+    BlockBodyBuilder, Hash, Header, ProtocolVersion, Slot,
     cardano::{era_history::EraHistory, raw_block::RawBlock},
+    cbor,
     size::BLOCK_BODY,
 };
 
-/// The block body as the four CBOR items the header commits to, encoded once.
+/// The block body as the CBOR items the header commits to, encoded once.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BlockBodyParts {
-    pub(crate) encoded: [Vec<u8>; 4],
+    pub(crate) encoded: Vec<Vec<u8>>,
     pub(crate) commitment: BlockBodyCommitment,
 }
 
@@ -46,7 +47,7 @@ pub enum BlockBodyPartsError {
 }
 
 impl BlockBodyParts {
-    pub(crate) fn new(encoded: [Vec<u8>; 4], commitment: BlockBodyCommitment) -> Self {
+    pub(crate) fn new(encoded: Vec<Vec<u8>>, commitment: BlockBodyCommitment) -> Self {
         Self { encoded, commitment }
     }
 
@@ -54,39 +55,38 @@ impl BlockBodyParts {
         self.commitment
     }
 
-    /// Return the encoded body containing no transactions.
+    /// Return an encoded body containing no transactions.
     pub fn empty() -> Self {
-        BlockBodyBuilder::default()
+        BlockBodyBuilder::new(ProtocolVersion::default())
             .finalize()
             .unwrap_or_else(|_| unreachable!("default BlockBodyBuilder can always be finalized"))
             .0
     }
 
-    /// Assemble a network block only when its header commits to these exact body parts.
+    /// Assemble a raw block only when its header commits to these exact body parts.
+    #[expect(clippy::expect_used)]
     pub fn try_into_block(&self, header: &Header, era_history: &EraHistory) -> Result<RawBlock, BlockBodyPartsError> {
         let commitment = self.commitment();
-        if header.body().block_body_hash != commitment.hash || header.body().block_body_size != commitment.size {
+        if header.block_body_hash() != commitment.hash || header.block_body_size() != commitment.size {
             return Err(BlockBodyPartsError::CommitmentMismatch);
         }
 
-        let era_tag = era_history.slot_to_era_tag(Slot::from(header.body().slot))?;
-        let header_bytes = amaru_minicbor_extra::to_cbor(header);
-        let mut out = Vec::with_capacity(3 + header_bytes.len() + commitment.size as usize);
-        out.extend_from_slice(&[0x82, u8::from(era_tag), 0x85]);
+        let era_tag = era_history.slot_to_era_tag(Slot::from(header.body().slot()))?;
+        let header_bytes = cbor::to_cbor_with(header, &mut header.body().protocol_version());
+
+        // The block is a definite array of the header followed by the body items:
+        // four for Conway, three for Dijkstra.
+        let mut out = Vec::with_capacity(self.encoded.len() + header_bytes.len() + commitment.size as usize);
+        minicbor::Encoder::new(&mut out)
+            .array(2)
+            .and_then(|e| e.u8(u8::from(era_tag)))
+            .and_then(|e| e.array(1 + self.encoded.len() as u64))
+            .expect("encoding to a Vec cannot fail");
         out.extend_from_slice(&header_bytes);
+
         for part in &self.encoded {
             out.extend_from_slice(part);
         }
         Ok(RawBlock::from(out.into_boxed_slice()))
     }
-}
-
-/// Hash the four CBOR body components as committed by a Cardano header.
-pub(super) fn hash_body_cbor(components: [&[u8]; 4]) -> Hash<BLOCK_BODY> {
-    let mut concat = [0u8; 4 * BLOCK_BODY];
-    for (i, component) in components.iter().enumerate() {
-        let part = Hasher::<{ 8 * BLOCK_BODY }>::hash(component);
-        concat[i * BLOCK_BODY..(i + 1) * BLOCK_BODY].copy_from_slice(part.as_ref());
-    }
-    Hasher::<{ 8 * BLOCK_BODY }>::hash(&concat)
 }

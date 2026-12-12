@@ -104,8 +104,8 @@ mod tests {
     #[test_case(&[0x82, 0x00, 0x1b, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff] => matches Ok(_)  ; "steps at the ceiling")]
     #[test_case(&[0x82, 0x00, 0x1b, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] => matches Err(_) ; "steps one above the ceiling")]
     fn decode_rejects_units_above_the_int64_ceiling(bytes: &[u8]) -> Result<ExUnits, cbor::decode::Error> {
-        let mut version = PROTOCOL_VERSION_10;
-        cbor::from_cbor_no_leftovers_with(bytes, &mut version)
+        let version = PROTOCOL_VERSION_10;
+        cbor::from_versioned_cbor_no_leftovers(bytes, version)
     }
 
     #[test_case(1, 2, 3 => 6 ; "exact below the ceiling")]

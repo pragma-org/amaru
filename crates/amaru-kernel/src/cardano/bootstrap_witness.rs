@@ -53,7 +53,7 @@ mod tests {
 
     macro_rules! fixture {
         ($hash:literal) => {
-            (include_cbor!(concat!("bootstrap_witnesses/", $hash, ".cbor")), hash!($hash))
+            (include_cbor!(concat!("bootstrap_witnesses/", $hash, ".cbor"), crate::PROTOCOL_VERSION_11), hash!($hash))
         };
     }
 

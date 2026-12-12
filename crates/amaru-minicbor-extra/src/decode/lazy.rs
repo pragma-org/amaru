@@ -104,6 +104,13 @@ impl<'a> LazyDecoder<'a> {
         self.with_decoder(|d| Ok(d.decode()?))
     }
 
+    /// Consume enough bytes to decode the next CBOR element, with a decoding context.
+    ///
+    /// The decoding is retried when more bytes are needed, so each attempt gets its own copy of the context.
+    pub fn decode_with<C: Clone, T: for<'d> cbor::decode::Decode<'d, C>>(&mut self, ctx: &C) -> anyhow::Result<T> {
+        self.with_decoder(|d| Ok(d.decode_with(&mut ctx.clone())?))
+    }
+
     /// Consume the header of the next definite- or indefinite-length CBOR array.
     pub fn begin_array(&mut self) -> anyhow::Result<()> {
         self.with_decoder(|d| {

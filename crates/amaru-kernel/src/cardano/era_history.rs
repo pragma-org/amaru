@@ -1156,7 +1156,7 @@ mod tests {
         //  [[0, 0, 0], [259200000000000000, 259200, 3]],
         //  [[259200000000000000, 259200, 3], [55814400000000000000, 55814400, 646]]]
         let buffer = hex::decode("868283000000830000008283000000830000008283000000830000008283000000830000008283000000831b0398dd06d5c800001a0003f4800382831b0398dd06d5c800001a0003f4800383c2490306949515279000001a0353a900190286").unwrap();
-        let eras: Vec<(EraBound, EraBound)> = cbor::decode(&buffer).unwrap();
+        let eras: Vec<(EraBound, EraBound)> = crate::from_cbor_no_leftovers(&buffer).unwrap();
 
         assert_eq!(eras[5].1.time, Duration::from_secs(55814400));
     }
@@ -1166,8 +1166,8 @@ mod tests {
         // CBOR encoding for
         //   [259200000000000000, 259200, 3]
         let buffer = hex::decode("831b0398dd06d5c800001a0003f48003").unwrap();
-        let bound: EraBound =
-            cbor::decode(&buffer).expect("cannot decode '831b0398dd06d5c800001a0003f48003' as a EraBound");
+        let bound: EraBound = crate::from_cbor_no_leftovers(&buffer)
+            .expect("cannot decode '831b0398dd06d5c800001a0003f48003' as a EraBound");
 
         assert_eq!(bound.time, Duration::from_secs(259200));
     }

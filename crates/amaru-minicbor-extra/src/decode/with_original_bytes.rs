@@ -94,6 +94,14 @@ impl<A> WithOriginalBytes<A> {
         Self { bytes: to_cbor(&value), value }
     }
 
+    /// Same as [`WithOriginalBytes::new`], encoding the value with the given context.
+    pub fn new_with<C>(value: A, ctx: &mut C) -> Self
+    where
+        A: cbor::encode::Encode<C>,
+    {
+        Self { bytes: crate::to_cbor_with(&value, ctx), value }
+    }
+
     /// Returns `true` if the len is null.
     pub fn is_empty(&self) -> bool {
         self.len() == 0

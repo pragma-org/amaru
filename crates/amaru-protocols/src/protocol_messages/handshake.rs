@@ -30,11 +30,11 @@ pub enum RefuseReason {
     Refused(VersionNumber, String),
 }
 
-impl cbor::Encode<()> for RefuseReason {
+impl<C> cbor::Encode<C> for RefuseReason {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        _ctx: &mut (),
+        _ctx: &mut C,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         match self {
             RefuseReason::VersionMismatch(versions) => {
@@ -67,8 +67,8 @@ impl cbor::Encode<()> for RefuseReason {
     }
 }
 
-impl<'b> cbor::Decode<'b, ()> for RefuseReason {
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
+impl<'b, C> cbor::Decode<'b, C> for RefuseReason {
+    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let len = d.array()?;
 
         match d.u16()? {

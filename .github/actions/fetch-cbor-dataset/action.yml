@@ -1,6 +1,6 @@
 name: fetch-cbor-dataset
 
-description: Download the Conway CBOR conformance corpus and fail if it did not land
+description: Download the Conway and Dijkstra CBOR conformance corpora and fail if it did not land
 
 runs:
   using: composite

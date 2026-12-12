@@ -34,7 +34,7 @@ pub fn execute(
     }
 
     let max_value_size = protocol_parameters.max_value_size;
-    let given_val_size = cbor::count_bytes(&output.value);
+    let given_val_size = cbor::count_bytes_with(&output.value, &mut { protocol_parameters.protocol_version });
 
     // This conversion is safe because max_value_size will never be big enough to cause a problem
     if given_val_size > max_value_size as usize {
@@ -104,8 +104,12 @@ mod tests {
         // The value of output #1 of the preprod transaction 96ae78f7... (block b2c00c16..., epoch
         // 303): 358 assets across 6 policies, one of them holding 324 assets. The network
         // accepted it at exactly maxValueSize=5000 while our the amaru encoding originally returned 5001.
-        let value: Value = amaru_kernel::include_cbor!("phase-one/preprod/b2c00c16/output-1-value.cbor");
-        let ledger_size = count_bytes(&value) as u32;
+        let value: Value = amaru_kernel::include_cbor!(
+            "phase-one/preprod/b2c00c16/output-1-value.cbor",
+            amaru_kernel::PROTOCOL_VERSION_11
+        );
+        let ledger_size =
+            amaru_kernel::cbor::count_bytes_with(&value, &mut { amaru_kernel::protocol_version::DEFAULT }) as u32;
         assert_eq!(ledger_size, 5000, "the ledger-side size must be 5000 bytes");
 
         let output = output_with(value);

@@ -75,11 +75,11 @@ impl HeaderContent {
     }
 }
 
-impl cbor::Encode<()> for Message {
+impl<C> cbor::Encode<C> for Message {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        _ctx: &mut (),
+        _ctx: &mut C,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         match self {
             Message::RequestNext(n) => {
@@ -131,8 +131,8 @@ impl cbor::Encode<()> for Message {
     }
 }
 
-impl<'b> cbor::Decode<'b, ()> for Message {
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
+impl<'b, C> cbor::Decode<'b, C> for Message {
+    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let len = d.array()?;
         let label = d.u16()?;
 
@@ -182,8 +182,8 @@ impl<'b> cbor::Decode<'b, ()> for Message {
     }
 }
 
-impl<'b> cbor::Decode<'b, ()> for HeaderContent {
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
+impl<'b, C> cbor::Decode<'b, C> for HeaderContent {
+    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let len = d.array()?;
         let variant = EraName::from_header_variant(d.u8()?).map_err(cbor::decode::Error::custom)?;
 
@@ -224,11 +224,11 @@ impl<'b> cbor::Decode<'b, ()> for HeaderContent {
     }
 }
 
-impl cbor::Encode<()> for HeaderContent {
+impl<C> cbor::Encode<C> for HeaderContent {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        _ctx: &mut (),
+        _ctx: &mut C,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(2)?;
         e.u8(self.variant.header_variant())?;

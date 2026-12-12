@@ -67,7 +67,7 @@ impl MempoolWorld {
         let ledger_tip = self.ledger_tip.clone();
         let validator: ResourceTxValidation =
             Arc::new(move |tx: Transaction, _previous: Arc<Vec<VolatileFragment>>| {
-                if tx.is_expected_valid && tx.body.validity_interval().includes(ledger_tip.lock().slot()) {
+                if tx.is_expected_valid() && tx.body().validity_interval().includes(ledger_tip.lock().slot()) {
                     Ok(VolatileFragment::default())
                 } else {
                     Err(TransactionValidationError::from(anyhow::anyhow!("transaction rejected by test validator")))
@@ -107,9 +107,7 @@ fn world_mempool_rejects_invalid_and_duplicate_transactions() {
     test.validate_expected_validity();
 
     let valid = create_transaction(0);
-    let mut invalid = create_transaction(1).into_inner();
-    invalid.is_expected_valid = false;
-    let invalid = invalid.into();
+    let invalid = create_transaction(1).into_inner().set_is_expected_valid(false).into();
 
     test.insert_batch(vec![valid.clone(), invalid, valid]);
 
@@ -179,7 +177,7 @@ fn world_mempool_revalidation_evicts_expired_transactions() {
     test.validate_expected_validity();
 
     let mut tx = create_transaction(6).into_inner();
-    tx.body.validity_interval_end = Some(Slot::from(10));
+    tx.body_mut().validity_interval_end = Some(Slot::from(10));
     test.insert_batch(vec![WithOriginalBytes::from(tx)]);
 
     let tip = Point::Specific(Slot::from(10), Hash::new([2; 32]), 1.into());

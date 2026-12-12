@@ -91,7 +91,8 @@ fn sign_transaction(
 ) -> anyhow::Result<Vec<u8>> {
     anyhow::ensure!(!keys.is_empty(), "at least one signing key is required");
     let witnesses = transaction
-        .witnesses
+        .witnesses()
+        .into_inner()
         .verification_key_witness
         .iter()
         .flat_map(|witnesses| witnesses.iter().cloned())
@@ -175,7 +176,7 @@ mod tests {
         let original: Transaction = cbor::from_cbor_no_leftovers_with(&bytes, &mut ctx).unwrap();
         let decoded: Transaction = cbor::from_cbor_no_leftovers_with(&signed, &mut ctx).unwrap();
         assert_eq!(decoded.tx_id(), original.tx_id());
-        assert_eq!(decoded.witnesses.verification_key_witness.as_ref().unwrap().len(), 1);
+        assert_eq!(decoded.witnesses().into_inner().verification_key_witness.as_ref().unwrap().len(), 1);
         assert!(args().run().is_err());
         assert_eq!(fs::read(&output).unwrap(), signed);
         assert_eq!(fs::read(&transaction).unwrap(), bytes);

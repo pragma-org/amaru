@@ -217,7 +217,7 @@ pub fn prepare_block<'block>(
     context: &mut impl PreparationContext<'block>,
     block: &'block MintedBlock<'_>,
 ) {
-    block.transaction_bodies.iter().for_each(|transaction| {
+    block.transaction_bodies().iter().for_each(|transaction| {
         let inputs = transaction.inputs.iter();
 
         let collaterals = transaction

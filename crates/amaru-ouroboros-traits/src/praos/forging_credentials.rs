@@ -13,8 +13,9 @@
 // limitations under the License.
 
 use amaru_kernel::{
-    Hash, Hasher, HeaderBody, HeaderHash, KesPeriod, KesPeriodError, KesSignature, OperationalCert, PoolId,
-    ProtocolVersion, Slot, VerificationKey, VrfCert, size::POOL_COLD_KEY, to_cbor, vrf,
+    ConwayHeaderBody, DijkstraHeaderBody, Hash, Hasher, HeaderBody, HeaderHash, HeaderVersionInfo, KesPeriod,
+    KesPeriodError, KesSignature, OperationalCert, PoolId, ProtocolVersion, Slot, VerificationKey, VrfCert,
+    protocol_version::PROTOCOL_VERSION_12, size::POOL_COLD_KEY, to_cbor, vrf,
 };
 use thiserror::Error;
 
@@ -46,7 +47,11 @@ pub struct HeaderDraft {
 impl HeaderDraft {
     /// Header body for `self` plus the producer's public issuer fields.
     pub fn body(self, issuer: &IssuerFields) -> HeaderBody {
-        HeaderBody {
+        if self.protocol_version >= PROTOCOL_VERSION_12 { self.dijkstra_body(issuer) } else { self.conway_body(issuer) }
+    }
+
+    fn conway_body(self, issuer: &IssuerFields) -> HeaderBody {
+        HeaderBody::Conway(ConwayHeaderBody {
             block_number: self.block_number,
             slot: u64::from(self.slot),
             prev_hash: self.prev_hash,
@@ -57,7 +62,27 @@ impl HeaderDraft {
             block_body_hash: self.block_body_hash,
             operational_cert: issuer.operational_cert.clone(),
             protocol_version: self.protocol_version,
-        }
+        })
+    }
+
+    fn dijkstra_body(self, issuer: &IssuerFields) -> HeaderBody {
+        HeaderBody::Dijkstra(DijkstraHeaderBody {
+            block_number: self.block_number,
+            slot: u64::from(self.slot),
+            prev_hash: self.prev_hash,
+            issuer_verification_key: issuer.issuer_verification_key,
+            vrf_verification_key: issuer.vrf_verification_key,
+            vrf_result: self.vrf_result,
+            block_body_size: self.block_body_size,
+            block_body_hash: self.block_body_hash,
+            operational_cert: issuer.operational_cert.clone(),
+            header_version_info: HeaderVersionInfo {
+                highest_supported_major_version: self.protocol_version.major(),
+                self_reported_software_tag: self.protocol_version.minor(),
+            },
+            block_body_contains_leios_cert: false,
+            eb_references_announcement: None,
+        })
     }
 }
 

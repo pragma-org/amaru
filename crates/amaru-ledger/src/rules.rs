@@ -44,8 +44,9 @@ impl<T: Display> Display for WithPosition<T> {
 
 /// Prepare the context for a whole block of transactions.
 pub fn prepare_block<'a>(context: &mut impl PreparationContext<'a>, block: &'a Block) {
-    debug_span!(ledger::block::PREPARE)
-        .in_scope(|| block.transaction_bodies.iter().for_each(|transaction| prepare_transaction(context, transaction)));
+    debug_span!(ledger::block::PREPARE).in_scope(|| {
+        block.transaction_bodies().iter().for_each(|transaction| prepare_transaction(context, transaction))
+    });
 }
 
 /// Prepare the context for a single transaction.
@@ -257,7 +258,7 @@ pub(crate) mod tests {
     #[test]
     fn prepare_transaction_requires_every_referenced_entity() {
         let bytes = hex::decode(PREPARE_TRANSACTION_BODY).expect("invalid body hex");
-        let transaction: TransactionBody = cbor::decode(&bytes).expect("failed to decode body");
+        let transaction: TransactionBody = amaru_kernel::from_cbor_no_leftovers(&bytes).expect("failed to decode body");
 
         let mut context = DefaultPreparationContext::new();
         prepare_transaction(&mut context, &transaction);
@@ -307,7 +308,8 @@ pub(crate) mod tests {
     }
 
     fn parse_block(bytes: &[u8]) -> Result<Block, cbor::decode::Error> {
-        let (_, block): (u16, Block) = cbor::decode(bytes)?;
-        Ok(block)
+        let network_block: amaru_kernel::cardano::network_block::NetworkBlock =
+            amaru_kernel::from_cbor_no_leftovers(bytes)?;
+        network_block.decode_block()
     }
 }

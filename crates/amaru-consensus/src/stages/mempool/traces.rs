@@ -14,7 +14,7 @@
 
 use std::collections::BTreeSet;
 
-use amaru_kernel::{Block, Point, Slot, TransactionId, cbor};
+use amaru_kernel::{Point, Slot, TransactionId};
 use amaru_metrics::mempool::{
     MempoolMetricEvent, MempoolMetrics, TxEvictedReason, TxInsertionOrigin, TxInsertionResult,
 };
@@ -139,8 +139,8 @@ async fn adopted_block_tx_ids(store: &Store, tip: &Point) -> BTreeSet<Transactio
         Ok(Some(raw)) => raw,
         _ => return BTreeSet::new(),
     };
-    match cbor::decode::<(u16, Block)>(&raw) {
-        Ok((_, block)) => block.transaction_bodies.iter().map(|tx| TransactionId::new(tx.id())).collect(),
+    match raw.decode() {
+        Ok(block) => block.transaction_bodies().iter().map(|tx| TransactionId::new(tx.id())).collect(),
         Err(_) => BTreeSet::new(),
     }
 }

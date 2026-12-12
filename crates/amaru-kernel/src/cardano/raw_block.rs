@@ -80,13 +80,13 @@ impl RawBlock {
     /// Decode the inner Block by first decoding the raw bytes as a NetworkBlock (which contains the
     /// era tag), then by decoding the Block.
     pub fn decode(&self) -> Result<Block, decode::Error> {
-        let network_block: NetworkBlock = minicbor::decode(&self.0)?;
+        let network_block: NetworkBlock = minicbor::decode_with(&self.0, &mut { crate::protocol_version::DEFAULT })?;
         network_block.decode_block()
     }
 
     /// Decode only the header from the stored network-block bytes.
     pub fn decode_header(&self) -> Result<crate::Header, decode::Error> {
-        let network_block: NetworkBlock = minicbor::decode(&self.0)?;
+        let network_block: NetworkBlock = minicbor::decode_with(&self.0, &mut { crate::protocol_version::DEFAULT })?;
         network_block.decode_header()
     }
 }

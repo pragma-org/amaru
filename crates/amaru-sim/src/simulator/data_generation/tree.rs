@@ -283,13 +283,13 @@ mod tests {
     fn test_pretty_print() {
         let tree = generate_headers_tree(45, 4);
         let expected = r#"
-Header { hash: "bf0a0df5229c73815bfd5445ec687fcc7ada83c8d205227dc79d9815ddb29cda", slot: 1, height: 1, parent: None }
-    └── Header { hash: "1e25b4ae5f1db94deb917061ef0632fec0b0ae3f7f229c51d5cb8ce12130da20", slot: 2, height: 2, parent: Some("bf0a0df5229c73815bfd5445ec687fcc7ada83c8d205227dc79d9815ddb29cda") }
-        ├── Header { hash: "d295091521c7a2ee1834cf0427fdfc21c18117d4480684be3073eed4fa16a5c0", slot: 3, height: 3, parent: Some("1e25b4ae5f1db94deb917061ef0632fec0b0ae3f7f229c51d5cb8ce12130da20") }
-        │   ├── Header { hash: "16f8c5dea1c70546782b45114ca2069711b778cff15a7fb413893dc838b3b144", slot: 4, height: 4, parent: Some("d295091521c7a2ee1834cf0427fdfc21c18117d4480684be3073eed4fa16a5c0") }
-        │   └── Header { hash: "c2cd14b736e51a1563d486fd9a1b03d9d74895b0cd746cb0efced1571b3237b8", slot: 4, height: 4, parent: Some("d295091521c7a2ee1834cf0427fdfc21c18117d4480684be3073eed4fa16a5c0") }
-        └── Header { hash: "c4e6395dbb415b9a16cee9146113d04619b10a8acd7368cf864a19b0b6724f12", slot: 3, height: 3, parent: Some("1e25b4ae5f1db94deb917061ef0632fec0b0ae3f7f229c51d5cb8ce12130da20") }
-            └── Header { hash: "cb62f3d7c0295c384e1f11e7ef1cc9f8e4f9b7b000f9bf8219f9132961f85dac", slot: 4, height: 4, parent: Some("c4e6395dbb415b9a16cee9146113d04619b10a8acd7368cf864a19b0b6724f12") }
+Header { hash: "963d261ac8423a46514b3d8dc993faeaa6508387b57fdee221dc08be0723ef4c", slot: 1, height: 1, parent: None }
+    └── Header { hash: "c776fd8ac6e7edbb506818375668af1e250c67b618df53f1beb9a474f2765475", slot: 2, height: 2, parent: Some("963d261ac8423a46514b3d8dc993faeaa6508387b57fdee221dc08be0723ef4c") }
+        ├── Header { hash: "856d6265b673f904a99e2c94a4759f195fa539ee1f2e8927dafc48ae06ae6843", slot: 3, height: 3, parent: Some("c776fd8ac6e7edbb506818375668af1e250c67b618df53f1beb9a474f2765475") }
+        │   ├── Header { hash: "7e593c329e28ceaf7a083dd19281d4c7690a5db8bd935fcf0e5c0184468d73bb", slot: 4, height: 4, parent: Some("856d6265b673f904a99e2c94a4759f195fa539ee1f2e8927dafc48ae06ae6843") }
+        │   └── Header { hash: "20820de3fe13f2041f2779bacec3ca7c9733eeda2cf8f32fccffe7d3f67d209e", slot: 4, height: 4, parent: Some("856d6265b673f904a99e2c94a4759f195fa539ee1f2e8927dafc48ae06ae6843") }
+        └── Header { hash: "2764b669859931a7b07667370c543ff1fb59c143cdfd0c6557c30308751db4a2", slot: 3, height: 3, parent: Some("c776fd8ac6e7edbb506818375668af1e250c67b618df53f1beb9a474f2765475") }
+            └── Header { hash: "f42ee93c53d0c0f8f624ac429ba34f6bab1b3a633d30ffa197f08c0dde51d4a1", slot: 4, height: 4, parent: Some("2764b669859931a7b07667370c543ff1fb59c143cdfd0c6557c30308751db4a2") }
 "#;
         assert_eq!(format!("\n{tree:?}"), expected, "\n{}{}", &tree.pretty_print_debug(), expected);
     }

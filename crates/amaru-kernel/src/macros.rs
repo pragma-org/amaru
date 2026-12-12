@@ -87,8 +87,14 @@ macro_rules! hash {
 /// Like 'include_cbor!', but do not panic when failing to decode. Return a Result instead.
 #[macro_export]
 macro_rules! try_include_cbor {
+    ($filepath:expr, $protocol_version:expr) => {
+        $crate::from_versioned_cbor_no_leftovers(
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/", $filepath,)),
+            $protocol_version,
+        )
+    };
     ($filepath:expr) => {
-        $crate::cbor::decode(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/", $filepath,)))
+        $crate::try_include_cbor!($filepath, $crate::protocol_version::DEFAULT)
     };
 }
 
@@ -96,6 +102,9 @@ macro_rules! try_include_cbor {
 /// project's tests/data folder, relative to the project's Cargo.toml.
 #[macro_export]
 macro_rules! include_cbor {
+    ($filepath:expr, $protocol_version:expr) => {
+        $crate::try_include_cbor!($filepath, $protocol_version).expect(concat!("invalid cbor file: ", $filepath))
+    };
     ($filepath:expr) => {
         $crate::try_include_cbor!($filepath).expect(concat!("invalid cbor file: ", $filepath))
     };

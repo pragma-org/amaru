@@ -40,9 +40,9 @@ impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for PoolCertificates {
 }
 
 impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for PoolCertificates {
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let mut certificates = Vec::new();
-        for item in &mut d.array_iter()? {
+        for item in &mut d.array_iter_with(ctx)? {
             certificates.push(item?);
         }
         Ok(Self(certificates))
