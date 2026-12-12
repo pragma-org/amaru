@@ -41,9 +41,8 @@ use tokio::runtime::{Handle, Runtime};
 use super::{NewTip, TrackPeers, TrackPeersMsg, stage};
 use crate::{
     effects::{
-        MaxStakeEpochEffect, RequestPoolSummariesEffect, ResourceBlockValidation, ResourceConsensusParameters,
-        ResourceEraHistory, ResourceHasStakePools, ResourcePoolSummaries, TipEffect, ValidateHeaderEffect,
-        VolatileTipEffect,
+        MaxStakeEpochEffect, ResourceBlockValidation, ResourceConsensusParameters, ResourceEraHistory,
+        ResourceHasStakePools, ResourcePoolSummaries, TipEffect, ValidateHeaderEffect, VolatileTipEffect,
     },
     stages::{
         peer_selection::PeerSelectionMsg,
@@ -270,7 +269,6 @@ fn register_guards() -> DeserializerGuards {
         amaru_pure_stage::register_effect_deserializer::<TipEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<VolatileTipEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<MaxStakeEpochEffect>().boxed(),
-        amaru_pure_stage::register_effect_deserializer::<RequestPoolSummariesEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<GetBestChainTipEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<crate::effects::QueryConsensusModeEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<crate::performance::SyncAdoptionPaceEffect>().boxed(),

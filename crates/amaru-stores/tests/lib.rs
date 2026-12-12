@@ -16,7 +16,6 @@ mod bootstrap_dormant_epochs;
 mod helpers;
 mod mock_store;
 mod rollback;
-mod stake_distribution_request;
 mod stake_summary;
 mod startup;
 mod switch_to_fork;

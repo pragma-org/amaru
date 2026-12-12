@@ -53,8 +53,6 @@ where
     computed: bool,
     /// Full distribution needed for ratification while its epoch transition can still roll back.
     stake_distribution: Option<Arc<StakeDistribution>>,
-    /// The epoch of a header that waits for pool summaries.
-    pool_summaries_request: Option<Epoch>,
     /// The pool summaries created from the two most recent stake distributions.
     pool_summaries: LatestPoolSummaries,
     /// Observer of snapshot events.
@@ -68,7 +66,6 @@ impl<HS: HistoricalStores> fmt::Debug for LatestSnapshot<HS> {
             .field("snapshot_epoch", &self.snapshot_epoch)
             .field("tasks", &self.background_task)
             .field("computed", &self.computed)
-            .field("pool_summaries_request", &self.pool_summaries_request)
             .finish()
     }
 }
@@ -98,7 +95,6 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
             era_history,
             snapshots,
             stake_distribution: Some(Arc::new(initial_stake_distribution)),
-            pool_summaries_request: None,
             pool_summaries,
             observer,
         }
@@ -212,25 +208,11 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
         self.background_task.cancel();
     }
 
-    /// Keep track of a request to get pool summaries in order to verify a header at slot
-    /// `slot`. This can force the decision to take a snapshot, see [`Self::must_take_new_snapshot_at`].
-    pub fn request_pool_summaries(&mut self, slot: Slot) {
-        if let Ok(epoch) = self.era_history.slot_to_epoch_unchecked_horizon(slot) {
-            self.pool_summaries_request = self.pool_summaries_request.max(Some(epoch));
-        }
-    }
-
     /// Tell the ledger state if a new snapshot must be taken, depending on the ledger tip.
-    /// This is the case if:
     ///
-    ///  - We are 3·k/f slots or more into the epoch of the tip.
-    ///  - When a header of the next epoch waits for its stake distribution, and the ledger tip is
-    ///    not yet in the stability window. This would be the case for a very sparse chain and in
-    ///    that case we want to force a snapshot in order to be able to validate the headers for the
-    ///    next epoch.
+    /// This is the case once we are 3·k/f slots or more into the epoch of the tip.
     pub fn must_take_new_snapshot_at(&self, tip_slot: Slot) -> bool {
-        let Ok(tip_epoch) = self.era_history.slot_to_epoch_unchecked_horizon(tip_slot) else { return false };
-        self.era_history.is_stable(tip_slot) || self.pool_summaries_request == Some(tip_epoch + 1)
+        self.era_history.is_stable(tip_slot)
     }
 
     #[cfg(test)]
@@ -276,10 +258,6 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
 
         // A new snapshot has been taken, prune the snapshots that aren't necessary anymore.
         self.snapshots.prune(self.computation_epoch() - MIN_LEDGER_SNAPSHOTS)?;
-
-        // The consensus validates headers in order, so a request is for the first header that
-        // needs a stake distribution not computed yet: this snapshot gives that distribution.
-        self.pool_summaries_request = None;
         Ok(())
     }
 
@@ -384,60 +362,6 @@ mod tests {
         let latest = latest_snapshot(E);
         assert!(!latest.must_take_new_snapshot_at(first_slot_of(E)), "the tip is before the stability window");
         assert!(latest.must_take_new_snapshot_at(stable_slot_of(E)), "the tip is 3·k/f slots or more into its epoch");
-    }
-
-    #[test]
-    fn a_request_for_the_next_epoch_forces_the_creation_of_a_new_snapshot() {
-        // The tip entered E, and the transition E-1 -> E is not yet flushed: the latest snapshot is E-2.
-        let mut latest = latest_snapshot(E - 1);
-        let tip = first_slot_of(E);
-        assert!(!latest.must_take_new_snapshot_at(tip), "not in stability window yet");
-
-        // A header of E+1 needs the stake distribution of E-1.
-        latest.request_pool_summaries(first_slot_of(E + 1));
-
-        // In this case we must take a snapshot even if the ledger tip hasn't moved because the
-        // header slot proves that we are way past the stability window and we are going to require
-        // a snapshot of E - 1 to validate the header, even if that snapshot is not fully stable.
-        assert!(latest.must_take_new_snapshot_at(tip));
-    }
-
-    #[test]
-    fn a_stake_distribution_request_forces_a_snapshot_when_the_tip_is_in_the_epoch_before_the_header() {
-        // This case tests a particularly sparse chain where no blocks might arrive
-        // for almost two epochs.
-        let mut latest = latest_snapshot(E);
-        assert!(!latest.must_take_new_snapshot_at(first_slot_of(E)), "there is no request");
-
-        // A header of E+2 waits for its stake distribution.
-        latest.request_pool_summaries(first_slot_of(E + 2));
-        assert!(!latest.must_take_new_snapshot_at(first_slot_of(E)), "the tip is too early: no snapshot");
-        assert!(
-            latest.must_take_new_snapshot_at(first_slot_of(E + 1)),
-            "now we are in the epoch before the one requested for the header: time to take a snapshot"
-        );
-    }
-
-    #[test]
-    fn the_latest_requested_epoch_remains() {
-        let mut latest = latest_snapshot(E);
-
-        latest.request_pool_summaries(first_slot_of(E + 2));
-        latest.request_pool_summaries(first_slot_of(E + 1));
-        assert!(!latest.must_take_new_snapshot_at(first_slot_of(E)), "the request for E+1 did not replace E+2");
-        assert!(latest.must_take_new_snapshot_at(first_slot_of(E + 1)));
-    }
-
-    #[test]
-    fn a_new_snapshot_clears_the_stake_distribution_request() {
-        let mut latest = latest_snapshot(E);
-        // A header of E+2 needs the stake distribution of E, which comes from the snapshot of E.
-        latest.request_pool_summaries(first_slot_of(E + 2));
-        let tip = first_slot_of(E + 1);
-        assert!(latest.must_take_new_snapshot_at(tip));
-
-        latest.set_final(E, &PREPROD_DEFAULT_PROTOCOL_PARAMETERS).unwrap();
-        assert!(!latest.must_take_new_snapshot_at(tip), "the snapshot gives the distribution for the header");
     }
 
     #[test]

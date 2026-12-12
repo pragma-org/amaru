@@ -118,10 +118,6 @@ pub(crate) async fn mithril_block_source(
     {
         match error.as_invalid_header().and_then(|source| source.missing_stake_distribution()) {
             Some(_) => {
-                // This block is the next one for the ledger. If its epoch has no block after the
-                // stability window, let the ledger check if its slot can start the computation
-                // of the stake distribution.
-                Ledger::new(eff.clone()).request_pool_summaries(point.slot_or_default()).await;
                 eff.schedule_after(MithrilInput::Block(raw), LEDGER_RECHECK_INTERVAL).await;
             }
             None => eff.send(&state.events, MithrilBlockEvent::Failed(point, error.to_string())).await,

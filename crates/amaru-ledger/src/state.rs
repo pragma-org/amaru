@@ -587,28 +587,6 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         Ok(())
     }
 
-    /// Prepare the stake distribution that a header at `slot` waits for. The headers of an epoch
-    /// use the distribution that the ledger computes during the epoch before.
-    ///
-    /// Usually the computation starts with the snapshot, once k blocks follow the epoch boundary,
-    /// or with a block past the stability window. On a sparse chain, no such block exists, and
-    /// the header keeps waiting. This request then takes the snapshot and starts the computation
-    /// as soon as the tip is in the epoch before `slot`:
-    ///
-    /// ```text
-    ///       epoch e−1         ╎      epoch e           ╎    epoch e+1
-    ///     ------------------- ╎ ---------------------- ╎ ----------------
-    ///     tip: the request    ╎ tip: the computation   ╎ header at `slot`
-    ///     waits               ╎ starts                 ╎
-    /// ```
-    ///
-    /// The ledger keeps the request, and tries again after each block, until the tip reaches the
-    /// epoch of `slot`: the header was then validated, because its block was applied.
-    pub fn request_pool_summaries(&mut self, slot: Slot) -> Result<(), StateError> {
-        self.latest_snapshot.request_pool_summaries(slot);
-        self.try_take_snapshot(self.tip().slot_or_default())
-    }
-
     /// Push a next state into the ledger volatile storage. Once the volatile is full (i.e. filled
     /// with `k` state updates); a push will yield a stable state to apply. Otherwise, this simply
     /// fills the volatile.
