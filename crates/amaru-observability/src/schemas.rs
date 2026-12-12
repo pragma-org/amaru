@@ -3399,6 +3399,12 @@ define_schemas! {
                     required error: String
                     required pause_ms: u64
                 }
+                /// The accept loop stopped because the listening socket is unusable
+                public event ACCEPT_LOOP_FAILED {
+                    levels: error
+                    required local: String
+                    required error: String
+                }
                 /// The accept loop terminated because the channel to accept closed
                 public event ACCEPT_LOOP_STOPPED {
                     levels: info

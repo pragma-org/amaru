@@ -172,11 +172,9 @@ impl ExternalEffectAPI for AcceptEffect {
 fn accept_error(error: &std::io::Error) -> AcceptError {
     #[expect(clippy::wildcard_enum_match_arm)]
     match error.kind() {
-        // The client of the pending connection went away before it was taken, e.g. reset right
-        // after connecting: only that connection is lost, not the listener.
-        ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset | ErrorKind::NotConnected => {
-            AcceptError::ConnectionAborted
-        }
+        // The client went away before its connection was set up: on Linux a connection reset while
+        // queued is still accepted, and reading its peer address then fails with ENOTCONN.
+        ErrorKind::ConnectionAborted | ErrorKind::NotConnected => AcceptError::ConnectionAborted,
         other => AcceptError::Other(format!("{other}")),
     }
 }
@@ -472,7 +470,7 @@ mod tests {
 
     #[test]
     fn accept_error_keeps_the_listener_for_a_client_that_went_away() {
-        for kind in [ErrorKind::ConnectionAborted, ErrorKind::ConnectionReset, ErrorKind::NotConnected] {
+        for kind in [ErrorKind::ConnectionAborted, ErrorKind::NotConnected] {
             assert_eq!(accept_error(&Error::from(kind)), AcceptError::ConnectionAborted, "{kind:?}");
         }
         assert_eq!(

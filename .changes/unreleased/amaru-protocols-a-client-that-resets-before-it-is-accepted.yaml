@@ -1,0 +1,6 @@
+kind: Fixed
+body: a client that resets its connection before it is accepted no longer makes the node log an error and restart its listener; connection attempts arriving while the listener was being rebound were refused.
+time: 2026-12-12T05:00:21.000000+01:00
+custom:
+    Area: amaru-protocols
+    Issues: "1619"

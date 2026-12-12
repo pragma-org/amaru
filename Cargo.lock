@@ -461,6 +461,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "hickory-resolver",
+ "libc",
  "parking_lot 0.13.0",
  "socket2 0.6.5",
  "thiserror 2.0.21",

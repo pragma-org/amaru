@@ -7999,6 +7999,31 @@
         "info"
       ]
     },
+    "amaru::network::connection::ACCEPT_LOOP_FAILED": {
+      "type": "object",
+      "properties": {
+        "local": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "local",
+        "error"
+      ],
+      "optional": [],
+      "additionalProperties": false,
+      "name": "accept_loop_failed",
+      "kind": "event",
+      "target": "amaru::network::connection",
+      "description": "The accept loop stopped because the listening socket is unusable",
+      "public": true,
+      "levels": [
+        "error"
+      ]
+    },
     "amaru::network::connection::ACCEPT_LOOP_STOPPED": {
       "type": "object",
       "properties": {

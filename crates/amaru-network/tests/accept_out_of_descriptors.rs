@@ -14,35 +14,17 @@
 
 //! A listener keeps accepting after its accept failed for lack of file descriptors (EMFILE).
 //!
-//! The test runs itself again in a child process with a low descriptor limit, so filling the
-//! descriptor table does not affect other tests.
+//! This test binary holds only this test, so lowering its descriptor limit affects no other test.
 #![cfg(unix)]
 
-use std::{net::SocketAddr, process::Command, time::Duration};
+use std::{net::SocketAddr, time::Duration};
 
 use amaru_network::connection::TokioConnections;
 use amaru_ouroboros::ConnectionProvider;
 
-const CHILD: &str = "AMARU_NETWORK_ACCEPT_OUT_OF_DESCRIPTORS_CHILD";
-const TEST: &str = "listener_accepts_again_after_running_out_of_descriptors";
-
-#[test]
-fn listener_accepts_again_after_running_out_of_descriptors() -> anyhow::Result<()> {
-    if std::env::var_os(CHILD).is_some() {
-        return tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(child());
-    }
-    let status = Command::new("sh")
-        .arg("-c")
-        .arg(r#"ulimit -n 256 && exec "$0" --exact "$1" --nocapture"#)
-        .arg(std::env::current_exe()?)
-        .arg(TEST)
-        .env(CHILD, "1")
-        .status()?;
-    assert!(status.success(), "child test failed: {status}");
-    Ok(())
-}
-
-async fn child() -> anyhow::Result<()> {
+#[tokio::test(flavor = "multi_thread")]
+async fn listener_accepts_again_after_running_out_of_descriptors() -> anyhow::Result<()> {
+    lower_descriptor_limit(256)?;
     let connections = TokioConnections::new(1024);
     let addr = connections.listen(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
 
@@ -64,5 +46,19 @@ async fn child() -> anyhow::Result<()> {
         accepted.push(SocketAddr::from(peer));
     }
     assert!(accepted.contains(&second.local_addr()?), "{accepted:?}");
+    Ok(())
+}
+
+fn lower_descriptor_limit(soft: libc::rlim_t) -> std::io::Result<()> {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: `limit` is a valid, writable `rlimit`.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    limit.rlim_cur = soft.min(limit.rlim_max);
+    // SAFETY: `limit` is a valid `rlimit`.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
     Ok(())
 }
