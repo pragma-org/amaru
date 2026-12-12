@@ -53,9 +53,6 @@ pub struct InvalidBlock {
 pub enum ForkSwitchOutcome {
     /// Every fork block was applied; the ledger tip is the fork tip.
     Completed { metrics: LedgerMetrics },
-    /// A block failed to apply but the applied prefix was kept because it already beats the chain
-    /// it replaced; `applied_tip` is the first actual ledger tip after the switch.
-    Partial { applied_tip: Point, metrics: LedgerMetrics, failure: InvalidBlock },
     /// A block failed to apply and the ledger fully restored its pre-switch state.
     Failed { failure: InvalidBlock },
 }

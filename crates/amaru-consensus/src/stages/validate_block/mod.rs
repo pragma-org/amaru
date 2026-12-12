@@ -52,11 +52,7 @@ use crate::{
 /// - Otherwise: ask the ledger to switch to the fork ending at `msg.tip` (`Ledger::switch_to_fork`,
 ///   a `SwitchToForkEffect`) and route its `ForkSwitchOutcome`:
 ///   - `Completed`: same signals as a successful extension.
-///   - `Partial { applied_tip, failure, .. }`: the ledger kept the fork's valid prefix; signal `applied_tip`
-///     as a successful extension (metrics, results, adopt, `current = applied_tip`), then send
-///     `...Result(failure.tip, false)` + `Validation { valid: false, ... }` for the failing block. No result
-///     is sent for `msg.tip` itself: select_chain condemns descendants of an invalid block transitively.
-///   - `RolledBack { failure }`: the ledger restored its pre-switch state; send
+///   - `Failed { failure }`: the ledger restored its pre-switch state; send
 ///     `...Result(failure.tip, false)` + `Validation { valid: false, ... }` (the failing block may differ
 ///     from `msg.tip`).
 ///
@@ -265,21 +261,6 @@ pub async fn stage(mut state: ValidateBlock, msg: ValidateBlockMsg, eff: Effects
             match result {
                 ForkSwitchOutcome::Completed { metrics } => {
                     state.completed(tip, &eff, metrics, &root_trace_context).await
-                }
-                ForkSwitchOutcome::Partial { metrics, applied_tip, failure } => {
-                    // mark blocks up to applied_tip as valid
-                    state.completed(applied_tip, &eff, metrics, &root_trace_context).await;
-                    // marks blocks from failure.tip as invalid and sends the appropriate signals to other stages
-                    state
-                        .error(
-                            msg,
-                            failure.tip,
-                            &eff,
-                            &failure.reason,
-                            "fork switch partially applied",
-                            &root_trace_context,
-                        )
-                        .await;
                 }
                 ForkSwitchOutcome::Failed { failure } => {
                     state

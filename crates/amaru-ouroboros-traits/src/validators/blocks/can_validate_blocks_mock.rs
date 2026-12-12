@@ -40,8 +40,6 @@ struct MockBlockValidatorInner {
     validate_fails: BTreeSet<Point>,
     /// If set, roll_forward_block will return Err(...) for these points.
     ledger_fails: BTreeSet<Point>,
-    /// If set, switch_to_fork to this point reports a partial switch: (applied_tip, failing block).
-    partial_switches: BTreeMap<Point, (Point, Point)>,
     /// If set, switch_to_fork to this point is rolled back, blaming the given block.
     rolled_back_switches: BTreeMap<Point, Point>,
 }
@@ -85,7 +83,6 @@ impl MockBlockValidator {
                 rollback_fails: false,
                 validate_fails: BTreeSet::default(),
                 ledger_fails: BTreeSet::default(),
-                partial_switches: BTreeMap::default(),
                 rolled_back_switches: BTreeMap::default(),
             }),
         }
@@ -113,11 +110,6 @@ impl MockBlockValidator {
 
     pub fn with_tip(&self, tip: Point) -> &Self {
         self.inner.lock().tip = tip;
-        self
-    }
-
-    pub fn with_partial_switch(&self, to: Point, applied_tip: Point, failed: Point) -> &Self {
-        self.inner.lock().partial_switches.insert(to, (applied_tip, failed));
         self
     }
 
@@ -171,17 +163,6 @@ impl CanValidateBlocks for MockBlockValidator {
         // A rolled back switch restores the pre-switch state: nothing to mutate.
         if let Some(failed) = inner.rolled_back_switches.get(to).copied() {
             return Ok(ForkSwitchOutcome::Failed { failure: invalid_block(failed) });
-        }
-
-        // A partial switch stops at `applied_tip`: the prefix stays applied.
-        if let Some((applied_tip, failed)) = inner.partial_switches.get(to).copied() {
-            inner.rollback_to(fork_point);
-            inner.apply(applied_tip);
-            return Ok(ForkSwitchOutcome::Partial {
-                applied_tip,
-                metrics: Default::default(),
-                failure: invalid_block(failed),
-            });
         }
 
         if inner.validate_fails.contains(to) {

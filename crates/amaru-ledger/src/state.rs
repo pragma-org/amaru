@@ -12,62 +12,53 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{
-    borrow::Cow,
-    cmp::max,
-    collections::BTreeSet,
-    mem,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread::JoinHandle,
-    time::{Duration, Instant},
-};
+use std::{borrow::Cow, cmp::max, collections::BTreeSet, sync::Arc, time::Instant};
 
 use amaru_kernel::{
     Block, Epoch, EraHistory, EraHistoryError, GlobalParameters, Hash, Hasher, IsHeader, NetworkName, Point, PoolId,
     ProtocolParameters, ProtocolVersionTooOld, Slot, Transaction, TransactionId, TransactionPointer, protocol_version,
-    size::SCRIPT, utils::string::display_collection,
+    size::SCRIPT,
 };
 use amaru_metrics::ledger::LedgerMetrics;
-use amaru_observability::{
-    debug_span, error_record, info, info_record, info_span, trace, trace_record, warn, warn_record,
-};
-use amaru_ouroboros_traits::{ForkSwitchOutcome, InvalidBlock, PoolSummaries, ValidationMode};
+use amaru_observability::{debug_span, error_record, info, info_record, info_span, trace, trace_record, warn};
+use amaru_ouroboros_traits::{ForkSwitchOutcome, InvalidBlock, ValidationMode, has_stake_distribution::PoolSummaries};
 use amaru_uplc::arena_pool::ArenaPool;
-use num::CheckedSub;
 use thiserror::Error;
 use tracing::Span;
 
 use crate::{
+    StakeDistribution,
     context::{ContextHydratationError, DefaultPreparationContext, DefaultValidationContext, UnresolvedInputPolicy},
     epoch_transition::{
         Computed, Effective, GovernanceActivity, GovernanceUpdates, PoolsEpochTransitionUpdates, Rewards,
     },
     governance::ratification::RatificationContext,
-    observers::LedgerObservers,
+    observers::{BlockObserver, LedgerObservers},
     rules::{
         self,
         block::{BlockValidation, TransactionInvalid},
     },
     startup::{StartupContext, StartupHook},
-    state::volatile::{
-        AnchoredVolatileFragment, GovernanceActivityReset, StoreUpdate, VolatileDB, VolatileFragment, VolatileMempool,
-        VolatileSequence, VolatileView,
+    state::{
+        tasks::compute_stake_distribution::load_initial_stake_distribution,
+        volatile::{
+            AnchoredVolatileFragment, GovernanceActivityReset, StoreUpdate, UtxoDiff, VolatileDB, VolatileFragment,
+            VolatileMempool, VolatileSequence, VolatileView,
+        },
     },
-    store::{HistoricalStores, ReadStore, Snapshot, Store, StoreError, TransactionalContext},
-    summary::{
-        governance::{self, GovernanceSummary},
-        rewards::RewardsSummary,
-        stake_distribution::{StakeDistribution, StakeSummary},
-    },
+    store::{HistoricalStores, Store, StoreError, TransactionalContext},
+    summary::governance::{self},
 };
 
+mod latest_snapshot;
+pub mod tasks;
 mod tip_update_emitter;
 pub mod volatile;
 
-use self::tip_update_emitter::TipUpdateEmitter;
+use self::{
+    latest_snapshot::{BeforeRollback, LatestSnapshot},
+    tip_update_emitter::TipUpdateEmitter,
+};
 
 /// The minimum number of past (from the current epoch) snapshots required for the ledger to
 /// operate.
@@ -106,10 +97,6 @@ where
     /// be updated but grouped here to avoid dealing with magic values everywhere.
     global_parameters: Arc<GlobalParameters>,
 
-    /// Background computation of rewards and stake distributions.
-    background_computations: Option<JoinHandle<BackgroundTasksResult>>,
-    background_computations_cancelled: Arc<AtomicBool>,
-
     /// The era history for the network this store is related to.
     era_history: Arc<EraHistory>,
 
@@ -117,11 +104,11 @@ where
     /// behavious that are network specifics (e.g. address discriminant).
     network: NetworkName,
 
-    /// Callback invoked whenever a new stake distribution snapshot becomes available.
-    on_stake_dist_updated: Arc<dyn Fn(PoolSummaries) + Send + Sync>,
-
     /// Optional embedder observers (adopted blocks, full ledger stake summaries).
-    observers: LedgerObservers,
+    block_observer: BlockObserver,
+
+    /// The most recent snapshot, with the stake distribution and rewards computation that reads it.
+    latest_snapshot: LatestSnapshot<HS>,
 
     /// A local debounced tip emitter avoid flooding logs with tip updates during sync
     tip_update_emitter: TipUpdateEmitter,
@@ -161,21 +148,16 @@ impl<S: Store, HS: HistoricalStores> State<S, HS> {
     pub fn guardrail_script(&self) -> Option<Hash<SCRIPT>> {
         self.volatile.guardrail_script()
     }
+
+    /// Cancel and join background work. Call only after ledger processing has stopped.
+    pub fn cancel_tasks(&mut self) {
+        self.latest_snapshot.cancel_computations();
+    }
 }
 
 impl<S: Store, HS: HistoricalStores> Drop for State<S, HS> {
     fn drop(&mut self) {
-        self.shutdown_rewards();
-    }
-}
-
-impl<S: Store, HS: HistoricalStores> State<S, HS> {
-    /// Cancel and join background rewards work. Call only after ledger processing has stopped.
-    pub fn shutdown_rewards(&mut self) {
-        self.background_computations_cancelled.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.background_computations.take() {
-            let _ = handle.join();
-        }
+        self.cancel_tasks();
     }
 }
 
@@ -207,7 +189,14 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             on_startup(&StartupContext::new(&stable, epoch, &protocol_parameters, &era_history))?;
         }
 
-        let mut state = Self::new_with(
+        let initial_stake_distribution = load_initial_stake_distribution(
+            network,
+            &snapshots,
+            &era_history,
+            emit_initial_stake_distribution_progress_ticks,
+        )?;
+
+        Self::new_with(
             stable,
             snapshots,
             epoch,
@@ -217,14 +206,10 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             protocol_parameters,
             governance_activity,
             guardrail_script,
+            initial_stake_distribution,
+            observers,
             on_stake_dist_updated,
-        );
-        state.observers = observers;
-
-        state.load_initial_stake_distribution(emit_initial_stake_distribution_progress_ticks)?;
-        state.try_compute_rewards();
-
-        Ok(state)
+        )
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -238,12 +223,29 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         protocol_parameters: ProtocolParameters,
         governance_activity: GovernanceActivity,
         guardrail_script: Option<Hash<SCRIPT>>,
+        initial_stake_distribution: StakeDistribution,
+        observers: LedgerObservers,
         on_stake_dist_updated: impl Fn(PoolSummaries) + Send + Sync + 'static,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, StateError> {
+        let global_parameters = Arc::new(global_parameters);
+        let era_history = Arc::new(era_history);
+        let snapshots = Arc::new(snapshots);
+
+        let latest_snapshot = LatestSnapshot::new(
+            network,
+            global_parameters.clone(),
+            era_history.clone(),
+            snapshots.clone(),
+            protocol_parameters.clone(),
+            initial_stake_distribution,
+            observers.snapshot_observer(),
+            on_stake_dist_updated,
+        );
+
+        let mut state = Self {
             stable,
 
-            snapshots: Arc::new(snapshots),
+            snapshots,
 
             // NOTE: At this point, we always restart from an empty volatile state; which means
             // that there needs to be some form of synchronization between the consensus and the
@@ -257,57 +259,22 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             //     views of the volatile DB on-disk to be able to restore them quickly.
             volatile: VolatileDB::new(epoch, protocol_parameters, governance_activity, guardrail_script),
 
-            global_parameters: Arc::new(global_parameters),
+            global_parameters,
 
-            era_history: Arc::new(era_history),
+            era_history,
 
             network,
 
-            on_stake_dist_updated: Arc::new(on_stake_dist_updated),
+            block_observer: observers.block_observer(),
 
-            observers: LedgerObservers::default(),
-
-            background_computations: None,
-            background_computations_cancelled: Arc::new(AtomicBool::new(false)),
+            latest_snapshot,
 
             tip_update_emitter: TipUpdateEmitter::default(),
-        }
-    }
+        };
 
-    /// Load and publish the stake distribution needed immediately to validate headers in the current epoch.
-    fn load_initial_stake_distribution(&mut self, emit_progress_ticks: bool) -> Result<(), StateError> {
-        let mut pool_summaries = PoolSummaries::default();
+        state.latest_snapshot.start_computations(state.volatile.epoch())?;
 
-        if let Some(epoch_for_leader_schedule) = self.most_recent_snapshot().checked_sub(Epoch::ONE) {
-            info!(ledger::stake_distribution::INITIAL_BEGIN, epoch = epoch_for_leader_schedule);
-
-            let snapshot = self.snapshots.for_epoch(epoch_for_leader_schedule)?;
-
-            let mut printed = Instant::now();
-
-            let stake_distribution =
-                compute_stake_distribution(&snapshot, self.network(), self.era_history(), None, |progress| {
-                    let now = Instant::now();
-                    if emit_progress_ticks && now.saturating_duration_since(printed) > Duration::from_millis(100) {
-                        printed = now;
-                        info!(
-                            ledger::stake_distribution::INITIAL_PROGRESS,
-                            epoch = epoch_for_leader_schedule,
-                            progress
-                        );
-                    }
-                })?;
-
-            pool_summaries.append(&mut (&stake_distribution).into())
-        }
-
-        info!(ledger::stake_distribution::INITIAL_READY, epochs = display_collection(pool_summaries.keys()));
-
-        if pool_summaries.keys().next().is_some() {
-            (self.on_stake_dist_updated)(pool_summaries);
-        }
-
-        Ok(())
+        Ok(state)
     }
 
     pub fn network(&self) -> NetworkName {
@@ -322,8 +289,9 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         &self.global_parameters
     }
 
+    /// The most recent epoch with a snapshot.
     pub fn most_recent_snapshot(&self) -> Epoch {
-        self.volatile.most_recent_snapshot(&*self.snapshots)
+        self.latest_snapshot.snapshot_epoch()
     }
 
     /// Inspect the tip of this ledger state. This corresponds to the point of the latest block
@@ -358,10 +326,30 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
 
     fn apply_block(&mut self, now_stable: AnchoredVolatileFragment) -> Result<(), StateError> {
         let immutable_slot = now_stable.anchor.0.slot();
-        let immutable_epoch = unsafe_slot_to_epoch(&self.era_history, immutable_slot);
+        let immutable_epoch = self.era_history.unsafe_slot_to_epoch(immutable_slot);
 
         debug_span!(ledger::block::APPLY, point_slot = immutable_slot).in_scope(
             || {
+                // NOTE: flush the overlay if we truly must, at the last possible moment.
+                //
+                // This copes with a rare scenario where a fork would empty the entire volatile, and
+                // start immediately in *the next epoch*. The k+1th block from that fork would push
+                // the oldest fragment out of the volatile, causing it to be applied, yet with a
+                // transition not yet applied due to how we defer flush during a fork switch.
+                //
+                // See also the scenario: `a_failed_switch_from_the_immutable_tip_across_an_epoch_boundary_does_not_flush_and_restores_the_replaced_chain`
+                if immutable_epoch == self.volatile.epoch() && self.volatile.has_pending_epoch_transition() {
+                    self.flush_epoch_transition()?;
+                    self.latest_snapshot.finalize(immutable_epoch - 1, self.volatile.protocol_parameters())?;
+                }
+
+                debug_assert!(
+                    immutable_epoch == self.most_recent_snapshot() + 1 || immutable_epoch == *Epoch::ZERO,
+                    "invariant violation: missing snapshots when applying blocks; current immutable fragment is \
+                    from epoch {immutable_epoch}, but the most recent snapshot is only at {}!",
+                    self.most_recent_snapshot()
+                );
+
                 let protocol_parameters = self.protocol_parameters_for(immutable_epoch).unwrap_or_else(|| unreachable! {
                     "invariant violation: asking protocol parameters for an unreachable epoch; immutable epoch = {}; volatile epoch = {}",
                     immutable_epoch,
@@ -430,9 +418,13 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
     /// corresponds to a block in a different (next) epoch, in which case, we must first transition
     /// into the new epoch before the block can be validated.
     fn try_epoch_transition(&mut self, next_tip: Point) -> Result<(), StateError> {
-        let next_epoch = unsafe_slot_to_epoch(&self.era_history, next_tip.slot_or_default());
+        let next_epoch = self.era_history.unsafe_slot_to_epoch(next_tip.slot_or_default());
 
         if next_epoch > self.epoch() {
+            if next_epoch > self.epoch() + 1 || self.volatile.has_pending_epoch_transition() {
+                return Err(StateError::MultipleEpochTransitions { from: self.epoch(), to: next_epoch });
+            }
+
             let old_protocol_version = self.protocol_version();
 
             self.epoch_transition(next_epoch)?;
@@ -453,42 +445,23 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
 
     fn epoch_transition(&mut self, next_epoch: Epoch) -> Result<(), StateError> {
         info_span!(ledger::epoch_transition::COMPUTE, from = next_epoch - 1, into = next_epoch).in_scope(|| {
-            let (stake_distribution, computed_rewards) = if let Some(handle) =
-                mem::take(&mut self.background_computations)
-            {
-                let (stake_distribution, rewards) =
-                    handle.join().map_err(|_| StateError::BackgroundTaskFailed { task: "rewards".to_string() })??;
-                (Arc::new(stake_distribution), Some(Rewards::<Computed>::from(rewards)))
+            // wait for the background computation to be finished and get the stake distribution + rewards
+            let rewards = self.latest_snapshot.wait_for_computations(next_epoch - 1)?;
+
+            let computed_rewards = if let Some(rewards) = rewards {
+                debug_assert!(
+                    !self.volatile.has_computed_rewards(),
+                    "the rewards of epoch {} were computed again, while the ledger still holds them",
+                    next_epoch - 1
+                );
+                Some(Rewards::<Computed>::from(rewards))
             } else {
-                (
-                    // The stake distribution is cached in the volatile db in case of rollbacks. It
-                    // is only consumed when the overlay is applied, which coincides with the
-                    // creation of a new background tasks. So the previously calculated stake
-                    // distribution is *usually* either available as a background task or it's already
-                    // in the overlay.
-                    self.volatile.most_recent_stake_distribution().map(Ok).unwrap_or_else(|| {
-                        // NOTE: Re-computing stake distribution on-the-fly
-                        //
-                        // There is one case where we may need to re-calculate the stake
-                        // distribution on-the-fly: after we restart Amaru following an interruption
-                        // occuring when applying an epoch transition, after the snapshot was
-                        // created.
-                        //
-                        // If the previous epoch snapshot exists, the background tasks won't be
-                        // triggered for the epoch and we will end up here without any available
-                        // stake distribution. This event is not *particularly rare*, since it is
-                        // exactly the state we're in after bootstrapping from a snapshot. It may
-                        // also occur more rarely if one manages to interrupt Amaru just the right
-                        // moment.
-                        //
-                        // Either way, this covers it.
-                        self.new_background_tasks(next_epoch - 1).stake_distribution().map(Arc::new)
-                    })?,
-                    // A fork switch that re-crosses the epoch boundary rolled the overlay's rewards
-                    // back from Effective to Computed; consume them for the re-transition.
-                    self.volatile.take_computed_rewards(),
-                )
+                // A fork switch that re-crosses the epoch boundary rolled the overlay's rewards
+                // back from Effective to Computed; consume them for the re-transition.
+                self.volatile.take_computed_rewards()
             };
+
+            let stake_distribution = self.latest_snapshot.stake_distribution(next_epoch - 2)?;
 
             let db = &self.stable;
 
@@ -578,7 +551,6 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             )?;
 
             self.volatile.transition(
-                stake_distribution,
                 effective_rewards,
                 pools_updates,
                 governance_updates,
@@ -590,37 +562,59 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         })
     }
 
-    fn try_compute_rewards(&mut self) {
-        let tip = self.tip().slot_or_default();
-        let current_epoch = unsafe_slot_to_epoch(&self.era_history, tip);
-        let is_previous_epoch_stable =
-            self.era_history.slot_in_epoch(tip, tip).unwrap_or_default() >= self.global_parameters().stability_window();
+    /// Take the snapshot of the closing epoch, when the ledger state allows it at `slot`: once the
+    /// closing epoch has no volatile block left, or once the epoch of the tip is stable at `slot`,
+    /// A rollback cannot change that snapshot.
+    ///
+    /// This flushes the pending epoch transition to the stable store, and it starts the stake
+    /// distribution and rewards computation that reads the snapshot. It does nothing without a
+    /// pending epoch transition.
+    ///
+    /// NOTE: Epochs used by the stake distribution and rewards computation
+    ///
+    /// The tip is in epoch e, and snapshot e−1 exists. The computation reads 2 snapshots:
+    ///
+    /// - Snapshot e−1 (`previous_epoch`): the state at the end of epoch e−1. It gives:
+    ///   - the stake distribution of epoch e−1. The computation publishes it at once,
+    ///     because consensus needs it to validate the headers of epoch e+1;
+    ///   - the blocks made by each pool during epoch e−1, and the pots. They set the amount
+    ///     of the rewards.
+    /// - Snapshot e−3 (`rewards_snapshot`): the stake that the rewards are shared on. It is
+    ///   the stake distribution that elected the leaders of epoch e−1.
+    ///
+    /// The transition from epoch e to epoch e+1 pays these rewards.
+    ///
+    ///  epoch e−3 │ epoch e−2 │ epoch e−1 │     epoch e     │ epoch e+1
+    /// ───────────┼───────────┼───────────┼─────────────────┼───────────
+    ///            ▲                       ▲     ▲           ▲
+    ///            │                       │     │           └ the transition e → e+1 pays the rewards
+    ///            │                       │     └ snapshot e−1 exists: the computation starts
+    ///            │                       └ snapshot e−1: the blocks of each pool in epoch e−1, the pots,
+    ///            │                         and the stake distribution of epoch e−1 for the headers of epoch e+1
+    ///            └ snapshot e−3: the stake that the rewards are shared on
+    fn try_flush_epoch_transition_if_any(&mut self, slot: Slot, flush_policy: FlushPolicy) -> Result<(), StateError> {
+        let has_pending_transition = self.volatile.has_pending_epoch_transition();
 
-        if self.volatile.rewards_not_ready()
-            && self.background_computations.is_none()
-            && Some(self.most_recent_snapshot()) == current_epoch.checked_sub(Epoch::ONE)
-            && is_previous_epoch_stable
+        let all_previous_fragments_are_stable = self.volatile.is_draining_empty();
+
+        // NOTE: using a pattern-match to force exhaustiveness
+        let deferred_due_to_chain_switch = match flush_policy {
+            FlushPolicy::Normal => false,
+            FlushPolicy::DeferDuringForkSwitch => true,
+        };
+
+        // TODO: Change with "last snapshot opportunity" which is after epoch_length - 3k/f
+        let beyond_stability_window = self.era_history.is_stable(slot);
+
+        if has_pending_transition
+            && !deferred_due_to_chain_switch
+            && (all_previous_fragments_are_stable || beyond_stability_window)
         {
-            // The rewards task is a fresh thread, so it does not inherit the caller's subscriber.
-            let dispatch = tracing::dispatcher::get_default(|dispatch| dispatch.clone());
-            let tasks = self.new_background_tasks(current_epoch);
-            self.background_computations =
-                Some(std::thread::spawn(move || tracing::dispatcher::with_default(&dispatch, || tasks.run())))
+            self.flush_epoch_transition()?;
+            self.latest_snapshot.finalize(self.volatile.epoch() - 1, self.volatile.protocol_parameters())?;
         }
-    }
 
-    fn new_background_tasks(&self, epoch: Epoch) -> BackgroundTasks<HS> {
-        BackgroundTasks {
-            epoch,
-            snapshots: self.snapshots.clone(),
-            network: self.network,
-            global_parameters: self.global_parameters().clone(),
-            protocol_parameters: self.protocol_parameters().clone(),
-            era_history: self.era_history().clone(),
-            on_stake_dist_updated: self.on_stake_dist_updated.clone(),
-            on_ledger_snapshot: self.observers.on_ledger_snapshot.clone(),
-            cancelled: self.background_computations_cancelled.clone(),
-        }
+        Ok(())
     }
 
     /// Push a next state into the ledger volatile storage. Once the volatile is full (i.e. filled
@@ -655,41 +649,39 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         })
     }
 
-    fn apply_transition(&mut self) -> Result<(), StateError> {
-        if self.volatile.is_epoch_transition_stable(self.era_history(), self.global_parameters()) {
-            if let Some((len, epoch_tail)) = self.volatile.epoch_tail() {
-                // NOTE: Forcing snapshot after 3*k/f slots
-                //
-                // In a healthy chain that honors the Chain Growth property, we should never reach
-                // this line; because we would have seen `k` blocks before that point and there
-                // should be no trailing epoch tail in the volatile. However, Cardano does not
-                // necessarily honors Chain Growth; and we can detect this as such.
-                //
-                // Yet, we must produce a new snapshot in order to produce a new stake distribution
-                // to keep validating upcoming block headers.
-                warn!(
-                    ledger::chain_growth::VIOLATE,
-                    unstable_tail_length = len,
-                    reason = format!(
-                        "chain growth violation: less than k={k} blocks seen in a window of \
-                         3*k/f={stability_window} slots; if this occurs during historical sync, it may \
-                         not be a big problem. However If this occurs at the tip, it can be more \
-                         serious. We will not be able to rollback through still-unstable blocks that \
-                         must now be persisted to disk.",
-                        k = self.global_parameters().consensus_security_param,
-                        stability_window = self.global_parameters().stability_window()
-                    )
-                );
+    /// Write the pending epoch transition to the stable store, with the last blocks of the closing
+    /// epoch that are still volatile. This takes the final snapshot of that epoch.
+    fn flush_epoch_transition(&mut self) -> Result<(), StateError> {
+        if let Some((len, epoch_tail)) = self.volatile.epoch_tail() {
+            // NOTE: Forcing snapshot after 3*k/f slots
+            //
+            // In a healthy chain that honors the Chain Growth property, we should never reach
+            // this line; because we would have seen `k` blocks before that point and there
+            // should be no trailing epoch tail in the volatile. However, Cardano does not
+            // necessarily honors Chain Growth; and we can detect this as such.
+            //
+            // Yet, we must produce a new snapshot in order to produce a new stake distribution
+            // to keep validating upcoming block headers.
+            warn!(
+                ledger::chain_growth::VIOLATE,
+                unstable_tail_length = len,
+                reason = format!(
+                    "chain growth violation: less than k={k} blocks seen in a window of \
+                     3*k/f={stability_window} slots; if this occurs during historical sync, it may \
+                     not be a big problem. However If this occurs at the tip, it can be more \
+                     serious. We will not be able to rollback through still-unstable blocks that \
+                     must now be persisted to disk.",
+                    k = self.global_parameters().consensus_security_param,
+                    stability_window = self.global_parameters().stability_window()
+                )
+            );
 
-                for anchored_fragment in epoch_tail {
-                    self.apply_block(anchored_fragment)?;
-                }
+            for anchored_fragment in epoch_tail {
+                self.apply_block(anchored_fragment)?;
             }
-
-            self.volatile.apply_transition(&self.stable)?;
-            self.snapshots.prune(self.volatile.epoch() - MIN_LEDGER_SNAPSHOTS)?;
         }
 
+        self.volatile.apply_transition(&self.stable)?;
         Ok(())
     }
 
@@ -793,61 +785,71 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
     /// Roll the ledger forward given a new upcoming block. This roughly unwinds the following
     /// steps:
     ///
-    /// 1. **Rewards Calculations**
-    ///
-    ///    Begin the rewards calculation if we are now within the stability window (3 * k / f slots
-    ///    deep in the epoch).
-    ///
-    /// 2. **Epoch Transition**
+    /// 1. **Epoch Transition**
     ///
     ///    Try to transition into a new epoch should the block make the ledger cross an epoch
     ///
-    /// 3. **Validation Context**
+    /// 2. **Validation Context**
     ///
     ///    Create a validation context from the current stable ledger state + epoch transition if any
     ///
-    /// 4. **Ledger rules execution**
+    /// 3. **Ledger rules execution**
     ///
     ///    Runs validation rules, collecting and aggregating block updates into a single update
     ///    fragment.
     ///
-    /// 5. **Record new volatile fragment**
+    /// 4. **Record new volatile fragment**
     ///
     ///    Anchor those updates and push them into the volatile store.
     ///
-    /// 6. **Apply now-stable block**
+    /// 5. **Apply now-stable block**
     ///
     ///    Finally, we can store the new now-stable block to the stable store.
     ///
-    /// 7. **Flush epoch transition**
+    /// 6. **Flush epoch transition**
     ///
     ///    In normal operations (i.e. once the ledger is done warming up), pushing a new state to
     ///    the volatile automatically yields a new now-stable state that is recorded to disk.
     ///
     ///    Before attempting to record the next block from a new epoch to disk, any pending epoch
     ///    transition must be fully flushed and a snapshot taken.
+    ///
+    /// 7. **Stake distribution / Rewards calculation, after this block**
+    ///
+    ///    Start the stake distribution and rewards computation if the ledger state after this block
+    ///    allows it: step 6 can take the snapshot of the previous epoch, and this block can be the
+    ///    first one 3·k/f slots into the epoch. The headers of the next epoch need the stake
+    ///    distribution that it computes. Consensus accepts no further block before it has this
+    ///    distribution, so the computation cannot wait for the next block. State construction
+    ///    starts the computation that the ledger needs before its first block.
     pub fn roll_forward(
         &mut self,
         block: &Block,
         arena_pool: &ArenaPool,
     ) -> BlockValidation<LedgerMetrics, anyhow::Error> {
+        self.roll_forward_with(block, arena_pool, FlushPolicy::Normal)
+    }
+
+    fn roll_forward_with(
+        &mut self,
+        block: &Block,
+        arena_pool: &ArenaPool,
+        flush_policy: FlushPolicy,
+    ) -> BlockValidation<LedgerMetrics, anyhow::Error> {
         debug_span!(ledger::state::ROLL_FORWARD).in_scope(|| {
             let point = block.point();
 
-            // 1. Rewards calculation
-            self.try_compute_rewards();
-
-            // 2. Epoch transition
+            // 1. Epoch transition
             BlockValidation::from(self.try_epoch_transition(point))?;
 
             let issuer = PoolId::from(Hasher::<224>::hash(&block.header.body().issuer_verification_key[..]));
 
             let metrics = self.new_metrics(&point, block, issuer);
 
-            // 3. Validation context
+            // 2. Validation context
             let mut context = BlockValidation::from(self.create_block_validation_context(block))?;
 
-            // 4. Ledger rules execution
+            // 3. Ledger rules execution
             rules::validate_block(
                 &mut context,
                 arena_pool,
@@ -860,39 +862,38 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                 block,
             )?;
 
-            // 5. Record new volatile state
-            let fragment = VolatileFragment::from(context).anchor(point, issuer);
+            // 4. Record new volatile state
+            let fragment = self.notify_fragment(block, VolatileFragment::from(context).anchor(point, issuer));
             if let Some(now_stable) = BlockValidation::from(self.push_fragment(fragment))? {
-                // 6. Apply now-stable block
+                // 5. Apply now-stable block
                 BlockValidation::from(self.apply_block(now_stable))?;
             }
 
-            // 7. Flush the epoch transition
-            BlockValidation::from(self.apply_transition())?;
+            // 6. Flush the epoch transition, and
+            // 7. Start the stake distribution and rewards calculation if possible
+            BlockValidation::from(self.try_flush_epoch_transition_if_any(point.slot_or_default(), flush_policy))?;
 
-            if self.observers.wants_block_events() {
-                // Borrow UTxO DiffSet from the fragment we just pushed (still at the tip).
-                #[expect(clippy::expect_used)]
-                let anchored =
-                    self.volatile.view_back().expect("roll_forward pushed a fragment before notifying observers");
-                debug_assert_eq!(anchored.point(), point);
-                let epoch = unsafe_slot_to_epoch(&self.era_history, point.slot_or_default());
-                let adopted = crate::observers::AdoptedBlock::from_block(epoch, block, &anchored.fragment);
-                self.observers.notify_adopted(adopted);
-            }
-
-            let era_history = Arc::clone(&self.era_history);
-            self.tip_update_emitter.notify(Instant::now(), &point, &metrics, &era_history);
+            self.tip_update_emitter.notify(Instant::now(), &point, &metrics, &self.era_history);
 
             BlockValidation::Valid(metrics)
         })
+    }
+
+    /// Forward a fragment to an external observer, alongside the fragment's UTxO
+    fn notify_fragment(&self, block: &Block, anchored: AnchoredVolatileFragment) -> AnchoredVolatileFragment {
+        if self.block_observer.wants_events() {
+            let epoch = self.era_history.unsafe_slot_to_epoch(anchored.point().slot());
+            let adopted = crate::observers::AdoptedBlock::from_block(epoch, block, &anchored.fragment.utxo);
+            self.block_observer.notify_adopted(adopted);
+        }
+
+        anchored
     }
 
     /// A function to roll forward a fragment supposedly produced from a block, while still
     /// performing other necessary ledger operations.
     #[cfg(feature = "test-utils")]
     pub fn forward_fragment(&mut self, fragment: AnchoredVolatileFragment) -> Result<(), StateError> {
-        self.try_compute_rewards();
         self.try_epoch_transition(fragment.point())?;
         self.push_fragment(fragment)?;
         Ok(())
@@ -940,16 +941,14 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
     /// Blocks are applied with the regular [`Self::roll_forward`], so epoch
     /// transitions, rewards and snapshots are processed exactly as during normal chain extension.
     ///
-    /// A block failing to apply is reported in the returned [`ForkSwitchOutcome`] value:
+    /// The outcome is reported in the returned [`ForkSwitchOutcome`] value:
     ///
-    /// - If the applied prefix is shorter than the rolled-back chain and nothing was written
-    ///   to the stable store, the pre-switch state is fully restored
+    /// - If every block on the fork is valid, the new tip is committed
+    ///   ([`ForkSwitchOutcome::Completed`]).
+    /// - If any block on the fork is invalid, the pre-switch state is fully restored
     ///   ([`ForkSwitchOutcome::Failed`]).
-    /// - If the fork is strictly longer than the chain it replaces, i.e. if some blocks have been
-    ///   persisted into the stable store, the valid prefix is kept and reported as
-    ///   [`ForkSwitchOutcome::Partial`].
     ///
-    /// Only infrastructure failures (missing blocks, storage errors) surface as `Err`.
+    /// Only infrastructure failures (missing blocks, storage errors, multi-epoch forks) surface as `Err`.
     pub fn switch_to_fork<I>(
         &mut self,
         fork_point: &Point,
@@ -966,8 +965,6 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         let _span =
             info_span!(ledger::state::SWITCH_TO_FORK, fork_point, fork_length, rollback_length = 0usize).entered();
 
-        let initial_immutable_tip = self.immutable_tip();
-
         // Rollback to the fork point and snapshot the initial volatile state
         // in case we need to recover it later.
         let state_recovery = self.rollback_to(fork_point)?;
@@ -980,84 +977,112 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         // We return an error to let the consensus layer deal with it.
         if fork_length < rollback_length || fork_length > rollback_length + 1 {
             error_record!(ledger::state::SWITCH_TO_FORK, outcome = "invalid fork length");
-            self.recover(state_recovery);
+            self.recover(state_recovery)?;
             return Err(StateError::InvalidForkLength { rollback_length, fork_length }.into());
         }
 
         // Silence observers during replay; emit undos then adopts only after full success.
-        // Keep blocks for transaction material; UTxO is borrowed from live fragments at emit time.
-        let real_on_block = self.observers.on_block.take();
+        // Keep blocks for transaction material, each with a copy of its UTxO diff: flushing a
+        // deferred epoch transition at the end of the switch can move blocks out of the volatile state.
+        let real_on_block = self.block_observer.take();
         let keep_blocks = real_on_block.is_some();
-        let mut deferred_blocks: Vec<Block> = Vec::with_capacity(if keep_blocks { blocks.size_hint().0 } else { 0 });
+        let mut deferred_blocks: Vec<(Block, UtxoDiff)> =
+            Vec::with_capacity(if keep_blocks { blocks.size_hint().0 } else { 0 });
 
         let mut applied_tip = *fork_point;
         let mut metrics = LedgerMetrics::default();
 
         // Try to apply each block in the fork, and stop at the first failure.
+        // Epoch transition flushes are deferred until the entire fork validates, so an invalid
+        // block on the fork cannot leave a premature snapshot or flushed tail in the stable store.
         for block in blocks {
             let block_tip = block.point();
-            match self.roll_forward(&block, arena_pool) {
+
+            let result = self.roll_forward_with(&block, arena_pool, FlushPolicy::DeferDuringForkSwitch);
+
+            match result {
                 BlockValidation::Valid(new_metrics) => {
                     if keep_blocks {
-                        deferred_blocks.push(block);
+                        #[expect(clippy::expect_used)]
+                        let anchored =
+                            self.volatile.view_back().expect("roll_forward pushed a fragment for the replayed block");
+                        debug_assert_eq!(anchored.point(), block_tip);
+                        let utxo = anchored.fragment.utxo.clone();
+                        deferred_blocks.push((block, utxo));
                     }
                     applied_tip = block_tip;
                     metrics = new_metrics;
                 }
                 BlockValidation::Invalid(tip, details) => {
-                    self.observers.on_block = real_on_block;
+                    self.block_observer.put(real_on_block);
                     let failure = InvalidBlock { tip, reason: details.to_string() };
 
-                    // The length precondition keeps every eviction behind the fork's last block,
-                    // so a failed replay is always recoverable — unless an epoch transition was
-                    // forced to the stable store mid-replay, which only happens when the chain
-                    // violates the Chain Growth property (see `apply_transition`).
-                    if self.immutable_tip() == initial_immutable_tip {
-                        info_record!(ledger::state::SWITCH_TO_FORK, outcome = "failed");
-                        self.recover(state_recovery);
-                        return Ok(ForkSwitchOutcome::Failed { failure });
+                    // The length precondition keeps every eviction behind the fork's last block
+                    // and epoch-transition flushes are deferred until after replay, so an invalid
+                    // block never follows a stable-store write.
+                    debug_assert_ne!(
+                        self.volatile_tip(),
+                        Some(block_tip),
+                        "fork switch pushed a fragment before rejecting an invalid block"
+                    );
+                    info_record!(ledger::state::SWITCH_TO_FORK, outcome = "failed");
+                    // The invalid block is the cause: keep it as the error, and the failed
+                    // recovery as its context.
+                    if let Err(recovery_error) = self.recover(state_recovery) {
+                        return Err(anyhow::anyhow!("invalid block {} on the fork: {}", failure.tip, failure.reason)
+                            .context(format!(
+                                "cannot restore the ledger after a failed fork switch: {recovery_error}"
+                            )));
                     }
-
-                    warn_record!(ledger::state::SWITCH_TO_FORK, outcome = "partial");
-                    return Ok(ForkSwitchOutcome::Partial { applied_tip, metrics, failure });
+                    return Ok(ForkSwitchOutcome::Failed { failure });
                 }
                 BlockValidation::Err(error) => {
-                    self.observers.on_block = real_on_block;
-                    // Restore the pre-switch state while nothing has reached the stable store.
-                    // If the error is a `RewardsSummaryNotReady` we might want to retry.
-                    let stable_modified = self.immutable_tip() != initial_immutable_tip;
-                    if !stable_modified {
-                        self.recover(state_recovery);
-                    }
+                    self.block_observer.put(real_on_block);
+                    // `push_fragment` appends `block_tip` right before `apply_block`; if the
+                    // volatile tip moved to `block_tip`, an eviction / stable write has started
+                    // and the error is fatal.
+                    let stable_modified = self.volatile_tip() == Some(block_tip);
+                    let error = if stable_modified {
+                        error
+                    } else {
+                        // The first error is the cause: keep it, with the failed recovery as its
+                        // context.
+                        match self.recover(state_recovery) {
+                            Ok(()) => error,
+                            Err(recovery_error) => error.context(format!(
+                                "cannot restore the ledger after a failed fork switch: {recovery_error}"
+                            )),
+                        }
+                    };
                     error_record!(ledger::state::SWITCH_TO_FORK, outcome = "error", stable_modified);
                     return Err(error);
                 }
             }
         }
 
-        // Success: restore the real handler, emit undos (tip-first, borrowed), then adopts.
-        self.observers.on_block = real_on_block;
-        if self.observers.wants_block_events() {
+        // All blocks on the fork validated: now flush any deferred epoch transition.
+        self.block_observer.put(real_on_block);
+        if let Err(error) = self.try_flush_epoch_transition_if_any(applied_tip.slot_or_default(), FlushPolicy::Normal) {
+            error_record!(ledger::state::SWITCH_TO_FORK, outcome = "error", stable_modified = true);
+            return Err(error.into());
+        }
+
+        // Success: emit undos (tip-first, borrowed), then adopts.
+        if self.block_observer.wants_events() {
             for fragment in state_recovery.discarded_tip_first() {
-                let epoch = unsafe_slot_to_epoch(&self.era_history, fragment.slot());
+                let epoch = self.era_history.unsafe_slot_to_epoch(fragment.slot());
                 let undone = crate::observers::UndoneBlock::from_anchored(fragment, epoch);
-                self.observers.notify_undone(undone);
+                self.block_observer.notify_undone(undone);
             }
         }
 
         // Drop recovery without restoring — new tip is committed.
         drop(state_recovery);
-        if self.observers.wants_block_events() {
-            for block in &deferred_blocks {
-                #[expect(clippy::expect_used)]
-                let anchored = self
-                    .volatile
-                    .iter()
-                    .find(|fragment| fragment.point() == block.point())
-                    .expect("fork-switch adopt block must still be in the volatile window");
-                let epoch = unsafe_slot_to_epoch(&self.era_history, block.point().slot_or_default());
-                let adopted = crate::observers::AdoptedBlock::from_block(epoch, block, &anchored.fragment);
-                self.observers.notify_adopted(adopted);
+        if self.block_observer.wants_events() {
+            for (block, utxo) in &deferred_blocks {
+                let epoch = self.era_history.unsafe_slot_to_epoch(block.point().slot_or_default());
+                let adopted = crate::observers::AdoptedBlock::from_block(epoch, block, utxo);
+                self.block_observer.notify_adopted(adopted);
             }
         }
 
@@ -1066,7 +1091,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
     }
 
     /// Rollback to a previous valid point and restore the state at that point
-    fn recover(&mut self, rollback_guard: RollbackGuard<'_>) {
+    fn recover(&mut self, rollback_guard: RollbackGuard<'_>) -> Result<(), StateError> {
         let immutable_tip = self.immutable_tip();
 
         assert_eq!(
@@ -1083,9 +1108,21 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                 self.volatile.undo_rollback(*recovery);
             }
         }
+
+        self.latest_snapshot.recover(&rollback_guard.latest_snapshot);
+
+        // In case the computations for stake distribution and rewards were stopped, start them again.
+        // This won't do anything if they are currently running.
+        self.latest_snapshot.start_computations(self.volatile.epoch())
     }
 
     fn rollback_to<'a>(&mut self, to: &'a Point) -> Result<RollbackGuard<'a>, BackwardError> {
+        let immutable_tip = self.immutable_tip();
+        let kind = self.rollback_volatile_to(to)?;
+        Ok(RollbackGuard { immutable_tip, latest_snapshot: self.latest_snapshot.roll_back(), kind })
+    }
+
+    fn rollback_volatile_to<'a>(&mut self, to: &'a Point) -> Result<StateRecovery<'a>, BackwardError> {
         info_span!(ledger::state::ROLL_BACKWARD).in_scope(|| {
             let immutable_tip = self.immutable_tip();
             let volatile_tip = self.volatile_tip().unwrap_or(immutable_tip);
@@ -1097,10 +1134,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             if *to == immutable_tip {
                 // Snapshot the whole VolatileDB fragment but leave the metadata initialized
                 // for the upcoming roll forwards.
-                Ok(RollbackGuard {
-                    immutable_tip,
-                    kind: StateRecovery::RecoverWholeVolatileDB { volatile: Box::new(self.volatile.clear()) },
-                })
+                Ok(StateRecovery::RecoverWholeVolatileDB { volatile: Box::new(self.volatile.clear()) })
             } else if *to < immutable_tip {
                 Err(BackwardError::beyond_max(*to, volatile_tip, immutable_tip))
             } else if *to > volatile_tip {
@@ -1113,10 +1147,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                     .volatile
                     .rollback_to(to)
                     .map_err(|_| BackwardError::unknown(*to, volatile_tip, immutable_tip))?;
-                Ok(RollbackGuard {
-                    immutable_tip,
-                    kind: StateRecovery::RecoverVolatileDBPart { recovery: Box::new(recovery) },
-                })
+                Ok(StateRecovery::RecoverVolatileDBPart { recovery: Box::new(recovery) })
             }
         })
     }
@@ -1142,7 +1173,7 @@ where
     S: Store,
     HS: HistoricalStores,
 {
-    let epoch_from_immutable_tip = unsafe_slot_to_epoch(era_history, db.tip()?.slot_or_default());
+    let epoch_from_immutable_tip = era_history.unsafe_slot_to_epoch(db.tip()?.slot_or_default());
 
     // NOTE: Initial epoch on restart
     //
@@ -1159,135 +1190,19 @@ where
     }
 }
 
-fn compute_stake_distribution(
-    snapshot: &impl Snapshot,
-    network: NetworkName,
-    era_history: &EraHistory,
-    notify_observer: Option<&(dyn Fn(&crate::observers::LedgerStateSnapshot) + Send + Sync)>,
-    notify_progress: impl FnMut(f64),
-) -> Result<StakeDistribution, StateError> {
-    info_span!(ledger::stake_distribution::COMPUTE, epoch = snapshot.epoch(),).in_scope(|| {
-        let summary =
-            StakeSummary::new(snapshot, GovernanceSummary::new(snapshot, era_history)?, network, notify_progress)
-                .map_err(StateError::Storage)?;
-
-        // Opt-in: show the full summary (incl. accounts) by reference before we only
-        // retain the slim in-memory distribution. Observer clones individual fields if needed.
-        if let Some(notify) = &notify_observer {
-            notify(&summary);
-        }
-
-        Ok(summary.stake_distribution)
-    })
-}
-
-// RewardsCalculator
-// ----------------------------------------------------------------------------
-
-/// Result of the ledger background tasks:
-/// - The latest computed stake distribution (from the previous epoch)
-/// - And the rewards for the upcoming epoch transition.
-type BackgroundTasksResult = Result<(StakeDistribution, RewardsSummary), StateError>;
-
-/// Snapshot-derived computations running on a background thread while the current epoch
-/// progresses. The thread receives everything it needs by value; results travel back through
-/// the [`JoinHandle`] consumed at the epoch transition.
-struct BackgroundTasks<HS> {
-    /// Shared access to the per-epoch snapshots; used to open epoch windows on demand.
-    snapshots: Arc<HS>,
-    epoch: Epoch,
-    network: NetworkName,
-    global_parameters: GlobalParameters,
-    protocol_parameters: ProtocolParameters,
-    era_history: EraHistory,
-    on_stake_dist_updated: Arc<dyn Fn(PoolSummaries) + Send + Sync>,
-    on_ledger_snapshot: Option<Arc<dyn Fn(&crate::observers::LedgerStateSnapshot) + Send + Sync>>,
-    cancelled: Arc<AtomicBool>,
-}
-
-impl<HS: HistoricalStores + Send + Sync + 'static> BackgroundTasks<HS> {
-    fn check_cancelled(&self) -> Result<(), StateError> {
-        if self.cancelled.load(Ordering::Relaxed) { Err(StateError::BackgroundTaskCancelled) } else { Ok(()) }
-    }
-
-    fn run(self) -> BackgroundTasksResult {
-        let stake_distribution = self.stake_distribution()?;
-        let rewards = self.rewards()?;
-        Ok((stake_distribution, rewards))
-    }
-
-    fn stake_distribution(&self) -> Result<StakeDistribution, StateError> {
-        self.check_cancelled()?;
-
-        let previous_epoch = self.snapshots.for_epoch(self.epoch - 1)?;
-
-        let distr = compute_stake_distribution(
-            &previous_epoch,
-            self.network,
-            &self.era_history,
-            self.on_ledger_snapshot.as_deref(),
-            |_| {},
-        )?;
-
-        info!(ledger::stake_distribution::ROTATE, new_stake_distribution = previous_epoch.epoch());
-
-        self.check_cancelled()?;
-
-        (self.on_stake_dist_updated)((&distr).into());
-
-        Ok(distr)
-    }
-
-    /// Compute rewards for a given epoch using an anterior stake distribution.
-    fn rewards(&self) -> Result<RewardsSummary, StateError> {
-        self.check_cancelled()?;
-
-        let previous_epoch = self.snapshots.for_epoch(self.epoch - 1)?;
-        let rewards_snapshot = self.snapshots.for_epoch(self.epoch - 3)?;
-
-        self.check_cancelled()?;
-
-        info_span!(
-            ledger::rewards::COMPUTE,
-            for_epoch = self.epoch,
-            using_stake_distribution_from_epoch = rewards_snapshot.epoch()
-        )
-        .in_scope(|| {
-            let stake_summary = StakeSummary::new(
-                &rewards_snapshot,
-                GovernanceSummary::new(&rewards_snapshot, &self.era_history)?,
-                self.network,
-                |_| {},
-            )
-            .map_err(StateError::Storage)?;
-
-            self.check_cancelled()?;
-
-            Ok(RewardsSummary::new(
-                stake_summary,
-                &self.global_parameters,
-                &self.protocol_parameters,
-                previous_epoch.iter_block_issuers().map_err(StateError::Storage)?.map(|(_, block)| block.slot_leader),
-                previous_epoch.pots()?,
-            ))
-        })
-    }
-}
-
-// NOTE: calculating current epoch from slot on block application.
-//
-// This is only safe provided the next_tip is within the foreseeable window. If this isn't
-// the case, it's a clear signal of something going very wrong in the consensus/networking
-// pipeline feeding blocks to the ledger since they'd be attempting to feed a block that is
-// many day after the last applied block!
-fn unsafe_slot_to_epoch(era_history: &EraHistory, slot: Slot) -> Epoch {
-    era_history
-        .slot_to_epoch_unchecked_horizon(slot)
-        .unwrap_or_else(|e| unreachable!("impossible; failed to compute epoch from tip ({slot:?}): {e:?}"))
-}
-
 // Rollback
 // ----------------------------------------------------------------------------
+
+/// Controls when a pending epoch transition is flushed to the stable store during block replay.
+#[derive(Clone, Copy)]
+enum FlushPolicy {
+    /// Normal block application: flush as soon as the closing epoch's draining tail is empty or
+    /// the tip reaches the stability window.
+    Normal,
+    /// Replay inside [`State::switch_to_fork`]: defer flushing until all blocks of the fork have
+    /// validated, unless an already-validated final block evicts a new-epoch block to disk.
+    DeferDuringForkSwitch,
+}
 
 /// Captures what a rollback discards, so a failed fork switch can be undone.
 /// If the fork point is inside the volatile window, we keep only the fragments above that point (moved, not copied)
@@ -1298,6 +1213,8 @@ fn unsafe_slot_to_epoch(era_history: &EraHistory, slot: Slot) -> Epoch {
 #[derive(Debug)]
 struct RollbackGuard<'a> {
     immutable_tip: Point,
+    /// The latest snapshot as the rollback found it; a failed fork switch restores it.
+    latest_snapshot: BeforeRollback,
     kind: StateRecovery<'a>,
 }
 
@@ -1418,11 +1335,17 @@ pub enum StateError {
     #[error("rewards summary not ready")]
     RewardsSummaryNotReady,
 
+    #[error("the stake distribution of epoch {0} is not available for ratification")]
+    StakeDistributionNotAvailable(Epoch),
+
     #[error(
         "cannot switch to a fork of {fork_length} block(s) replacing {rollback_length} block(s): the fork must \
          match the replaced chain's length or exceed it by exactly one block"
     )]
     InvalidForkLength { rollback_length: usize, fork_length: usize },
+
+    #[error("cannot transition from epoch {from} to {to} while a previous epoch transition is still pending")]
+    MultipleEpochTransitions { from: Epoch, to: Epoch },
 
     #[error("expected effective rewards to apply but found something else")]
     NoEffectiveRewards,

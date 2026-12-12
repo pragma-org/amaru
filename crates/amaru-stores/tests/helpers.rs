@@ -13,35 +13,25 @@
 // limitations under the License.
 
 use std::{
-    borrow::BorrowMut,
-    collections::{BTreeMap, BTreeSet},
     fmt::{Debug, Display},
-    str::FromStr,
-    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use amaru_kernel::{
-    Anchor, Block, BlockHeight, CertificatePointer, Constitution, ConstitutionalCommitteeStatus, Epoch, EraHistory,
-    GlobalParameters, Hash, Header, HeaderHash, MaxString128, NetworkName, PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
-    PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS, Point, PoolId, Pots, ProposalId, ProposalsRoots,
-    ProtocolParameters, Slot, cardano::network_block::make_block, cbor, make_header, to_cbor,
+    Block, BlockHeight, Epoch, EraHistory, Hash, Header, HeaderHash, PREPROD_ERA_HISTORY, Point, PoolId, Slot,
+    cardano::network_block::make_block, cbor, make_header, to_cbor,
 };
 use amaru_ledger::{
-    epoch_transition::GovernanceActivity,
     rules::block::BlockValidation,
-    state::{
-        State,
-        volatile::{GovernanceActivityReset, VolatileFragment},
-    },
-    store::{
-        Columns, EpochTransitionProgress, HistoricalStores, ReadStore, Store, StoreError, TransactionalContext,
-        columns::{accounts, cc_members, dreps, pools, pots, proposals, recently_unregistered_accounts, utxo, votes},
-    },
+    state::{State, volatile::VolatileFragment},
+    store::{HistoricalStores, Store},
 };
 use amaru_ouroboros_traits::ForkSwitchOutcome;
-use amaru_stores::rocksdb::{RocksDB, RocksDBHistoricalStores, RocksDbConfig};
+use amaru_stores::rocksdb::RocksDBHistoricalStores;
 use amaru_uplc::arena_pool::ArenaPool;
 use anyhow::anyhow;
+
+use crate::MockStore;
 
 #[expect(clippy::wildcard_enum_match_arm)]
 #[expect(clippy::panic)]
@@ -59,9 +49,7 @@ where
 {
     match state.switch_to_fork(point, std::iter::once(empty_block_at(0)), &ArenaPool::new(1024, 0))? {
         ForkSwitchOutcome::Completed { .. } => Ok(()),
-        outcome @ ForkSwitchOutcome::Partial { .. } | outcome @ ForkSwitchOutcome::Failed { .. } => {
-            Err(anyhow!("unexpected fork switch outcome: {outcome:?}"))
-        }
+        outcome @ ForkSwitchOutcome::Failed { .. } => Err(anyhow!("unexpected fork switch outcome: {outcome:?}")),
     }
 }
 
@@ -99,91 +87,15 @@ pub fn assert_invalid_switch_to_fork_from<I, S, HS, E>(
     );
 }
 
-/// Create an initial ledger state
-pub fn make_state() -> State<MockStore, RocksDBHistoricalStores> {
-    make_state_in_epoch(Epoch::default() + 2).0
-}
-
-/// Create an initial ledger state anchored to a given epoch
-pub fn make_state_in_epoch(epoch: Epoch) -> (State<MockStore, RocksDBHistoricalStores>, Arc<Mutex<Vec<Point>>>) {
-    make_state_in_epoch_with_snapshots(epoch, &[epoch - 2, epoch - 1])
-}
-
-/// Create an initial ledger state anchored to a given epoch + snapshots for the given epochs.
-pub fn make_state_in_epoch_with_snapshots(
-    epoch: Epoch,
-    snapshot_epochs: &[Epoch],
-) -> (State<MockStore, RocksDBHistoricalStores>, Arc<Mutex<Vec<Point>>>) {
-    make_state_in_epoch_with_snapshots_and_store(epoch, snapshot_epochs, MockStore::new())
-}
-
-/// Create an initial ledger state anchored to a given epoch, and a given store
-pub fn make_state_in_epoch_with_store(
-    epoch: Epoch,
-    mock_store: MockStore,
-) -> (State<MockStore, RocksDBHistoricalStores>, Arc<Mutex<Vec<Point>>>) {
-    make_state_in_epoch_with_snapshots_and_store(epoch, &[epoch - 3, epoch - 2, epoch - 1], mock_store)
-}
-
-#[expect(clippy::expect_used)]
-pub fn make_state_in_epoch_with_snapshots_and_store(
-    epoch: Epoch,
-    snapshot_epochs: &[Epoch],
-    mock_store: MockStore,
-) -> (State<MockStore, RocksDBHistoricalStores>, Arc<Mutex<Vec<Point>>>) {
-    let network = NetworkName::Preprod;
-    let era_history: EraHistory = PREPROD_ERA_HISTORY.clone();
-    let global_parameters: GlobalParameters = PREPROD_GLOBAL_PARAMETERS.clone();
-    let protocol_parameters: ProtocolParameters = PREPROD_DEFAULT_PROTOCOL_PARAMETERS.clone();
-    let stable = mock_store.stable.clone();
-
-    // Seed the rows that snapshot readers bail on when absent: the stake summary reads the
-    // protocol parameters and the ratification context reads the constitutional committee.
-    mock_store
-        .db
-        .with_transaction(|tx| {
-            tx.set_protocol_parameters(&PREPROD_DEFAULT_PROTOCOL_PARAMETERS)?;
-            tx.update_constitutional_committee(
-                &ConstitutionalCommitteeStatus::NoConfidence,
-                &BTreeMap::new(),
-                &BTreeSet::new(),
-            )
-        })
-        .expect("seeding the store succeeds");
-    // Initialize the snapshots
-    for snapshot_epoch in snapshot_epochs {
-        mock_store.db.next_snapshot(*snapshot_epoch).expect("snapshot creation succeeds");
-    }
-    let snapshots = RocksDBHistoricalStores::new(&mock_store.cfg, 0);
-    assert_eq!(
-        snapshots.snapshots().expect("listing snapshots succeeds"),
-        snapshot_epochs.to_vec(),
-        "the seeded snapshots must be visible to the historical store"
-    );
-
-    let state = State::new_with(
-        mock_store,
-        snapshots,
-        epoch,
-        network,
-        era_history,
-        global_parameters,
-        protocol_parameters,
-        GovernanceActivity::default(),
-        None,
-        |_stake_dist| {},
-    );
-    (state, stable)
+/// Create a ledger state with a stable tip at `tip_slot` and an empty volatile state. The
+/// snapshots of the three epochs before the epoch of the tip exist.
+pub fn make_state_with_tip(tip_slot: u64) -> State<MockStore, RocksDBHistoricalStores> {
+    MockStore::new().make_state_with_tip(tip_slot)
 }
 
 /// Create a ledger state whose tip has just crossed an epoch boundary
 pub fn make_state_across_epoch_boundary() -> StateAcrossEpochBoundary {
-    let first_slot = 69_200_000; // inside epoch 163
-    let epoch = epoch_of(first_slot);
-    let mut boundary_slot = first_slot + 1;
-    while epoch_of(boundary_slot) == epoch {
-        boundary_slot += 1;
-    }
+    let (_, boundary_slot) = epoch_and_boundary();
 
     // The transition from e to e + 1 needs two ledger snapshots:
     //  - The rewards stake distribution comes from e−3
@@ -191,30 +103,29 @@ pub fn make_state_across_epoch_boundary() -> StateAcrossEpochBoundary {
     //
     // (note that epoch - 2 is not strictly necessary for the transition. It's included here for
     // completeness).
-    let (mut state, stable) = make_state_in_epoch_with_snapshots(epoch, &[epoch - 3, epoch - 2, epoch - 1]);
+    let initial_tip = boundary_slot - 3;
+    let mock_store = MockStore::new();
+    let mut state = mock_store.make_state_with_tip(initial_tip);
 
-    // Cross the boundary with roll forwards. The first applied block starts the background rewards
-    // computation, the block at the boundary joins it and runs the epoch transition, making the
-    // rewards effective:
-    //
     //             epoch e            ╎         epoch e+1
     //     -------------------------- ╎ --------------------------
-    //     fragment ── block1         ╎ block2
-    forward_to(&mut state, point(boundary_slot - 3));
+    //    initial tip ── block1       ╎ block2
+    //     b−3           b−2          ╎ b
     let block1 = empty_block_at(boundary_slot - 2);
     let block2 = empty_block_at(boundary_slot);
     roll_forward(&mut state, &block1);
     roll_forward(&mut state, &block2);
     assert_eq!(*state.tip(), block2.point());
 
-    StateAcrossEpochBoundary { state, stable, boundary_slot, block_before: block1, block_after: block2 }
+    StateAcrossEpochBoundary { state, mock_store, boundary_slot, block_before: block1, block_after: block2 }
 }
 
 pub struct StateAcrossEpochBoundary {
     // The ledger state
     pub state: State<MockStore, RocksDBHistoricalStores>,
-    // A model of the stable writes that were persisted after flushing the volatile window
-    pub stable: Arc<Mutex<Vec<Point>>>,
+    // The store of the ledger state. Its stable points are the stable writes that were persisted
+    // after flushing the volatile window
+    pub mock_store: MockStore,
     // The slot at which the epoch boundary was crossed
     pub boundary_slot: u64,
     // The block right below the boundary
@@ -278,249 +189,27 @@ pub fn invalid_block_at(slot: u64) -> Block {
     block
 }
 
-pub struct MockStore {
-    pub cfg: RocksDbConfig,
-
-    pub db: RocksDB,
-    /// The blocks that were persisted after flushing the volatile window.
-    pub stable: Arc<Mutex<Vec<Point>>>,
-    /// The persisted epoch-transition progress marker, shared with the transactions.
-    progress: Arc<Mutex<Option<EpochTransitionProgress>>>,
-
-    fail_transition_progress: bool,
+/// An epoch `e` of the test network, and the first slot of epoch `e+1`.
+pub fn epoch_and_boundary() -> (Epoch, u64) {
+    let epoch = Epoch::from(163);
+    (epoch, first_slot_of(epoch + 1))
 }
 
-impl Default for MockStore {
-    fn default() -> Self {
-        Self::new()
-    }
+/// The first slot of `epoch` on the test network.
+#[expect(clippy::unwrap_used)]
+pub fn first_slot_of(epoch: Epoch) -> u64 {
+    PREPROD_ERA_HISTORY.epoch_bounds(epoch).unwrap().start.as_u64()
 }
 
-impl MockStore {
-    #[expect(clippy::expect_used)]
-    pub fn new() -> Self {
-        let ledger_dir = tempfile::tempdir().expect("tempdir creation succeeds").keep();
-        let cfg = RocksDbConfig::new(ledger_dir);
-        let db = RocksDB::empty(&cfg).expect("RocksDB::empty succeeds");
-        let stable = Arc::new(Mutex::new(Vec::new()));
-        Self { cfg, db, stable, progress: Arc::new(Mutex::new(None)), fail_transition_progress: false }
-    }
-
-    pub fn failing_transition_progress() -> Self {
-        let mut mock_store = MockStore::new();
-        mock_store.fail_transition_progress = true;
-        mock_store
-    }
-}
-
-impl ReadStore for MockStore {
-    /// The tip of the stable store: the last point flushed out of the volatile window.
-    #[expect(clippy::unwrap_used)]
-    fn tip(&self) -> amaru_ledger::store::Result<Point> {
-        Ok(self.stable.lock().unwrap().last().copied().unwrap_or(Point::Origin))
-    }
-
-    fn proposals_roots(&self) -> amaru_ledger::store::Result<ProposalsRoots> {
-        Ok(ProposalsRoots::default())
-    }
-
-    fn pots(&self) -> amaru_ledger::store::Result<Pots> {
-        Ok(Pots::default())
-    }
-
-    #[expect(clippy::unwrap_used)]
-    fn epoch_transition_progress(&self) -> amaru_ledger::store::Result<Option<EpochTransitionProgress>> {
-        if self.fail_transition_progress {
-            Err(StoreError::Internal(anyhow!("failed transition progress!").into()))
-        } else {
-            Ok(*self.progress.lock().unwrap())
-        }
-    }
-
-    fn iter_pools(&self) -> amaru_ledger::store::Result<impl Iterator<Item = (pools::Key, pools::Row)>> {
-        Ok(std::iter::empty())
-    }
-
-    fn iter_recently_unregistered_accounts(
-        &self,
-    ) -> amaru_ledger::store::Result<impl Iterator<Item = recently_unregistered_accounts::Key>> {
-        Ok(std::iter::empty())
-    }
-
-    fn iter_proposals(&self) -> amaru_ledger::store::Result<impl Iterator<Item = (proposals::Key, proposals::Row)>> {
-        Ok(std::iter::empty())
-    }
-
-    fn governance_activity(&self) -> amaru_ledger::store::Result<GovernanceActivity> {
-        Ok(GovernanceActivity::default())
-    }
-}
-
-impl Store for MockStore {
-    type Transaction<'a> = MockTransaction<'a>;
-
-    fn next_snapshot(&self, epoch: Epoch) -> amaru_ledger::store::Result<()> {
-        self.db.next_snapshot(epoch)
-    }
-
-    fn create_transaction(&self) -> MockTransaction<'_> {
-        MockTransaction { flushed: &self.stable, progress: &self.progress }
-    }
-}
-
-/// Records the points written to the stable store instead of writing them, which keeps the test on
-/// the ledger's flush behaviour rather than RocksDB's (covered by its own tests).
-pub struct MockTransaction<'a> {
-    flushed: &'a Mutex<Vec<Point>>,
-    progress: &'a Mutex<Option<EpochTransitionProgress>>,
-}
-
-impl ReadStore for MockTransaction<'_> {
-    fn governance_activity(&self) -> amaru_ledger::store::Result<GovernanceActivity> {
-        Ok(GovernanceActivity::default())
-    }
-
-    /// A bootstrapped ledger always has a constitution; these tests never propose one, so any
-    /// anchor will do and there is no guardrails script to enforce.
-    #[expect(clippy::expect_used)]
-    fn constitution(&self) -> amaru_ledger::store::Result<Constitution> {
-        Ok(Constitution {
-            anchor: Anchor {
-                url: MaxString128::from_str("https://example.com").expect("valid anchor URL"),
-                content_hash: [0; 32].into(),
-            },
-            guardrail_script: None,
-        })
-    }
-}
-
-impl<'a> TransactionalContext<'a> for MockTransaction<'a> {
-    fn commit(self) -> amaru_ledger::store::Result<()> {
-        Ok(())
-    }
-
-    #[expect(clippy::unwrap_used)]
-    fn reset_epoch_transition_progress(&self) -> amaru_ledger::store::Result<()> {
-        *self.progress.lock().unwrap() = None;
-        Ok(())
-    }
-
-    #[expect(clippy::unwrap_used)]
-    fn try_epoch_transition(
-        &self,
-        from: Option<EpochTransitionProgress>,
-        to: Option<EpochTransitionProgress>,
-    ) -> amaru_ledger::store::Result<bool> {
-        let mut progress = self.progress.lock().unwrap();
-        if *progress == from {
-            *progress = to;
-            Ok(true)
-        } else {
-            Ok(false)
-        }
-    }
-
-    fn set_recently_pruned_proposals<'iter>(
-        &self,
-        _proposals: impl IntoIterator<Item = (&'iter amaru_kernel::ProposalId, amaru_kernel::RatificationStatus)>,
-    ) -> amaru_ledger::store::Result<()> {
-        Ok(())
-    }
-
-    fn prune_recently_unregistered_accounts(&self, _epoch: Epoch) -> amaru_ledger::store::Result<()> {
-        Ok(())
-    }
-
-    fn set_proposals_roots(&self, _roots: &ProposalsRoots) -> amaru_ledger::store::Result<()> {
-        Ok(())
-    }
-
-    fn set_protocol_parameters(&self, _protocol_parameters: &ProtocolParameters) -> amaru_ledger::store::Result<()> {
-        Ok(())
-    }
-
-    fn set_governance_activity(&self, _dormant_epochs: GovernanceActivity) -> amaru_ledger::store::Result<()> {
-        Ok(())
-    }
-
-    fn with_accounts(&self, _with: impl FnMut(accounts::Iter<'_, '_>)) -> amaru_ledger::store::Result<()> {
-        Ok(())
-    }
-
-    fn with_pools(&self, _with: impl FnMut(pools::Iter<'_, '_>)) -> amaru_ledger::store::Result<()> {
-        Ok(())
-    }
-
-    fn with_utxo(&self, _with: impl FnMut(utxo::Iter<'_, '_>)) -> amaru_ledger::store::Result<()> {
-        Ok(())
-    }
-
-    fn with_dreps(&self, _with: impl FnMut(dreps::Iter<'_, '_>)) -> amaru_ledger::store::Result<()> {
-        Ok(())
-    }
-
-    fn with_cc_members(&self, _with: impl FnMut(cc_members::Iter<'_, '_>)) -> amaru_ledger::store::Result<()> {
-        Ok(())
-    }
-
-    fn remove_proposals<T>(&self, _proposals: &BTreeMap<ProposalId, T>) -> amaru_ledger::store::Result<()> {
-        Ok(())
-    }
-
-    fn set_constitution(&self, _constitution: &amaru_kernel::Constitution) -> amaru_ledger::store::Result<()> {
-        Ok(())
-    }
-
-    fn update_constitutional_committee(
-        &self,
-        _status: &ConstitutionalCommitteeStatus,
-        _added: &BTreeMap<amaru_kernel::Credential, Epoch>,
-        _removed: &BTreeSet<amaru_kernel::Credential>,
-    ) -> amaru_ledger::store::Result<()> {
-        Ok(())
-    }
-
-    fn with_block_issuers(
-        &self,
-        _with: impl FnMut(amaru_ledger::store::columns::slots::Iter<'_, '_>),
-    ) -> amaru_ledger::store::Result<()> {
-        Ok(())
-    }
-
-    fn with_pots(&self, _with: impl FnMut(Box<dyn BorrowMut<pots::Row> + '_>)) -> amaru_ledger::store::Result<()> {
-        Ok(())
-    }
-
-    #[expect(clippy::unwrap_used)]
-    fn save(
-        &self,
-        _era_history: &EraHistory,
-        _protocol_parameters: &ProtocolParameters,
-        _governance_activity: GovernanceActivity,
-        _governance_activity_reset: Option<GovernanceActivityReset>,
-        point: &Point,
-        _issuer: Option<&pools::Key>,
-        _add: Columns<
-            impl Iterator<Item = (utxo::Key, utxo::Value)>,
-            impl Iterator<Item = pools::Value>,
-            impl Iterator<Item = (accounts::Key, accounts::Value)>,
-            impl Iterator<Item = (dreps::Key, dreps::Value)>,
-            impl Iterator<Item = (cc_members::Key, cc_members::Value)>,
-            impl Iterator<Item = (proposals::Key, proposals::Value)>,
-            impl Iterator<Item = (votes::Key, votes::Value)>,
-        >,
-        _remove: Columns<
-            impl Iterator<Item = utxo::Key>,
-            impl Iterator<Item = (pools::Key, Epoch)>,
-            impl Iterator<Item = accounts::Key>,
-            impl Iterator<Item = (dreps::Key, CertificatePointer)>,
-            impl Iterator<Item = cc_members::Key>,
-            impl Iterator<Item = ()>,
-            impl Iterator<Item = ()>,
-        >,
-        _withdrawals: impl Iterator<Item = accounts::Key>,
-    ) -> amaru_ledger::store::Result<()> {
-        self.flushed.lock().unwrap().push(*point);
-        Ok(())
+/// Wait for the background computation to publish the stake distribution of `epoch`.
+pub fn assert_publishes(store: &MockStore, epoch: Epoch) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while store.max_published_epoch() != epoch {
+        assert!(
+            Instant::now() < deadline,
+            "the stake distribution of epoch {epoch} is not published, the most recent epoch is {}",
+            store.max_published_epoch()
+        );
+        std::thread::sleep(Duration::from_millis(10));
     }
 }

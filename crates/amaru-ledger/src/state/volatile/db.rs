@@ -15,17 +15,14 @@
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     mem,
-    sync::Arc,
 };
 
 use amaru_kernel::{
-    Credential, Epoch, EraHistory, GlobalParameters, Hash, Lovelace, MemoizedTransactionOutput,
-    PREPROD_DEFAULT_PROTOCOL_PARAMETERS, Point, PoolId, Pots, ProposalId, ProposalsRoots, ProtocolParameters,
-    TransactionInput, size::SCRIPT,
+    Credential, Epoch, Hash, Lovelace, MemoizedTransactionOutput, PREPROD_DEFAULT_PROTOCOL_PARAMETERS, Point, PoolId,
+    Pots, ProposalId, ProposalsRoots, ProtocolParameters, TransactionInput, size::SCRIPT,
 };
 
 use crate::{
-    StakeDistribution,
     context::ProposalStateSlim,
     epoch_transition::{
         Computed, Effective, GovernanceActivity, GovernanceUpdates, PoolsEpochTransitionUpdates, Rewards, RewardsState,
@@ -37,7 +34,7 @@ use crate::{
             VolatileSequence, VolatileSeries, VolatileState, overlay::StateOverlay,
         },
     },
-    store::{HistoricalStores, Store},
+    store::Store,
 };
 
 #[derive(Debug)]
@@ -284,19 +281,6 @@ impl VolatileDB {
         self.overlay.epoch()
     }
 
-    /// Get the most recent taken, by peaking at the files on disk or looking an in-memory cached
-    /// value if available.
-    pub fn most_recent_snapshot<HS: HistoricalStores>(&self, snapshots: &HS) -> Epoch {
-        self.overlay.most_recent_snapshot(snapshots)
-    }
-
-    /// The latest stake distribution available. This only returns `Some(..)` during the beginning
-    /// of an epoch, prior to the entering the stability window. After that, the next stake
-    /// distribution is computed asynchronously and collected at the epoch boundary.
-    pub fn most_recent_stake_distribution(&self) -> Option<Arc<StakeDistribution>> {
-        self.overlay.stake_distribution()
-    }
-
     /// The protocol parameters carried by an in-flight epoch transition, if any.
     pub fn protocol_parameters(&self) -> &ProtocolParameters {
         self.overlay.pending_protocol_parameters().unwrap_or(&self.protocol_parameters)
@@ -352,9 +336,9 @@ impl VolatileDB {
         self.overlay.pending_proposals_roots()
     }
 
-    /// Whether the rewards for the in-flight epoch are still to be computed.
-    pub fn rewards_not_ready(&self) -> bool {
-        matches!(self.overlay.rewards(), RewardsState::NotReady)
+    /// Whether the overlay holds rewards that wait for the next epoch boundary.
+    pub fn has_computed_rewards(&self) -> bool {
+        matches!(self.overlay.rewards(), RewardsState::Computed(_))
     }
 
     pub fn take_computed_rewards(&mut self) -> Option<Rewards<Computed>> {
@@ -383,7 +367,6 @@ impl VolatileDB {
 
     pub fn transition(
         &mut self,
-        stake_distribution: Arc<StakeDistribution>,
         effective_rewards: Option<Rewards<Effective>>,
         pools_updates: PoolsEpochTransitionUpdates,
         governance_updates: GovernanceUpdates,
@@ -409,24 +392,16 @@ impl VolatileDB {
             "transitioning volatile series while a draining series is still present; two epoch boundaries inside the k-block window?"
         );
         self.draining = mem::take(&mut self.current);
-        self.overlay.transition(
-            stake_distribution,
-            effective_rewards,
-            pools_updates,
-            governance_updates,
-            donations,
-            account_exists,
-        );
+        self.overlay.transition(effective_rewards, pools_updates, governance_updates, donations, account_exists);
+    }
+
+    pub fn is_draining_empty(&self) -> bool {
+        self.draining.is_empty()
     }
 
     /// Whether an epoch transition has been computed but not yet flushed to the stable store.
-    pub fn is_epoch_transition_stable(&self, era_history: &EraHistory, global_parameters: &GlobalParameters) -> bool {
+    pub fn has_pending_epoch_transition(&self) -> bool {
         !self.overlay.is_empty()
-            && self.draining.view_front().is_none_or(|_| {
-                let absolute_slot = self.current.view_back().map(|fragment| fragment.slot()).unwrap_or_default();
-                let relative_slot = era_history.slot_in_epoch(absolute_slot, absolute_slot).unwrap_or_default();
-                relative_slot >= global_parameters.stability_window()
-            })
     }
 
     /// Flush the pending epoch transition to the stable store, refreshing the cached globals from
@@ -582,7 +557,6 @@ mod tests {
     /// Define a type with various `From` instance to ease the notations below and avoid repetition
     /// which requires annoying maintenance.
     struct EpochTransition {
-        stake_distribution: StakeDistribution,
         effective_rewards: Option<Rewards<Effective>>,
         pools_updates: PoolsEpochTransitionUpdates,
         governance_updates: GovernanceUpdates,
@@ -592,7 +566,6 @@ mod tests {
     impl EpochTransition {
         fn default() -> Self {
             Self {
-                stake_distribution: Default::default(),
                 effective_rewards: Default::default(),
                 pools_updates: Default::default(),
                 governance_updates: GovernanceUpdates::default(PREPROD_DEFAULT_PROTOCOL_PARAMETERS.clone()),
@@ -601,14 +574,7 @@ mod tests {
         }
 
         fn transition(self, db: &mut VolatileDB) {
-            db.transition(
-                Arc::new(self.stake_distribution),
-                self.effective_rewards,
-                self.pools_updates,
-                self.governance_updates,
-                self.donations,
-                |_| true,
-            )
+            db.transition(self.effective_rewards, self.pools_updates, self.governance_updates, self.donations, |_| true)
         }
     }
 

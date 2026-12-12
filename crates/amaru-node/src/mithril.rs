@@ -1739,16 +1739,21 @@ mod tests {
     async fn replay_retries_a_pending_block_on_stake_distribution_update() {
         let era_history = NetworkName::Preprod.as_era_history().unwrap().clone();
         let global = NetworkName::Preprod.as_global_parameters().unwrap().clone();
-        let epoch_two_start = era_history.epoch_bounds(Epoch::from(2)).unwrap().start.as_u64();
-        let parent = make_header(1, epoch_two_start, None);
+        // The default pool summaries are empty. A header of epoch 3 needs the stake distribution
+        // of epoch 1, which is not published yet.
+        let epoch_three_start = era_history.epoch_bounds(Epoch::from(3)).unwrap().start.as_u64();
+        let parent = make_header(1, epoch_three_start, None);
         let block =
-            EncodedTestBlock::from_seed(&make_header(2, epoch_two_start + 1, Some(parent.hash())), &era_history);
+            EncodedTestBlock::from_seed(&make_header(2, epoch_three_start + 1, Some(parent.hash())), &era_history);
         let store = Arc::new(InMemoryChainStore::new());
-        let parent_nonces = Nonces { epoch: Epoch::from(2), ..Nonces::for_tests() };
+        let parent_nonces = Nonces { epoch: Epoch::from(3), ..Nonces::for_tests() };
         store.store_validated_header(&parent, &parent_nonces).unwrap();
         let mut builder = TokioBuilder::default();
         builder.resources().put::<ResourceHeaderStore>(store.clone());
-        builder.resources().put::<ResourcePoolSummaries>(StakeDistributionSource::new().1);
+        // The source asks the ledger to prepare the missing stake distribution.
+        let (_publish, pool_summaries) = StakeDistributionSource::new();
+        builder.resources().put::<ResourceBlockValidation>(Arc::new(MockBlockValidator::new(parent.point())));
+        builder.resources().put::<ResourcePoolSummaries>(pool_summaries);
         builder.resources().put::<ResourceEraHistory>(era_history.clone());
         builder
             .resources()

@@ -283,58 +283,6 @@ fn test_equal_height_fork_winning_the_tiebreak_is_switched_to() {
 }
 
 #[test]
-fn test_partial_fork_switch_adopts_the_applied_prefix() {
-    // The ledger is on h2 (height 3) and switches to the fork h2a -> h3a (height 4): the switch
-    // stops at h2a because h3a fails to apply, and the applied prefix is adopted.
-    let mut prep = test_prep();
-    prep.set_current(prep.headers.h2.point());
-    prep.block_validator.with_partial_switch(
-        prep.headers.h3a.point(),
-        prep.headers.h2a.point(),
-        prep.headers.h3a.point(),
-    );
-    prep.store_headers(&prep.headers.all());
-    prep.store_blocks(&prep.headers.all());
-    prep.set_anchor(prep.headers.h0.hash());
-
-    let tip = prep.headers.h3a.point();
-    let applied_tip = prep.headers.h2a.point();
-    let parent = prep.headers.h2a.point();
-    let msg = ValidateBlockMsg::new(tip, parent, BlockHeight::from(0));
-
-    let expected = ValidateBlock {
-        current: applied_tip,
-        invalid_blocks: BTreeMap::from([(tip.hash(), tip.block_height())]),
-        ..prep.state.clone()
-    };
-    let (running, _guards, mut logs) = setup(&prep, msg.clone());
-    assert_trace_contains(
-        &running,
-        &[
-            te_input("vb-1", &msg).into(),
-            te_switch_to_fork("vb-1", &tip).into(),
-            tm_record_metrics("vb-1"),
-            te_send(
-                "vb-1",
-                "select_chain",
-                SelectChainMsg::block_validation_result(applied_tip, true, BlockHeight::from(0)),
-            )
-            .into(),
-            te_send("vb-1", "block_source", BlockSourceMsg::Validation { valid: true, point: applied_tip }).into(),
-            te_send("vb-1", "manager", AdoptChainMsg::new(applied_tip, BlockHeight::from(0))).into(),
-            te_send("vb-1", "select_chain", SelectChainMsg::block_validation_result(tip, false, BlockHeight::from(0)))
-                .into(),
-            te_send("vb-1", "block_source", BlockSourceMsg::Validation { valid: false, point: tip }).into(),
-            te_state("vb-1", &expected).into(),
-        ],
-    );
-    logs.assert_and_remove(Level::INFO, &["block.switch_fork"])
-        .assert_and_remove(Level::WARN, &["block.invalid", "fork switch partially applied"])
-        .assert_and_remove(Level::DEBUG, &["block.validate"])
-        .assert_no_remaining_at([Level::DEBUG, Level::INFO, Level::WARN, Level::ERROR]);
-}
-
-#[test]
 fn test_rolled_back_fork_switch_reports_the_failing_block() {
     // The ledger is on h2 (height 3) and switches to the fork h2a -> h3a (height 4): the switch
     // fails at its first block h2a, so the ledger restores its pre-switch state.
