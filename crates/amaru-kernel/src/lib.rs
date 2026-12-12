@@ -184,7 +184,7 @@ pub use cardano::{
     },
     ratification_status::{self, RatificationStatus},
     rational_number::{self, RationalNumber, SafeRatio, floor_to_lovelace, into_safe_ratio, safe_ratio},
-    raw_block::{RawBlock, extract_block_header_cbor},
+    raw_block::{HeaderContent, RawBlock, extract_block_header_cbor},
     redeemer::{self, Redeemer},
     redeemer_key::{self, RedeemerKey},
     redeemer_tag::{self, RedeemerTag},

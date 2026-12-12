@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use amaru_kernel::{Block, BlockBuilderConstraints, PeerCandidate, Point, Slot, Transaction};
+use amaru_kernel::{Block, BlockBuilderConstraints, HeaderHash, PeerCandidate, Point, Slot, Transaction};
 use amaru_ledger::{
     rules::block::BlockValidation,
     state::{State, volatile::VolatileFragment},
@@ -31,7 +31,7 @@ use amaru_observability::warn;
 use amaru_ouroboros_traits::{
     BlockBuilderConstraintsResponse, CanReadBlockBuilderConstraints, CanValidateBlocks, CanValidateTxs, ChainStore,
     ForkSwitchOutcome, HasStakePools, LedgerThreadTerminated, TransactionValidationError, ValidationMode,
-    can_validate_blocks::BlockValidationError,
+    can_validate_blocks::BlockValidationError, decode_block_addressed_by,
 };
 use amaru_uplc::arena_pool::ArenaPool;
 use anyhow::anyhow;
@@ -48,6 +48,14 @@ const JOIN_POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// and doubling the estimate. Exceeding it means a producer went out of bounds, which is
 /// treated as a bug rather than a back-pressure condition.
 const REQUEST_QUEUE_BOUND: usize = 16;
+
+pub(crate) fn load_ledger_block(store: &dyn ChainStore, hash: &HeaderHash) -> Result<Block, BlockValidationError> {
+    let block = store
+        .load_block(hash)
+        .map_err(|error| BlockValidationError::new(error.into()))?
+        .ok_or_else(|| BlockValidationError::new(anyhow!("block not found")))?;
+    Ok(decode_block_addressed_by(&block, hash))
+}
 
 /// Requests serviced by the ledger thread, each carrying the oneshot channel through which
 /// its response travels back to the requester.
@@ -278,14 +286,7 @@ impl CanValidateBlocks for BlockValidator {
         // Load the blocks corresponding to the headers to apply, in order, from the chain store.
         let forward_blocks = forward_tips
             .iter()
-            .map(|forward_tip| {
-                self.chain_store
-                    .load_block(&forward_tip.hash())
-                    .map_err(|e| BlockValidationError::new(anyhow!(e)))?
-                    .ok_or_else(|| BlockValidationError::new(anyhow!("block not found")))?
-                    .decode()
-                    .map_err(|e| BlockValidationError::new(anyhow!(e)))
-            })
+            .map(|forward_tip| load_ledger_block(self.chain_store.as_ref(), &forward_tip.hash()))
             .collect::<Result<Vec<_>, _>>()?;
 
         if forward_blocks.is_empty() {

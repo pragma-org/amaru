@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use amaru_kernel::{EraName, NetworkPoint, Peer, Point};
+use amaru_kernel::{NetworkPoint, Peer, Point};
 use amaru_observability::{CarriedHeader, Instrument, TraceContext, debug_span, info};
 use amaru_ouroboros::{ConnectionId, RemoteProtocol};
 use amaru_ouroboros_traits::{FindAncestorOnBestChainResult, NextBestChainHeader};
@@ -114,7 +114,7 @@ impl StageState<ResponderState, Responder> for ChainSyncResponder {
                 ResponderResult::FindIntersect(points) => {
                     let action = intersect(points, &Store::new(eff.clone()), self.upstream)
                         .await
-                        .context("failed to find intersection")?;
+                        .map_err(|error| anyhow!("failed to find intersection: {error:#}"))?;
                     if let ResponderAction::IntersectFound(point, _tip) = &action {
                         self.pointer = *point;
                     }
@@ -179,7 +179,7 @@ async fn next_header(
         NextBestChainHeader::MissingHeader { point } => Err(anyhow!("missing header for point {point}")),
         NextBestChainHeader::RollForward { point, header } => {
             *pointer = point;
-            Ok(Some(ResponderAction::RollForward(HeaderContent::new(&header, EraName::Conway), tip)))
+            Ok(Some(ResponderAction::RollForward(header, tip)))
         }
     }
 }
@@ -203,7 +203,7 @@ async fn next_header_rollback(
 }
 
 async fn intersect(points: Vec<NetworkPoint>, store: &Store, tip: Point) -> anyhow::Result<ResponderAction> {
-    Ok(match store.find_intersect_point(points).await {
+    Ok(match store.find_intersect_point(points).await? {
         Some(point) => ResponderAction::IntersectFound(point, tip),
         None => ResponderAction::IntersectNotFound(tip),
     })
@@ -309,6 +309,8 @@ impl ProtocolState<Responder> for ResponderState {
 
 #[cfg(test)]
 mod tests {
+    use amaru_kernel::EraName;
+
     use super::*;
     use crate::protocol::ProtoSpec;
 

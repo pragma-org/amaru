@@ -15,17 +15,18 @@
 use std::collections::BTreeMap;
 
 use amaru_kernel::{
-    Hash, Header, HeaderHash, IsHeader, NetworkPoint, NetworkTip, Point, PoolId, RawBlock, Slot, from_cbor, size,
-    size::HEADER,
+    EraName, Hash, Header, HeaderContent, HeaderHash, IsHeader, NetworkPoint, NetworkTip, Point, PoolId, RawBlock,
+    Slot, from_cbor, size, size::HEADER,
 };
-use amaru_ouroboros_traits::{BaseReadChainStore, Nonces, StoreError, block_addressed_by, header_addressed_by};
-use rocksdb::{Direction, IteratorMode, PrefixRange, ReadOptions};
+use amaru_ouroboros_traits::{BaseReadChainStore, Nonces, StoreError, header_addressed_by};
+use rocksdb::{DBPinnableSlice, Direction, IteratorMode, PrefixRange, ReadOptions};
 
 use crate::rocksdb::consensus::{
     DbOps, OPCERT_PREFIX, RocksDBStore,
     util::{
         ANCHOR_PREFIX, BEST_CHAIN_PREFIX, BLOCK_PREFIX, CHAIN_PREFIX, CHILD_PREFIX, CONSENSUS_PREFIX_LEN,
-        HEADER_PREFIX, NONCES_PREFIX,
+        HEADER_PREFIX, HISTORICAL_BLOCK_PREFIX, NONCES_PREFIX, block_metadata_key, decode_historical_point,
+        historical_block_key,
     },
 };
 
@@ -34,13 +35,7 @@ where
     T: DbOps + Send + Sync,
 {
     fn load_header(&self, hash: &HeaderHash) -> Option<Header> {
-        let prefix = [&HEADER_PREFIX[..], &hash[..]].concat();
-        self.db
-            .get_pinned(&prefix, ReadOptions::default())
-            .ok()
-            .flatten()
-            .and_then(|bytes| from_cbor(bytes.as_ref()))
-            .map(|header| header_addressed_by(header, hash))
+        self.read_header(hash).ok().flatten()
     }
 
     fn load_header_with_validity(&self, hash: &HeaderHash) -> Option<(Header, Option<bool>)> {
@@ -124,16 +119,52 @@ where
         }
     }
 
+    fn find_historical_intersect(&self, point: NetworkPoint) -> Result<Option<Point>, StoreError> {
+        let NetworkPoint::Specific(slot, _) = point else { return Ok(None) };
+        let key = historical_block_key(slot);
+        let Some(bytes) = self.db.get_pinned(&key, ReadOptions::default())? else {
+            return Ok(None);
+        };
+        self.historical_slot(&key, &bytes)?
+            .find(|(stored, _)| *stored == point)
+            .map(|(stored, _)| self.read_historical_header(stored).map(|(point, _)| point))
+            .transpose()
+    }
+
+    fn next_historical_header(&self, pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError> {
+        let mut opts = ReadOptions::default();
+        opts.set_iterate_range(PrefixRange(HISTORICAL_BLOCK_PREFIX));
+        let start = historical_block_key(pointer.slot_or_default());
+        let from_origin = pointer == Point::Origin;
+        let parent = (!from_origin).then_some(pointer.hash());
+        let slots = self.db.iterator_opt(IteratorMode::From(&start, Direction::Forward), opts);
+        // A successor is either in the pointer's slot (Byron) or in the next indexed slot.
+        for (index, entry) in slots.take(2).enumerate() {
+            let (key, value) = entry.map_err(|error| StoreError::ReadError { error: error.to_string() })?;
+            let check_pointer = index == 0 && !from_origin;
+            if check_pointer && key.as_ref() != start.as_slice() {
+                return Ok(None);
+            }
+            let mut points = self.historical_slot(&key, &value)?;
+            if check_pointer && !points.clone().any(|(point, _)| point.hash() == pointer.hash()) {
+                return Ok(None);
+            }
+            if let Some((point, _)) = points.find(|(_, previous)| *previous == parent) {
+                return self.read_historical_header(point).map(Some);
+            }
+            if index == 1 && !from_origin {
+                return Err(StoreError::ReadError { error: format!("missing historical successor of {pointer}") });
+            }
+        }
+        Ok(None)
+    }
+
     fn load_block(&self, hash: &HeaderHash) -> Result<Option<RawBlock>, StoreError> {
-        Ok(self
-            .db
-            .get_pinned(&[&BLOCK_PREFIX[..], &hash[..]].concat(), ReadOptions::default())?
-            .map(|bytes| block_addressed_by(bytes.as_ref().into(), hash)))
+        Ok(self.pinned_block(hash)?.map(|bytes| bytes.as_ref().into()))
     }
 
     fn has_block(&self, hash: &HeaderHash) -> Result<bool, StoreError> {
-        let prefix = [&BLOCK_PREFIX[..], &hash[..]].concat();
-        self.db.get_pinned(&prefix, ReadOptions::default()).map(|opt| opt.is_some())
+        Ok(self.pinned_block(hash)?.is_some())
     }
 
     fn get_nonces(&self, header: &HeaderHash) -> Option<Nonces> {
@@ -220,6 +251,75 @@ where
     fn has_header(&self, hash: &HeaderHash) -> bool {
         let prefix = [&HEADER_PREFIX[..], &hash[..]].concat();
         self.db.get_pinned(&prefix, ReadOptions::default()).map(|opt| opt.is_some()).unwrap_or(false)
+    }
+}
+
+impl<T: DbOps + Send + Sync> RocksDBStore<T> {
+    /// Recover both a boundary block and a regular block when they share an indexed slot.
+    fn historical_slot(
+        &self,
+        key: &[u8],
+        bytes: &[u8],
+    ) -> Result<impl Iterator<Item = (NetworkPoint, Option<HeaderHash>)> + Clone, StoreError> {
+        let NetworkPoint::Specific(slot, mut hash) = decode_historical_point(bytes)? else {
+            return Err(StoreError::ReadError { error: "invalid historical block point".into() });
+        };
+        if key != historical_block_key(slot) {
+            return Err(StoreError::ReadError { error: "historical index slot mismatch".into() });
+        }
+        let mut points = [None; 2];
+        for index in 0..=points.len() {
+            let Some((stored_slot, parent)) = self.read_block_metadata(&hash)? else { break };
+            if stored_slot != slot {
+                break;
+            }
+            let Some(point) = points.get_mut(index) else {
+                return Err(StoreError::ReadError { error: "more than two historical blocks at one slot".into() });
+            };
+            *point = Some((NetworkPoint::Specific(slot, hash), parent));
+            let Some(parent) = parent else { break };
+            hash = parent;
+        }
+        Ok(points.into_iter().rev().flatten())
+    }
+
+    fn pinned_block(&self, hash: &HeaderHash) -> Result<Option<DBPinnableSlice<'_>>, StoreError> {
+        self.db.get_pinned(&[&BLOCK_PREFIX[..], &hash[..]].concat(), ReadOptions::default())
+    }
+
+    fn read_header(&self, hash: &HeaderHash) -> Result<Option<Header>, StoreError> {
+        let key = [&HEADER_PREFIX[..], &hash[..]].concat();
+        Ok(self
+            .db
+            .get_pinned(&key, ReadOptions::default())?
+            .and_then(|bytes| from_cbor(bytes.as_ref()))
+            .map(|header| header_addressed_by(header, hash)))
+    }
+
+    /// Copy only the header out of the pinned block value, and read each block at most once.
+    fn read_historical_header(&self, point: NetworkPoint) -> Result<(Point, HeaderContent), StoreError> {
+        if let Some(header) = self.read_header(&point.hash())? {
+            return Ok((header.point(), HeaderContent::new(&header, EraName::Conway)));
+        }
+        let bytes = self
+            .pinned_block(&point.hash())?
+            .ok_or_else(|| StoreError::ReadError { error: format!("missing historical block {point}") })?;
+        let read_error = |error: amaru_kernel::cbor::decode::Error| StoreError::ReadError { error: error.to_string() };
+        let header = HeaderContent::from_block(&bytes).map_err(read_error)?;
+        Ok((point.with_height(header.block_height().map_err(read_error)?), header))
+    }
+
+    pub(super) fn read_block_metadata(
+        &self,
+        hash: &HeaderHash,
+    ) -> Result<Option<(Slot, Option<HeaderHash>)>, StoreError> {
+        self.db
+            .get_pinned(&block_metadata_key(hash), ReadOptions::default())?
+            .map(|bytes| {
+                from_cbor(bytes.as_ref())
+                    .ok_or_else(|| StoreError::ReadError { error: format!("invalid block metadata for {hash}") })
+            })
+            .transpose()
     }
 }
 

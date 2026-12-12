@@ -14,7 +14,7 @@
 
 use std::{collections::VecDeque, fmt::Display, path::PathBuf};
 
-use amaru_kernel::{Header, HeaderHash, IsHeader, NonEmptyVec, Point, RawBlock};
+use amaru_kernel::{Block, Header, HeaderContent, HeaderHash, IsHeader, NonEmptyVec, Point, RawBlock};
 use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -98,8 +98,15 @@ pub fn header_addressed_by(header: Header, hash: &HeaderHash) -> Header {
 /// the header's `block_body_hash`.
 ///
 /// Decode failure or a hash mismatch means the database is corrupt.
-#[expect(clippy::panic)]
 pub fn block_addressed_by(block: RawBlock, hash: &HeaderHash) -> RawBlock {
+    decode_block_addressed_by(&block, hash);
+    block
+}
+
+/// Decode a block for ledger use after checking its header and body hashes.
+/// Panics on store corruption, like [`block_addressed_by`].
+#[expect(clippy::panic)]
+pub fn decode_block_addressed_by(block: &RawBlock, hash: &HeaderHash) -> Block {
     let header = match block.decode_header() {
         Ok(header) => header,
         Err(error) => panic!(
@@ -113,12 +120,13 @@ pub fn block_addressed_by(block: RawBlock, hash: &HeaderHash) -> RawBlock {
         );
     }
     let expected_body = header.body().block_body_hash;
-    let actual_body = match block.decode().map(|blk| blk.body_hash()) {
-        Ok(body_hash) => body_hash,
+    let block = match block.decode() {
+        Ok(block) => block,
         Err(error) => panic!(
             "chain-store integrity failure: block stored at key {hash} has an undecodable body ({error}); the database is corrupt and Amaru cannot continue"
         ),
     };
+    let actual_body = block.body_hash();
     if expected_body != actual_body {
         panic!(
             "chain-store integrity failure: block stored at key {hash} has body hash {actual_body} but header claims {expected_body}; the database is corrupt and Amaru cannot continue"
@@ -188,5 +196,5 @@ pub enum NextBestChainHeader {
     NeedRollback,
     AtTip,
     MissingHeader { point: Point },
-    RollForward { point: Point, header: Header },
+    RollForward { point: Point, header: HeaderContent },
 }

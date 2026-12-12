@@ -20,8 +20,7 @@ use std::{
 use amaru_kernel::{Header, HeaderHash, IsHeader, NetworkPoint, ORIGIN_HASH, Point, PoolId, RawBlock, Slot};
 
 use crate::{
-    DiagnosticChainStore, FullChainStore, Nonces, OpcertSequenceNumbers, StoreError, block_addressed_by,
-    header_addressed_by,
+    DiagnosticChainStore, FullChainStore, Nonces, OpcertSequenceNumbers, StoreError, header_addressed_by,
     stores::chain_store::{BaseReadChainStore, ReadChainStore, WriteChainStore},
 };
 
@@ -121,7 +120,7 @@ impl BaseReadChainStore for InMemoryChainStore {
     #[expect(clippy::unwrap_used)]
     fn load_block(&self, hash: &HeaderHash) -> Result<Option<RawBlock>, StoreError> {
         let inner = self.inner.lock().unwrap();
-        Ok(inner.blocks.get(hash).cloned().map(|block| block_addressed_by(block, hash)))
+        Ok(inner.blocks.get(hash).cloned())
     }
 
     #[expect(clippy::unwrap_used)]
@@ -329,7 +328,7 @@ impl BaseReadChainStore for InMemConsensusSnapshot {
     }
 
     fn load_block(&self, hash: &HeaderHash) -> Result<Option<RawBlock>, StoreError> {
-        Ok(self.blocks.get(hash).cloned().map(|block| block_addressed_by(block, hash)))
+        Ok(self.blocks.get(hash).cloned())
     }
 
     fn has_block(&self, hash: &HeaderHash) -> Result<bool, StoreError> {
@@ -495,14 +494,7 @@ impl DiagnosticChainStore for InMemoryChainStore {
     #[expect(clippy::unwrap_used)]
     fn load_blocks(&self) -> Box<dyn Iterator<Item = (HeaderHash, RawBlock)> + '_> {
         let inner = self.inner.lock().unwrap();
-        Box::new(
-            inner
-                .blocks
-                .iter()
-                .map(|(hash, block)| (*hash, block_addressed_by(block.clone(), hash)))
-                .collect::<Vec<_>>()
-                .into_iter(),
-        )
+        Box::new(inner.blocks.clone().into_iter())
     }
 
     #[expect(clippy::unwrap_used)]
@@ -516,7 +508,7 @@ impl FullChainStore for InMemoryChainStore {}
 
 #[cfg(test)]
 mod tests {
-    use amaru_kernel::{IsHeader, cardano::network_block::EncodedTestBlock, make_header};
+    use amaru_kernel::{IsHeader, make_header};
 
     use super::*;
     use crate::{DiagnosticChainStore, ReadChainStore};
@@ -562,20 +554,6 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "chain-store integrity failure")]
-    fn load_block_panics_when_block_is_stored_under_the_wrong_hash() {
-        let store = InMemoryChainStore::new();
-        let stored = EncodedTestBlock::from_seed(&make_header(1, 0, None), &amaru_kernel::EraHistory::default());
-        let requested =
-            EncodedTestBlock::from_seed(&make_header(2, 1, None), &amaru_kernel::EraHistory::default()).header.hash();
-        {
-            let mut inner = store.inner.lock().unwrap();
-            inner.blocks.insert(requested, stored.raw);
-        }
-        let _ = store.load_block(&requested);
-    }
-
-    #[test]
-    #[should_panic(expected = "chain-store integrity failure")]
     fn load_headers_panics_when_a_key_does_not_match_the_header() {
         let store = InMemoryChainStore::new();
         let stored = make_header(1, 0, None);
@@ -585,30 +563,5 @@ mod tests {
             inner.headers.insert(requested, stored);
         }
         let _ = store.load_headers().count();
-    }
-
-    #[test]
-    #[should_panic(expected = "chain-store integrity failure")]
-    fn load_block_panics_when_body_hash_does_not_match_header() {
-        let store = InMemoryChainStore::new();
-        let block = EncodedTestBlock::from_seed(&make_header(1, 0, None), &amaru_kernel::EraHistory::default());
-        let mut bytes = block.raw.to_vec();
-        *bytes.last_mut().unwrap() ^= 0xff;
-        store.store_block(&block.header.hash(), &RawBlock::from(bytes.as_slice())).unwrap();
-        let _ = store.load_block(&block.header.hash());
-    }
-
-    #[test]
-    #[should_panic(expected = "chain-store integrity failure")]
-    fn load_blocks_panics_when_a_key_does_not_match_the_block() {
-        let store = InMemoryChainStore::new();
-        let stored = EncodedTestBlock::from_seed(&make_header(1, 0, None), &amaru_kernel::EraHistory::default());
-        let requested =
-            EncodedTestBlock::from_seed(&make_header(2, 1, None), &amaru_kernel::EraHistory::default()).header.hash();
-        {
-            let mut inner = store.inner.lock().unwrap();
-            inner.blocks.insert(requested, stored.raw);
-        }
-        let _ = store.load_blocks().count();
     }
 }

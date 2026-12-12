@@ -17,9 +17,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use amaru_kernel::{HeaderHash, IsHeader as _};
+use amaru_kernel::{Header, HeaderHash, IsHeader as _, NetworkPoint, RawBlock, Slot, to_cbor};
 use amaru_ouroboros_traits::{BaseReadChainStore, StoreError};
-use rocksdb::{DB, WriteBatch};
+use rocksdb::{DB, IteratorMode, PrefixRange, ReadOptions, WriteBatch};
 
 use crate::rocksdb::{
     RocksDbConfig,
@@ -28,8 +28,9 @@ use crate::rocksdb::{
         base_read_chain_store::opcert_key,
         check_db_version, migrate_db, set_version,
         util::{
-            BLOCK_PREFIX, CHAIN_DB_VERSION, CHILD_PREFIX, HEADER_PREFIX, NONCES_PREFIX, chain_readonly_opts, open_db,
-            open_or_create_db,
+            BLOCK_METADATA_PREFIX, BLOCK_PREFIX, CHAIN_DB_VERSION, CHILD_PREFIX, CONSENSUS_PREFIX_LEN, HEADER_PREFIX,
+            HISTORICAL_BLOCK_PREFIX, NONCES_PREFIX, block_metadata_key, chain_readonly_opts, decode_historical_point,
+            historical_block_key, open_db, open_or_create_db,
         },
     },
 };
@@ -125,21 +126,73 @@ impl RocksDBStore<DB> {
         self.db.write(batch).map_err(|e| StoreError::WriteError { error: e.to_string() })
     }
 
-    pub fn remove_block(&self, hash: &HeaderHash) -> Result<(), StoreError> {
+    /// Return the last imported point, or origin if an import has started but no batch has committed.
+    pub fn historical_import_progress(&self) -> Result<Option<NetworkPoint>, StoreError> {
+        if let Some(value) = self.last_value_with_prefix(HISTORICAL_BLOCK_PREFIX)? {
+            return decode_historical_point(&value).map(Some);
+        }
+        Ok(self.last_value_with_prefix(BLOCK_METADATA_PREFIX)?.map(|_| NetworkPoint::Origin))
+    }
+
+    fn last_value_with_prefix(&self, prefix: [u8; CONSENSUS_PREFIX_LEN]) -> Result<Option<Box<[u8]>>, StoreError> {
+        let mut opts = ReadOptions::default();
+        opts.set_iterate_range(PrefixRange(prefix));
+        opts.set_total_order_seek(true);
+        self.db
+            .iterator_opt(IteratorMode::End, opts)
+            .next()
+            .transpose()
+            .map(|entry| entry.map(|(_, value)| value))
+            .map_err(|error| StoreError::ReadError { error: error.to_string() })
+    }
+
+    /// Store the bootstrap block's metadata before its slot is indexed by the historical import.
+    pub fn prepare_historical_import(&self, header: &Header) -> Result<(), StoreError> {
+        self.db
+            .put(block_metadata_key(&header.hash()), to_cbor(&(header.slot(), header.parent())))
+            .map_err(|error| StoreError::WriteError { error: error.to_string() })
+    }
+
+    /// Store a bounded batch from a verified archive for serving to peers, including range links,
+    /// without changing headers or chain selection. Blocks remain opaque in storage;
+    /// ledger callers must check their integrity before processing them.
+    /// Blocks must be in archive order; the last block at each slot is indexed.
+    pub fn store_historical_blocks(
+        &self,
+        blocks: &[(NetworkPoint, Option<HeaderHash>, RawBlock)],
+    ) -> Result<(), StoreError> {
+        let Some(first_slot) = blocks.iter().map(|(point, _, _)| point.slot_or_default()).min() else {
+            return Ok(());
+        };
+        // A batch beyond the index cannot replace an already indexed same-slot successor.
+        let may_overlap_history =
+            matches!(self.historical_import_progress()?, Some(NetworkPoint::Specific(slot, _)) if slot >= first_slot);
         self.with_batch(|batch| {
-            batch.delete([&BLOCK_PREFIX[..], &hash[..]].concat());
-            batch.delete([&HEADER_PREFIX[..], &hash[..], &[0]].concat());
+            for (point, parent, block) in blocks {
+                let hash = point.hash();
+                let slot = point.slot_or_default();
+                batch.put([&BLOCK_PREFIX[..], &hash[..]].concat(), block.as_ref());
+                batch.put(block_metadata_key(&hash), to_cbor(&(slot, parent)));
+                if may_overlap_history
+                    && let Some(current) = self.read_historical_block(slot)?
+                    && self.read_block_metadata(&current.hash())?.is_some_and(|(_, parent)| parent == Some(hash))
+                {
+                    continue;
+                }
+                batch.put(historical_block_key(slot), to_cbor(point));
+            }
             Ok(())
         })
     }
 
+    pub fn remove_block(&self, hash: &HeaderHash) -> Result<(), StoreError> {
+        self.with_batch(|batch| self.delete_block(batch, hash))
+    }
+
     pub fn remove_header(&self, hash: &HeaderHash) -> Result<(), StoreError> {
-        let parent = self.load_header(hash).and_then(|h| h.parent());
         let header = self.load_header(hash);
         self.with_batch(|batch| {
-            if let Some(parent) = parent {
-                batch.delete([&CHILD_PREFIX[..], &parent[..], &hash[..]].concat());
-            }
+            self.delete_block(batch, hash)?;
             if let Some(header) = &header {
                 if let Some(parent) = header.parent() {
                     batch.delete([&CHILD_PREFIX[..], &parent[..], &hash[..]].concat());
@@ -147,10 +200,39 @@ impl RocksDBStore<DB> {
                 batch.delete(opcert_key(header));
             }
             batch.delete([&HEADER_PREFIX[..], &hash[..]].concat());
-            batch.delete([&BLOCK_PREFIX[..], &hash[..]].concat());
-            batch.delete([&HEADER_PREFIX[..], &hash[..], &[0]].concat());
             batch.delete([&NONCES_PREFIX[..], &hash[..]].concat());
             Ok(())
         })
+    }
+
+    fn read_historical_block(&self, slot: Slot) -> Result<Option<NetworkPoint>, StoreError> {
+        DbOps::get_pinned(&self.db, &historical_block_key(slot), ReadOptions::default())?
+            .as_deref()
+            .map(decode_historical_point)
+            .transpose()
+    }
+
+    fn delete_block(&self, batch: &mut WriteBatch, hash: &HeaderHash) -> Result<(), StoreError> {
+        self.remove_historical_block_index(batch, hash)?;
+        batch.delete([&BLOCK_PREFIX[..], &hash[..]].concat());
+        batch.delete(block_metadata_key(hash));
+        batch.delete([&HEADER_PREFIX[..], &hash[..], &[0]].concat());
+        Ok(())
+    }
+
+    fn remove_historical_block_index(&self, batch: &mut WriteBatch, hash: &HeaderHash) -> Result<(), StoreError> {
+        if let Some((slot, parent)) = self.read_block_metadata(hash)?
+            && self.read_historical_block(slot)? == Some(NetworkPoint::Specific(slot, *hash))
+        {
+            let key = historical_block_key(slot);
+            if let Some(parent) = parent
+                && self.read_block_metadata(&parent)?.is_some_and(|(parent_slot, _)| parent_slot == slot)
+            {
+                batch.put(key, to_cbor(&NetworkPoint::Specific(slot, parent)));
+            } else {
+                batch.delete(key);
+            }
+        }
+        Ok(())
     }
 }

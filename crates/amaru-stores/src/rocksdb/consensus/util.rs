@@ -14,6 +14,7 @@
 
 use std::path::PathBuf;
 
+use amaru_kernel::{HeaderHash, NetworkPoint, Slot, from_cbor};
 use amaru_ouroboros_traits::StoreError;
 use rocksdb::{BlockBasedOptions, Cache, DB, Options};
 
@@ -45,16 +46,35 @@ pub const CHAIN_READONLY_MAX_OPEN_FILES: i32 = 64;
 /// Increment this number by 1 every time the "schema" is updated, eg. a new
 /// type of keys is added, prefixes are changed, etc. then provide a migration
 /// function from the previous version.
-pub const CHAIN_DB_VERSION: u16 = 6;
+pub const CHAIN_DB_VERSION: u16 = 7;
 
 pub(crate) const ANCHOR_PREFIX: [u8; CONSENSUS_PREFIX_LEN] = *b"ancho";
 pub(crate) const BEST_CHAIN_PREFIX: [u8; CONSENSUS_PREFIX_LEN] = *b"best_";
 pub(crate) const BLOCK_PREFIX: [u8; CONSENSUS_PREFIX_LEN] = *b"block";
+/// CBOR `(slot, parent_hash)` for verified archive blocks, keyed by header hash.
+pub(crate) const BLOCK_METADATA_PREFIX: [u8; CONSENSUS_PREFIX_LEN] = *b"bmeta";
+/// CBOR `NetworkPoint` of the last historical block at each big-endian slot.
+pub(crate) const HISTORICAL_BLOCK_PREFIX: [u8; CONSENSUS_PREFIX_LEN] = *b"histo";
 pub(crate) const CHAIN_PREFIX: [u8; CONSENSUS_PREFIX_LEN] = *b"chain";
 pub(crate) const CHILD_PREFIX: [u8; CONSENSUS_PREFIX_LEN] = *b"child";
 pub(crate) const HEADER_PREFIX: [u8; CONSENSUS_PREFIX_LEN] = *b"heade";
 pub(crate) const NONCES_PREFIX: [u8; CONSENSUS_PREFIX_LEN] = *b"nonce";
 pub(crate) const OPCERT_PREFIX: [u8; CONSENSUS_PREFIX_LEN] = *b"ocert";
+
+pub(crate) fn historical_block_key(slot: Slot) -> [u8; CONSENSUS_PREFIX_LEN + 8] {
+    let mut key = [0; CONSENSUS_PREFIX_LEN + 8];
+    key[..CONSENSUS_PREFIX_LEN].copy_from_slice(&HISTORICAL_BLOCK_PREFIX);
+    key[CONSENSUS_PREFIX_LEN..].copy_from_slice(&slot.as_u64().to_be_bytes());
+    key
+}
+
+pub(crate) fn block_metadata_key(hash: &HeaderHash) -> Vec<u8> {
+    [&BLOCK_METADATA_PREFIX[..], &hash[..]].concat()
+}
+
+pub(crate) fn decode_historical_point(bytes: &[u8]) -> Result<NetworkPoint, StoreError> {
+    from_cbor(bytes).ok_or_else(|| StoreError::ReadError { error: "invalid historical block point".into() })
+}
 
 /// Configure RocksDB options for the live read-write chain DB.
 pub(crate) fn chain_live_opts(config: &RocksDbConfig) -> Options {

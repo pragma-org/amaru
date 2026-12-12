@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use amaru_kernel::{Header, HeaderHash, NetworkPoint, Point, PoolId, RawBlock};
+use amaru_kernel::{Header, HeaderContent, HeaderHash, NetworkPoint, Point, PoolId, RawBlock};
 use parking_lot::Mutex;
 
 use crate::{
@@ -95,6 +95,14 @@ impl BaseReadChainStore for OverridingChainStore {
         self.inner.load_header(hash)
     }
 
+    fn find_historical_intersect(&self, point: NetworkPoint) -> Result<Option<Point>, StoreError> {
+        self.inner.find_historical_intersect(point)
+    }
+
+    fn next_historical_header(&self, pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError> {
+        self.inner.next_historical_header(pointer)
+    }
+
     fn load_header_with_validity(&self, hash: &HeaderHash) -> Option<(Header, Option<bool>)> {
         self.inner.load_header_with_validity(hash)
     }
@@ -153,6 +161,14 @@ impl ReadChainStore for OverridingChainStore {
 impl BaseReadChainStore for OverridingChainStoreSnapshot<'_> {
     fn load_header(&self, hash: &HeaderHash) -> Option<Header> {
         self.inner.load_header(hash)
+    }
+
+    fn find_historical_intersect(&self, point: NetworkPoint) -> Result<Option<Point>, StoreError> {
+        self.inner.find_historical_intersect(point)
+    }
+
+    fn next_historical_header(&self, pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError> {
+        self.inner.next_historical_header(pointer)
     }
 
     fn load_header_with_validity(&self, hash: &HeaderHash) -> Option<(Header, Option<bool>)> {
