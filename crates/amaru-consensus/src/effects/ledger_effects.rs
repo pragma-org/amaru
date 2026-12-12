@@ -65,9 +65,6 @@ pub trait LedgerOps: Send + Sync {
     /// 2025), so it should be called with care. Please cache the result, it
     /// only changes meaningfully once per epoch.
     fn registered_relay_candidates(&self) -> BoxFuture<'_, Result<BTreeSet<PeerCandidate>, BlockValidationError>>;
-
-    /// Ask the ledger to compute the pool summaries required to validate a header at `slot`.
-    fn request_pool_summaries(&self, slot: Slot) -> BoxFuture<'static, ()>;
 }
 
 /// Implementation of LedgerOps using amaru_pure_stage::Effects.
@@ -143,10 +140,6 @@ impl<S: Send + Sync + 'static> LedgerOps for Ledger<S> {
 
     fn registered_relay_candidates(&self) -> BoxFuture<'_, Result<BTreeSet<PeerCandidate>, BlockValidationError>> {
         self.effects.external(RegisteredRelayCandidatesEffect)
-    }
-
-    fn request_pool_summaries(&self, slot: Slot) -> BoxFuture<'static, ()> {
-        self.effects.external(RequestPoolSummariesEffect::new(slot))
     }
 }
 
@@ -424,32 +417,6 @@ impl ExternalEffectAPI for MaxStakeEpochEffect {
             .expect("MaxStakeEpochEffect requires a ResourcePoolSummaries resource")
             .max_epoch();
         self.wrap_sync(epoch)
-    }
-}
-
-#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct RequestPoolSummariesEffect {
-    slot: Slot,
-}
-
-impl RequestPoolSummariesEffect {
-    pub fn new(slot: Slot) -> Self {
-        Self { slot }
-    }
-}
-
-impl ExternalEffectAPI for RequestPoolSummariesEffect {
-    type Response = ();
-
-    #[expect(clippy::expect_used)]
-    fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
-        self.wrap(|effect| async move {
-            let ledger = resources
-                .get::<ResourceBlockValidation>()
-                .expect("RequestPoolSummariesEffect requires a ResourceBlockValidation resource")
-                .clone();
-            ledger.request_pool_summaries(effect.slot).await
-        })
     }
 }
 

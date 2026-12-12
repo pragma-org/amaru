@@ -110,8 +110,7 @@ pub const MAX_HEADER_CLOCK_SKEW: Duration = Duration::from_secs(2);
 ///   pipelined before validation failed. Shares the [`TrackPeersMsg::RecheckLedger`] timer
 ///   ([`LEDGER_RECHECK_INTERVAL`]). Each wake reads the published stake epoch and retries once
 ///   that epoch covers the header. The ledger publishes the snapshot from its own thread and
-///   does not send into this stage. The ledger is asked once to prepare that stake distribution:
-///   it keeps the request until its tip allows the computation.
+///   does not send into this stage.
 /// - **ClockSkew** — header slot onset is at most [`MAX_HEADER_CLOCK_SKEW`] in the future.
 ///   Contributes the header onset as the next recheck deadline; `RequestNext` may already have been sent.
 /// - **FollowUp** — further headers arrived while the peer was already deferred. Held until
@@ -680,16 +679,6 @@ impl TrackPeers {
             .min()
     }
 
-    /// If a header could not be rolled forward because a stake distribution was missing, send a
-    /// request to the ledger, then defer the header.
-    async fn defer_roll_forward(&mut self, deferred: DeferredHeader, eff: &Effects<TrackPeersMsg>) {
-        if let DeferReason::StakeDistribution { header, .. } = &deferred.reason {
-            // This only fails when the ledger thread has terminated, and then the node stops.
-            let _ = Ledger::new(eff.clone()).request_pool_summaries(header.slot()).await;
-        }
-        self.defer(deferred);
-    }
-
     /// Ensure at most one outstanding `RecheckLedger` while deferred work still needs a wake.
     async fn ensure_recheck_armed(&mut self, eff: &Effects<TrackPeersMsg>) {
         let needs_timer = self.deferred.iter().any(|d| {
@@ -1039,7 +1028,7 @@ impl TrackPeers {
                         received_at: now,
                     };
                     if let Err(dh) = self.try_roll_forward(args, &eff, now).await {
-                        self.defer_roll_forward(dh, &eff).await;
+                        self.defer(dh);
                         self.ensure_recheck_armed(&eff).await;
                     }
                 }
@@ -1131,7 +1120,7 @@ impl TrackPeers {
             if let Err(dh) = self.try_roll_forward(d.into(), eff, current_time).await {
                 // the connection must still be marked as blocked
                 blocked.insert(conn_id);
-                self.defer_roll_forward(dh, eff).await;
+                self.defer(dh);
             }
         }
         self.ensure_recheck_armed(eff).await;
