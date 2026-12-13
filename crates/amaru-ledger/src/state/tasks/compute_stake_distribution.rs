@@ -38,7 +38,7 @@ use crate::{
 pub(crate) struct ComputeStakeDistribution<PreviousSnapshot> {
     /// Snapshot of the previous epoch; source of the rotated stake distribution as well as the
     /// block issuers and pots for the rewards calculation.
-    previous_epoch_snapshot: PreviousSnapshot,
+    previous_epoch_snapshot: Arc<PreviousSnapshot>,
     /// Callback invoked with the computed pool summaries to publish them to consumers.
     on_stake_dist_updated: Arc<dyn Fn(PoolSummaries) + Send + Sync>,
     network: NetworkName,
@@ -48,7 +48,7 @@ pub(crate) struct ComputeStakeDistribution<PreviousSnapshot> {
 
 impl<PreviousSnapshot> ComputeStakeDistribution<PreviousSnapshot> {
     pub fn new(
-        previous_epoch_snapshot: PreviousSnapshot,
+        previous_epoch_snapshot: Arc<PreviousSnapshot>,
         on_stake_dist_updated: Arc<dyn Fn(PoolSummaries) + Send + Sync>,
         network: NetworkName,
         era_history: EraHistory,
@@ -58,13 +58,13 @@ impl<PreviousSnapshot> ComputeStakeDistribution<PreviousSnapshot> {
     }
 }
 
-impl<PreviousSnapshot: Snapshot> Runnable<Option<StakeDistribution>> for ComputeStakeDistribution<PreviousSnapshot> {
+impl<PreviousSnapshot: Snapshot> Runnable<StakeDistribution> for ComputeStakeDistribution<PreviousSnapshot> {
     /// Compute the stake distribution from the previous epoch and publish its pool summaries via
     /// the callback, which wakes consumers waiting for its epoch.
-    fn run(self, cancellable: Cancellable) -> Result<Option<StakeDistribution>, StateError> {
+    fn run(self, cancellable: Cancellable) -> Result<StakeDistribution, StateError> {
         cancellable.check_cancelled()?;
         let distribution = compute_stake_distribution(
-            &self.previous_epoch_snapshot,
+            self.previous_epoch_snapshot.as_ref(),
             self.network,
             &self.era_history,
             self.observer.clone(),
@@ -75,7 +75,7 @@ impl<PreviousSnapshot: Snapshot> Runnable<Option<StakeDistribution>> for Compute
         (self.on_stake_dist_updated)((&distribution).into());
 
         info!(ledger::stake_distribution::ROTATE, new_stake_distribution = self.previous_epoch_snapshot.epoch());
-        Ok(Some(distribution))
+        Ok(distribution)
     }
 }
 

@@ -18,16 +18,18 @@ use amaru_kernel::{Epoch, EraHistory, GlobalParameters, NetworkName, ProtocolPar
 use amaru_ouroboros_traits::has_stake_distribution::PoolSummaries;
 
 use crate::{
+    epoch_transition::{Computed, Rewards},
     observers::SnapshotObserver,
     state::{
         MIN_LEDGER_SNAPSHOTS, StateError,
         tasks::{
-            background_task::BackgroundTask, compute_rewards::ComputeRewards,
+            background_task::{BackgroundTask, Cancellable, Runnable},
+            compute_rewards::ComputeRewards,
             compute_stake_distribution::ComputeStakeDistribution,
         },
     },
     store::HistoricalStores,
-    summary::{rewards::RewardsSummary, stake_distribution::StakeDistribution},
+    summary::stake_distribution::StakeDistribution,
 };
 
 /// The most recent snapshot of the ledger, and the stake distribution and rewards
@@ -35,6 +37,8 @@ use crate::{
 ///
 /// The computation of rewards and stake distribution for epoch `e - 1` starts in epoch `e`, as
 /// soon as the snapshot of `e - 1` exists, and the boundary from `e` to `e + 1` joins it.
+/// Once joined, its immutable outputs remain cached in `background_task` for reuse across any
+/// rollbacks until the transition into `e + 1` is flushed to disk via [`Self::finalize`].
 pub(super) struct LatestSnapshot<HS>
 where
     HS: HistoricalStores,
@@ -48,11 +52,7 @@ where
     /// The protocol parameters of the epoch after the most recent snapshot, used for rewards
     /// computation.
     protocol_parameters: ProtocolParameters,
-    background_task: BackgroundTask<(Option<StakeDistribution>, RewardsSummary)>,
-    /// Whether the stake distribution and rewards computation of the current epoch is done.
-    computed: bool,
-    /// Full distribution needed for ratification while its epoch transition can still roll back.
-    stake_distribution: Option<Arc<StakeDistribution>>,
+    background_task: BackgroundTask<(Arc<StakeDistribution>, Option<Rewards<Computed>>)>,
     /// Callback invoked whenever a new stake distribution's pool summaries are available.
     on_stake_dist_updated: Arc<dyn Fn(PoolSummaries) + Send + Sync>,
     /// Observer of snapshot events.
@@ -65,7 +65,6 @@ impl<HS: HistoricalStores> fmt::Debug for LatestSnapshot<HS> {
         f.debug_struct("LatestSnapshot")
             .field("snapshot_epoch", &self.snapshot_epoch)
             .field("tasks", &self.background_task)
-            .field("computed", &self.computed)
             .finish()
     }
 }
@@ -74,8 +73,11 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
     /// Create the latest snapshot from the most recent one of `snapshots`.
     ///
     /// Publishes `initial_stake_distribution`'s pool summaries immediately via
-    /// `on_stake_dist_updated` (computed from the snapshot at `epoch - 1`, where `epoch` is the
-    /// epoch of the most recent snapshot).
+    /// `on_stake_dist_updated`. When restarting mid-transition (e.g. bootstrap or crash at
+    /// `SnapshotTaken`, where `ledger_epoch == snapshot_epoch`), seeds the task as ready with
+    /// `initial_stake_distribution` for the upcoming transition's ratification; otherwise drops it
+    /// immediately so the next epoch's background computation runs without holding two full
+    /// distributions in memory.
     #[expect(clippy::too_many_arguments)]
     pub fn new(
         network: NetworkName,
@@ -84,21 +86,28 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
         snapshots: Arc<HS>,
         protocol_parameters: ProtocolParameters,
         initial_stake_distribution: StakeDistribution,
+        ledger_epoch: Epoch,
         observer: SnapshotObserver,
         on_stake_dist_updated: impl Fn(PoolSummaries) + Send + Sync + 'static,
     ) -> Self {
         let on_stake_dist_updated: Arc<dyn Fn(PoolSummaries) + Send + Sync> = Arc::new(on_stake_dist_updated);
         on_stake_dist_updated((&initial_stake_distribution).into());
+
+        let snapshot_epoch = snapshots.most_recent_snapshot();
+        let background_task = if ledger_epoch == snapshot_epoch {
+            BackgroundTask::ready("stake distribution and rewards", (Arc::new(initial_stake_distribution), None))
+        } else {
+            BackgroundTask::new("stake distribution and rewards")
+        };
+
         Self {
-            snapshot_epoch: snapshots.most_recent_snapshot(),
+            snapshot_epoch,
             protocol_parameters,
-            background_task: BackgroundTask::new("stake distribution and rewards"),
-            computed: false,
+            background_task,
             network,
             global_parameters,
             era_history,
             snapshots,
-            stake_distribution: Some(Arc::new(initial_stake_distribution)),
             on_stake_dist_updated,
             observer,
         }
@@ -108,48 +117,16 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
     pub fn snapshot_epoch(&self) -> Epoch {
         self.snapshot_epoch
     }
-
-    /// Return the full distribution of `epoch` for ratification.
-    ///
-    /// The distribution of epoch `e - 1` is kept until the epoch transition from `e - 1` to `e`
-    /// is flushed. At this time the snapshot of `e` is final and `set_final` drops it from memory.
-    ///
-    /// ```text
-    ///            epoch e                   ╎                epoch e+1
-    ///  ─────────────────────────────────── ╎ ───────────────────────────────────────
-    ///   the computation reads the          ╎   first block       the transition is
-    ///   snapshot of e-1, and gives         ╎   of e+1            flushed: snapshot of e
-    ///   the distribution of e-1            ╎      │                    │
-    ///                                      ╎      ▼                    ▼
-    ///   held by the task ──────────────────╎─▶ join_task ────────▶ set_final(e)
-    ///                                      ╎   retains it here,     drops it here
-    ///                                      ╎   ratification reads it
-    ///                                      ╎      └── kept ───────────┘
-    /// ```
-    pub fn stake_distribution(&self, epoch: Epoch) -> Result<Arc<StakeDistribution>, StateError> {
-        self.stake_distribution
-            .as_ref()
-            .filter(|distribution| distribution.epoch == epoch)
-            .cloned()
-            .ok_or(StateError::StakeDistributionNotAvailable(epoch))
-    }
 }
 
 /// LatestSnapshot tasks management
 impl<HS: HistoricalStores> LatestSnapshot<HS> {
     /// Start the stake distribution and rewards computation of the epoch of the ledger.
     ///
-    /// This does nothing when the ledger is not in the epoch after this snapshot.
-    /// This happens:
-    ///
-    ///  - After a restart in the middle of an epoch transition. The snapshot might exist, but the
-    ///    transition that gives the protocol parameters of the next epoch was not complete and the
-    ///    ledger is not yet in the next epoch.
-    ///  - After a failed fork switch, when the restored chain entered a new epoch fewer than k blocks
-    ///    ago: its epoch transition is not flushed, so the snapshot of the epoch before does not
-    ///    exist.
-    ///
-    /// In both cases [`Self::finalize`] starts the computation at the flush of that transition.
+    /// This does nothing when the ledger is not in the epoch after this snapshot (e.g. after a
+    /// restart in the middle of an epoch transition where the snapshot exists, but the transition
+    /// that gives the protocol parameters of the next epoch is not complete yet). In that case
+    /// [`Self::finalize`] starts the computation when that transition flushes.
     pub fn start_computations(&mut self, ledger_epoch: Epoch) -> Result<(), StateError> {
         if ledger_epoch == self.computation_epoch() {
             self.spawn_stake_distribution_and_rewards_task()?;
@@ -157,17 +134,21 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
         Ok(())
     }
 
-    /// Start the stake distribution and rewards computation for the epoch after this snapshot,
-    /// unless it runs or an epoch boundary already joined it:
-    ///  - Stake distribution computation use the latest snapshot
-    ///  - Rewards computation use the latest snapshot and the snapshot two epochs before it.
+    /// Start the stake distribution and rewards computation for the epoch after this snapshot:
+    ///  - Stake distribution computation uses the latest snapshot
+    ///  - Rewards computation uses the latest snapshot and the snapshot two epochs before it.
+    ///
+    /// Precondition: the background task must be idle (either at startup or right after
+    /// [`Self::set_final`] cleared the previous epoch's task).
     fn spawn_stake_distribution_and_rewards_task(&mut self) -> Result<(), StateError> {
-        if self.background_task.is_running() || self.computed {
-            return Ok(());
-        }
+        debug_assert!(
+            self.background_task.is_idle(),
+            "invariant violation: starting a background computation while one is still active: {self:?}"
+        );
 
+        let previous_epoch_snapshot = Arc::new(self.snapshots.for_epoch(self.snapshot_epoch)?);
         let stake_distribution = ComputeStakeDistribution::new(
-            self.snapshots.for_epoch(self.snapshot_epoch)?,
+            previous_epoch_snapshot.clone(),
             self.on_stake_dist_updated.clone(),
             self.network,
             (*self.era_history).clone(),
@@ -175,41 +156,34 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
         );
         let rewards = ComputeRewards::new(
             self.computation_epoch(),
-            self.snapshots.for_epoch(self.snapshot_epoch)?,
+            previous_epoch_snapshot,
             self.snapshots.for_epoch(self.snapshot_epoch - 2)?,
             self.network,
             (*self.global_parameters).clone(),
             self.protocol_parameters.clone(),
             (*self.era_history).clone(),
         );
-        self.background_task.start(self.computation_epoch(), (stake_distribution, rewards));
+        self.background_task.start(move |cancellable: Cancellable| {
+            let stake_distribution = stake_distribution.run(cancellable.clone())?;
+            let rewards = rewards.run(cancellable)?;
+            Ok((Arc::new(stake_distribution), Some(rewards)))
+        });
         Ok(())
     }
 
-    /// Wait for the computations of `epoch`, at the boundary out of that epoch. Retains the rotated
-    /// stake distribution, and returns the computed rewards, if that computation ran.
+    /// Wait for the running background computation (if any), cache its immutable results in the
+    /// task, and return clones of the rotated stake distribution and computed rewards.
     ///
-    /// Note: there is no need to publish the latest pool summaries here since the task did it
-    /// as soon as it was finished.
-    pub fn wait_for_computations(&mut self, epoch: Epoch) -> Result<Option<RewardsSummary>, StateError> {
-        let result = self.background_task.join(epoch)?;
-        if result.is_some() {
-            self.computed = true;
-        }
-        Ok(result.map(|(stake_distribution, rewards)| {
-            self.stake_distribution = stake_distribution.map(Arc::new);
-            rewards
-        }))
+    /// Subsequent calls before [`Self::finalize`] (e.g. after rolling back across the boundary or
+    /// recovering from a failed fork switch) reuse the cached values without re-running the
+    /// background computation.
+    pub fn wait_for_computations(&mut self) -> Result<(Arc<StakeDistribution>, Option<Rewards<Computed>>), StateError> {
+        self.background_task.join()?.cloned().ok_or(StateError::StakeDistributionNotAvailable(self.snapshot_epoch))
     }
 
     /// Stop the computations and wait for the cancellation to be effective.
     pub fn cancel_computations(&mut self) {
         self.background_task.cancel();
-    }
-
-    #[cfg(test)]
-    fn set_stake_distribution(&mut self, distribution: StakeDistribution) {
-        self.stake_distribution = Some(Arc::new(distribution));
     }
 }
 
@@ -227,43 +201,15 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
     }
 
     /// Make the snapshot of `epoch` the latest one, now that the epoch transition into `epoch`
-    /// has become stable.
+    /// has become stable, and drop the previous epoch's cached transition inputs.
     fn set_final(&mut self, epoch: Epoch, protocol_parameters: &ProtocolParameters) -> Result<(), StateError> {
-        // set the new protocol parameters after the epoch transition.
         self.protocol_parameters = protocol_parameters.clone();
-
-        // drop the stake distribution for epoch `epoch - 1` since that distribution was only used
-        // for the ratifications needed to go from `epoch - 1` into `epoch`.
-        if self.stake_distribution.as_ref().is_some_and(|distribution| distribution.epoch < epoch) {
-            self.stake_distribution = None;
-        }
-
-        // set the new snapshot epoch, the computations for the new epoch have not started yet
-        if self.snapshot_epoch != epoch {
-            debug_assert!(
-                !self.background_task.is_running(),
-                "no computation runs at the finalization of {epoch}: {self:?}"
-            );
-            self.snapshot_epoch = epoch;
-            self.computed = false;
-        }
+        self.background_task.clear();
+        self.snapshot_epoch = epoch;
 
         // A new snapshot has been taken, prune the snapshots that aren't necessary anymore.
         self.snapshots.prune(self.computation_epoch() - MIN_LEDGER_SNAPSHOTS)?;
         Ok(())
-    }
-
-    /// Record the state of the snapshot before a rollback, so that a failed fork switch can
-    /// restore it with [`Self::recover`].
-    pub fn roll_back(&self) -> BeforeRollback {
-        BeforeRollback { computed: self.computed }
-    }
-
-    /// End a failed fork switch, once the volatile state of the old chain is back. A replay that
-    /// crossed an epoch boundary joined the computation, but the old chain did not cross that
-    /// boundary: it needs the computation again.
-    pub fn recover(&mut self, before: &BeforeRollback) {
-        self.computed = before.computed;
     }
 
     /// The epoch after this snapshot: the stake distribution and rewards computation that reads
@@ -271,13 +217,6 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
     fn computation_epoch(&self) -> Epoch {
         self.snapshot_epoch + 1
     }
-}
-
-/// The latest snapshot as a rollback found it, held until the fork switch ends.
-#[derive(Debug)]
-pub(super) struct BeforeRollback {
-    /// Whether the computation was done, before the rollback.
-    computed: bool,
 }
 
 #[cfg(test)]
@@ -307,6 +246,7 @@ mod tests {
     fn after_a_usual_start_the_computation_starts_immediately() {
         // The transition into E is complete: the ledger is in the epoch after the snapshot.
         let mut latest = latest_snapshot(E);
+        assert!(latest.background_task.is_idle(), "initial distribution is not retained");
 
         // If we start the computations now, we should observe them as running.
         latest.start_computations(E).unwrap();
@@ -319,15 +259,13 @@ mod tests {
     fn after_an_interrupted_epoch_transition_the_computation_starts_at_the_flush() {
         // The snapshot of E-1 exists, but the transition into E is not complete: the ledger is
         // still in E-1, the epoch of the snapshot.
-        let mut latest = latest_snapshot(E);
+        let mut latest = latest_snapshot_with_ledger_epoch(E, E - 1);
 
-        // In that case the node starts the computations an epoch which is not yet E
+        // In that case the node starts the computations in an epoch which is not yet E
         latest.start_computations(E - 1).unwrap();
-        // So the computation for epoch E should not start
+        // So the computation for epoch E should not start, and the initial distribution stays ready
         assert!(!latest.background_task.is_running(), "the protocol parameters of E are not known");
-        // And the stake distribution for E - 2 should still be available to allow the transition
-        // E-1 -> E to be executed
-        assert!(latest.stake_distribution(E - 2).is_ok(), "the E-1 -> E transition ratifies with this distribution");
+        assert!(latest.background_task.is_ready());
 
         // The first block of E computes the transition again, and its flush ends the epoch E - 1.
         latest.finalize(E - 1, &PREPROD_DEFAULT_PROTOCOL_PARAMETERS).unwrap();
@@ -342,18 +280,17 @@ mod tests {
     }
 
     #[test]
-    fn finalizing_a_snapshot_releases_the_older_full_distributions() {
-        let parameters = &PREPROD_DEFAULT_PROTOCOL_PARAMETERS;
-        let mut latest = latest_snapshot(E);
-        // The computation of E gives the distribution of E-1, for the ratification at the end of E.
-        latest.set_stake_distribution(stake_distribution_at(E - 1));
+    fn ready_inputs_are_reused_until_finalized_and_dropped_on_set_final() {
+        let mut latest = latest_snapshot_with_ledger_epoch(E, E - 1);
 
-        latest.set_final(E - 1, parameters).unwrap();
-        assert!(latest.stake_distribution(E - 1).is_ok(), "the distribution of the snapshot epoch stays");
+        let (first, first_rewards) = latest.wait_for_computations().unwrap();
+        let (second, second_rewards) = latest.wait_for_computations().unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "repeated waits before finalize reuse the same Arc");
+        assert!(first_rewards.is_none() && second_rewards.is_none());
 
-        latest.set_final(E, parameters).unwrap();
-        assert_eq!(latest.snapshot_epoch(), E);
-        assert!(latest.stake_distribution(E - 1).is_err(), "an older distribution is released");
+        latest.set_final(E - 1, &PREPROD_DEFAULT_PROTOCOL_PARAMETERS).unwrap();
+        assert!(latest.background_task.is_idle(), "set_final drops previous inputs before spawning");
+        assert!(latest.wait_for_computations().is_err());
     }
 
     // HELPERS
@@ -362,24 +299,28 @@ mod tests {
     const E: Epoch = Epoch::new(160);
 
     /// Create the `LatestSnapshot` of a ledger in `ledger_epoch`, as the start of the node does:
-    /// the latest snapshot is the snapshot of `ledger_epoch - 1`, and the retained stake
-    /// distribution is the distribution of `ledger_epoch - 2`.
+    /// the latest snapshot is the snapshot of `ledger_epoch - 1`.
     fn latest_snapshot(ledger_epoch: Epoch) -> LatestSnapshot<ConstSnapshots> {
-        let snapshots = [ledger_epoch - 3, ledger_epoch - 2, ledger_epoch - 1].map(|epoch| ConstSnapshot { epoch });
+        latest_snapshot_with_ledger_epoch(ledger_epoch, ledger_epoch)
+    }
+
+    fn latest_snapshot_with_ledger_epoch(
+        snapshot_next_epoch: Epoch,
+        ledger_epoch: Epoch,
+    ) -> LatestSnapshot<ConstSnapshots> {
+        let snapshots = [snapshot_next_epoch - 3, snapshot_next_epoch - 2, snapshot_next_epoch - 1]
+            .map(|epoch| ConstSnapshot { epoch });
         LatestSnapshot::new(
             NetworkName::Preprod,
             Arc::new(PREPROD_GLOBAL_PARAMETERS.clone()),
             Arc::new(PREPROD_ERA_HISTORY.clone()),
             Arc::new(ConstSnapshots(Mutex::new(snapshots.to_vec()))),
             PREPROD_DEFAULT_PROTOCOL_PARAMETERS.clone(),
-            stake_distribution_at(ledger_epoch - 2),
+            StakeDistribution { epoch: snapshot_next_epoch - 2, ..Default::default() },
+            ledger_epoch,
             SnapshotObserver::default(),
             |_| {},
         )
-    }
-
-    fn stake_distribution_at(epoch: Epoch) -> StakeDistribution {
-        StakeDistribution { epoch, ..Default::default() }
     }
 
     struct ConstSnapshots(Mutex<Vec<ConstSnapshot>>);

@@ -57,7 +57,10 @@
 //!   6. Switch from the immutable tip extending across an epoch boundary by k + 1 blocks: flushes the transition before persisting block 1 of the new epoch.
 //!
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use amaru_kernel::PREPROD_GLOBAL_PARAMETERS;
 use amaru_ledger::{
@@ -310,21 +313,28 @@ fn the_volatile_db_is_restored_when_there_is_a_failed_epoch_transition() {
 // ----------------------------------------------------------------------------
 
 #[test]
-fn a_failed_switch_across_an_epoch_boundary_restarts_the_rewards_computation_of_the_replaced_chain() {
-    // 1. setup the ledger
+fn a_failed_switch_across_an_epoch_boundary_reuses_the_computed_transition_inputs() {
+    // 1. setup the ledger with a snapshot observer to ensure the background stake-distribution
+    //    computation is not re-run after recovering from a failed cross-boundary fork switch.
     let (_, boundary_slot) = epoch_and_boundary();
     let mock_store = MockStore::new();
+    let snapshot_notifications = Arc::new(AtomicUsize::new(0));
+    let recorded_snapshots = snapshot_notifications.clone();
+    let observers = LedgerObservers::new().on_ledger_snapshot(move |_| {
+        recorded_snapshots.fetch_add(1, Ordering::SeqCst);
+    });
     let stable_tip = point(boundary_slot - 3);
-    // The snapshot of epoch e−1 exists, so constructing the ledger starts the rewards computation.
-    let mut state = mock_store.make_state_with_tip(boundary_slot - 3);
+    // The snapshot of epoch e−1 exists, so constructing the ledger starts the background computation.
+    let mut state = mock_store.make_state_with_tip_and_observers(boundary_slot - 3, observers);
 
     // 2. roll forward a block
     let block1 = empty_block_at(boundary_slot - 2);
     roll_forward(&mut state, &block1);
 
     // 3. switch to a new fork
-    // The replay of the fork crosses the boundary and joins the rewards computation, then block3
-    // is invalid. The switch restores the replaced chain, which did not cross the boundary yet:
+    // The replay of the fork crosses the boundary and joins the background computation, then block3
+    // is invalid. The switch restores the replaced chain while preserving the joined stake
+    // distribution and computed rewards in the overlay:
     //
     //             epoch e            ╎        epoch e+1
     //     -------------------------- ╎ --------------------------
@@ -340,11 +350,17 @@ fn a_failed_switch_across_an_epoch_boundary_restarts_the_rewards_computation_of_
     }
     assert_eq!(*state.tip(), block1.point(), "the pre-switch tip is restored");
 
-    // The replaced chain needs a new rewards computation to cross the boundary.
+    // The replaced chain crosses the boundary reusing the cached stake distribution and rewards,
+    // without re-running the background task or firing the snapshot observer a second time.
     let block4 = empty_block_at(boundary_slot);
     roll_forward(&mut state, &block4);
     assert_eq!(*state.tip(), block4.point(), "the replaced chain crosses the boundary");
     assert!(mock_store.stable_points().is_empty(), "nothing reached the stable store");
+    assert_eq!(
+        snapshot_notifications.load(Ordering::SeqCst),
+        1,
+        "stake distribution should be computed and observed only once"
+    );
 }
 
 #[test]

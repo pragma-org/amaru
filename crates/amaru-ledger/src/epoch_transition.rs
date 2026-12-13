@@ -16,7 +16,7 @@ pub mod pools_updates;
 pub use pools_updates::PoolsEpochTransitionUpdates;
 
 pub mod rewards_state;
-pub use rewards_state::{Computed, Effective, Rewards, RewardsState};
+pub use rewards_state::{Computed, Effective, Rewards};
 
 pub mod ratification;
 pub use ratification::{GovernanceActivity, GovernanceUpdates};

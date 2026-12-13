@@ -499,7 +499,7 @@ pub trait ReadStore {
 // ----------------------------------------------------------------------------
 
 pub trait HistoricalStores {
-    type Snapshot: Snapshot + Send + 'static;
+    type Snapshot: Snapshot + Send + Sync + 'static;
 
     /// Get a list of all snapshots available. The list is ordered from the oldest to the newest.
     fn snapshots(&self) -> Result<Vec<Epoch>>;

@@ -29,9 +29,7 @@ use tracing::Span;
 use crate::{
     StakeDistribution,
     context::{ContextHydratationError, DefaultPreparationContext, DefaultValidationContext, UnresolvedInputPolicy},
-    epoch_transition::{
-        Computed, Effective, GovernanceActivity, GovernanceUpdates, PoolsEpochTransitionUpdates, Rewards,
-    },
+    epoch_transition::{Effective, GovernanceActivity, GovernanceUpdates, PoolsEpochTransitionUpdates, Rewards},
     governance::ratification::RatificationContext,
     observers::{BlockObserver, LedgerObservers},
     rules::{
@@ -55,10 +53,7 @@ pub mod tasks;
 mod tip_update_emitter;
 pub mod volatile;
 
-use self::{
-    latest_snapshot::{BeforeRollback, LatestSnapshot},
-    tip_update_emitter::TipUpdateEmitter,
-};
+use self::{latest_snapshot::LatestSnapshot, tip_update_emitter::TipUpdateEmitter};
 
 /// The minimum number of past (from the current epoch) snapshots required for the ledger to
 /// operate.
@@ -238,6 +233,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             snapshots.clone(),
             protocol_parameters.clone(),
             initial_stake_distribution,
+            epoch,
             observers.snapshot_observer(),
             on_stake_dist_updated,
         );
@@ -445,24 +441,6 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
 
     fn epoch_transition(&mut self, next_epoch: Epoch) -> Result<(), StateError> {
         info_span!(ledger::epoch_transition::COMPUTE, from = next_epoch - 1, into = next_epoch).in_scope(|| {
-            // wait for the background computation to be finished and get the stake distribution + rewards
-            let rewards = self.latest_snapshot.wait_for_computations(next_epoch - 1)?;
-
-            let computed_rewards = if let Some(rewards) = rewards {
-                debug_assert!(
-                    !self.volatile.has_computed_rewards(),
-                    "the rewards of epoch {} were computed again, while the ledger still holds them",
-                    next_epoch - 1
-                );
-                Some(Rewards::<Computed>::from(rewards))
-            } else {
-                // A fork switch that re-crosses the epoch boundary rolled the overlay's rewards
-                // back from Effective to Computed; consume them for the re-transition.
-                self.volatile.take_computed_rewards()
-            };
-
-            let stake_distribution = self.latest_snapshot.stake_distribution(next_epoch - 2)?;
-
             let db = &self.stable;
 
             let progress = db.epoch_transition_progress()?;
@@ -470,6 +448,14 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             if let Some(resuming_from) = progress {
                 Span::current().record("resuming_from", resuming_from.to_string());
             }
+
+            let (stake_distribution, computed_rewards) = self.latest_snapshot.wait_for_computations()?;
+
+            debug_assert_eq!(
+                stake_distribution.epoch,
+                next_epoch - 2,
+                "unexpected stake distribution epoch for transition into {next_epoch}"
+            );
 
             // NOTE: Crossing states during epoch transition
             //
@@ -977,7 +963,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         // We return an error to let the consensus layer deal with it.
         if fork_length < rollback_length || fork_length > rollback_length + 1 {
             error_record!(ledger::state::SWITCH_TO_FORK, outcome = "invalid fork length");
-            self.recover(state_recovery)?;
+            self.recover(state_recovery);
             return Err(StateError::InvalidForkLength { rollback_length, fork_length }.into());
         }
 
@@ -1026,14 +1012,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                         "fork switch pushed a fragment before rejecting an invalid block"
                     );
                     info_record!(ledger::state::SWITCH_TO_FORK, outcome = "failed");
-                    // The invalid block is the cause: keep it as the error, and the failed
-                    // recovery as its context.
-                    if let Err(recovery_error) = self.recover(state_recovery) {
-                        return Err(anyhow::anyhow!("invalid block {} on the fork: {}", failure.tip, failure.reason)
-                            .context(format!(
-                                "cannot restore the ledger after a failed fork switch: {recovery_error}"
-                            )));
-                    }
+                    self.recover(state_recovery);
                     return Ok(ForkSwitchOutcome::Failed { failure });
                 }
                 BlockValidation::Err(error) => {
@@ -1042,18 +1021,9 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                     // volatile tip moved to `block_tip`, an eviction / stable write has started
                     // and the error is fatal.
                     let stable_modified = self.volatile_tip() == Some(block_tip);
-                    let error = if stable_modified {
-                        error
-                    } else {
-                        // The first error is the cause: keep it, with the failed recovery as its
-                        // context.
-                        match self.recover(state_recovery) {
-                            Ok(()) => error,
-                            Err(recovery_error) => error.context(format!(
-                                "cannot restore the ledger after a failed fork switch: {recovery_error}"
-                            )),
-                        }
-                    };
+                    if !stable_modified {
+                        self.recover(state_recovery);
+                    }
                     error_record!(ledger::state::SWITCH_TO_FORK, outcome = "error", stable_modified);
                     return Err(error);
                 }
@@ -1091,7 +1061,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
     }
 
     /// Rollback to a previous valid point and restore the state at that point
-    fn recover(&mut self, rollback_guard: RollbackGuard<'_>) -> Result<(), StateError> {
+    fn recover(&mut self, rollback_guard: RollbackGuard<'_>) {
         let immutable_tip = self.immutable_tip();
 
         assert_eq!(
@@ -1108,18 +1078,12 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                 self.volatile.undo_rollback(*recovery);
             }
         }
-
-        self.latest_snapshot.recover(&rollback_guard.latest_snapshot);
-
-        // In case the computations for stake distribution and rewards were stopped, start them again.
-        // This won't do anything if they are currently running.
-        self.latest_snapshot.start_computations(self.volatile.epoch())
     }
 
     fn rollback_to<'a>(&mut self, to: &'a Point) -> Result<RollbackGuard<'a>, BackwardError> {
         let immutable_tip = self.immutable_tip();
         let kind = self.rollback_volatile_to(to)?;
-        Ok(RollbackGuard { immutable_tip, latest_snapshot: self.latest_snapshot.roll_back(), kind })
+        Ok(RollbackGuard { immutable_tip, kind })
     }
 
     fn rollback_volatile_to<'a>(&mut self, to: &'a Point) -> Result<StateRecovery<'a>, BackwardError> {
@@ -1213,8 +1177,6 @@ enum FlushPolicy {
 #[derive(Debug)]
 struct RollbackGuard<'a> {
     immutable_tip: Point,
-    /// The latest snapshot as the rollback found it; a failed fork switch restores it.
-    latest_snapshot: BeforeRollback,
     kind: StateRecovery<'a>,
 }
 

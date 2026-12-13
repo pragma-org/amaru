@@ -22,9 +22,7 @@ use amaru_observability::{debug, info_span};
 use tracing::Span;
 
 use crate::{
-    epoch_transition::{
-        Computed, Effective, GovernanceActivity, GovernanceUpdates, PoolsEpochTransitionUpdates, Rewards, RewardsState,
-    },
+    epoch_transition::{Effective, GovernanceActivity, GovernanceUpdates, PoolsEpochTransitionUpdates, Rewards},
     state::{
         StateError,
         volatile::{Bind, CommitteeMemberBind, Existence, Resettable},
@@ -52,11 +50,12 @@ pub struct StateOverlay {
     /// The computed rewards summary to be applied on the next epoch boundary. This is computed
     /// once in the epoch, and held until the end where it is reset.
     ///
-    /// It also contains the latest stake distribution computed from the previous epoch, which we
-    /// hold onto the epoch boundary. In the epoch boundary, the stake distribution becomes
-    /// available for the leader schedule verification, whereas the stake distribution previously
-    /// used for leader schedule is moved as rewards stake.
-    rewards: RewardsState,
+    /// Effective rewards computed at the epoch boundary and pending application to the stable
+    /// store. Only `Some` during the unstable straddle window before the overlay is flushed.
+    ///
+    /// Held behind an `Arc` so capturing the overlay for rollback recovery is a reference-count
+    /// bump rather than a deep copy.
+    rewards: Option<Arc<Rewards<Effective>>>,
 
     /// Computed pools updates that are pending application to the stable store. The value is only
     /// `Some` during the first `k` blocks of an epoch since this corresponds to the unstable part
@@ -87,7 +86,7 @@ impl StateOverlay {
     pub fn new(epoch: Epoch) -> Self {
         Self {
             epoch,
-            rewards: RewardsState::NotReady,
+            rewards: None,
             pools_updates: None,
             governance_updates: None,
             treasury_delta: TreasuryDelta::Zero,
@@ -116,7 +115,7 @@ impl StateOverlay {
 
     /// Rollback an existing overlay, throwing away the epoch transition calculations.
     pub fn rollback(&mut self) {
-        self.rewards = mem::take(&mut self.rewards).rollback();
+        self.rewards = None;
         self.pools_updates = None;
         self.governance_updates = None;
         self.treasury_delta = TreasuryDelta::Zero;
@@ -167,8 +166,7 @@ impl StateOverlay {
             + donations
             + unpayable;
 
-        self.rewards =
-            effective_rewards.map(|r| RewardsState::Effective(Arc::new(r))).unwrap_or(RewardsState::NotReady);
+        self.rewards = effective_rewards.map(Arc::new);
 
         self.pools_updates = Some(Arc::new(pools_updates));
 
@@ -240,14 +238,14 @@ impl StateOverlay {
                 Span::current().record("should_end_epoch", should_end_epoch);
 
                 if should_end_epoch {
-                    if let RewardsState::Effective(effective_rewards) = mem::take(&mut self.rewards) {
+                    if let Some(effective_rewards) = mem::take(&mut self.rewards) {
                         pay_rewards(batch, &effective_rewards)?;
                         reset_recently_pruned_proposals(batch, self.pruned_proposals())?;
                     } else {
                         return Err(StateError::NoEffectiveRewards);
                     }
                 } else {
-                    mem::take(&mut self.rewards);
+                    self.rewards = None;
                 }
 
                 Ok(())
@@ -304,7 +302,7 @@ impl StateOverlay {
         // above (rewards tax, donations, deposit-refund leftovers), so the straddle window is over.
         self.treasury_delta = TreasuryDelta::Zero;
 
-        assert!(matches!(self.rewards, RewardsState::NotReady), "rewards leftovers after flushing overlay?");
+        assert!(self.rewards.is_none(), "rewards leftovers after flushing overlay?");
         assert!(self.governance_updates.is_none(), "governance updates leftovers after flushing overlay?");
         assert!(self.pools_updates.is_none(), "pools updates leftovers after flushing overlay?");
 
@@ -315,9 +313,7 @@ impl StateOverlay {
 impl StateOverlay {
     /// Check whether the overlay has unapplied state
     pub fn is_empty(&self) -> bool {
-        matches!(&self.rewards, RewardsState::NotReady | RewardsState::Computed(..))
-            && self.pools_updates.is_none()
-            && self.governance_updates.is_none()
+        self.rewards.is_none() && self.pools_updates.is_none() && self.governance_updates.is_none()
     }
 
     /// The last known epoch; or said differently, the epoch for which this overlay is valid.
@@ -400,10 +396,7 @@ impl StateOverlay {
     /// reward, plus any pool-deposit refund, plus any governance payout (proposal deposit refund or
     /// treasury withdrawal). `0` outside the straddle window.
     pub fn pending_reward_credit(&self, credential: &Credential) -> Lovelace {
-        let reward = match &self.rewards {
-            RewardsState::Effective(effective) => effective.reward_of(credential),
-            RewardsState::NotReady | RewardsState::Computed(..) => 0,
-        };
+        let reward = self.rewards.as_ref().map_or(0, |effective| effective.reward_of(credential));
         let refund = self.pools_updates.as_ref().map(|updates| updates.refund(credential)).unwrap_or(0);
         let governance_payout = self.governance_updates.as_ref().map(|updates| updates.payout(credential)).unwrap_or(0);
         reward + refund + governance_payout
@@ -412,15 +405,6 @@ impl StateOverlay {
     /// The net treasury change pending at the not-yet-flushed epoch boundary.
     pub fn treasury_delta(&self) -> &TreasuryDelta {
         &self.treasury_delta
-    }
-
-    /// A read-only handle on the rewards state.
-    pub fn rewards(&self) -> &RewardsState {
-        &self.rewards
-    }
-
-    pub fn take_computed_rewards(&mut self) -> Option<Rewards<Computed>> {
-        self.rewards.take_computed_rewards()
     }
 }
 
@@ -438,7 +422,7 @@ mod test {
         let epoch = Epoch::from(300);
         let mut overlay = StateOverlay {
             epoch,
-            rewards: RewardsState::Effective(Arc::new(effective_rewards())),
+            rewards: Some(Arc::new(effective_rewards())),
             pools_updates: Some(Arc::new(PoolsEpochTransitionUpdates::default())),
             governance_updates: Some(Arc::new(GovernanceUpdates::default(PREPROD_DEFAULT_PROTOCOL_PARAMETERS.clone()))),
             treasury_delta: TreasuryDelta::Zero,
@@ -446,22 +430,22 @@ mod test {
 
         overlay.rollback();
 
-        // Rolling back steps the epoch back, turns the effective rewards into computed ones, and
-        // drops the pending pools and governance updates.
+        // Rolling back steps the epoch back and drops all pending boundary updates.
         assert_eq!(overlay.epoch, epoch - 1);
-        assert!(matches!(overlay.rewards, RewardsState::Computed(_)), "rewards should be computed after rollback");
+        assert!(overlay.rewards.is_none(), "pending effective rewards should be dropped on rollback");
         assert!(overlay.pools_updates.is_none(), "pending pools updates should be dropped on rollback");
         assert!(overlay.governance_updates.is_none(), "pending governance updates should be dropped on rollback");
+        assert!(overlay.is_empty());
     }
 
     #[test]
-    fn rollback_leaves_non_effective_rewards_untouched() {
+    fn rollback_on_empty_overlay_steps_epoch_back() {
         let epoch = Epoch::from(300);
         let mut overlay = StateOverlay::new(epoch);
 
         overlay.rollback();
         assert_eq!(overlay.epoch, epoch - 1);
-        assert!(matches!(overlay.rewards, RewardsState::NotReady));
+        assert!(overlay.rewards.is_none());
         assert!(overlay.is_empty());
     }
 

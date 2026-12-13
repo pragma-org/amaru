@@ -25,7 +25,7 @@ use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 use crate::{
     Epoch, EraBound, EraName, EraSummary, MAINNET_GLOBAL_PARAMETERS, PREPROD_GLOBAL_PARAMETERS,
-    PREVIEW_GLOBAL_PARAMETERS, Point, Slot,
+    PREVIEW_GLOBAL_PARAMETERS, Slot,
     cardano::{era_params::EraParams, slot::SlotArithmeticError},
     cbor,
 };
@@ -580,12 +580,6 @@ impl EraHistory {
     pub fn unsafe_slot_to_epoch(&self, slot: Slot) -> Epoch {
         self.slot_to_epoch_unchecked_horizon(slot)
             .unwrap_or_else(|e| unreachable!("impossible; failed to compute epoch from tip ({slot:?}): {e:?}"))
-    }
-
-    /// Return the Epoch for a given point.
-    /// (see the NOTE above).
-    pub fn unsafe_point_to_epoch(&self, point: Point) -> Epoch {
-        self.unsafe_slot_to_epoch(point.slot_or_default())
     }
 
     pub fn next_epoch_first_slot(&self, epoch: Epoch, tip: &Slot) -> Result<Slot, EraHistoryError> {

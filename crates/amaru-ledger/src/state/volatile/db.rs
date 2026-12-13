@@ -24,9 +24,7 @@ use amaru_kernel::{
 
 use crate::{
     context::ProposalStateSlim,
-    epoch_transition::{
-        Computed, Effective, GovernanceActivity, GovernanceUpdates, PoolsEpochTransitionUpdates, Rewards, RewardsState,
-    },
+    epoch_transition::{Effective, GovernanceActivity, GovernanceUpdates, PoolsEpochTransitionUpdates, Rewards},
     state::{
         AnchoredVolatileFragment, StateError,
         volatile::{
@@ -334,15 +332,6 @@ impl VolatileDB {
     /// The governance roots, overlaying the pending boundary roots over the stable `base`.
     pub fn proposals_roots(&self) -> Option<&ProposalsRoots> {
         self.overlay.pending_proposals_roots()
-    }
-
-    /// Whether the overlay holds rewards that wait for the next epoch boundary.
-    pub fn has_computed_rewards(&self) -> bool {
-        matches!(self.overlay.rewards(), RewardsState::Computed(_))
-    }
-
-    pub fn take_computed_rewards(&mut self) -> Option<Rewards<Computed>> {
-        self.overlay.take_computed_rewards()
     }
 
     /// Ensure that the 'draining' sequence is empty before we cross an epoch boundary. Note that
