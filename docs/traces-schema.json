@@ -43,6 +43,9 @@
       "public": true,
       "levels": [
         "debug"
+      ],
+      "tags": [
+        "obpf"
       ]
     },
     "amaru::blockperf::block::RECEIVED": {
@@ -96,6 +99,9 @@
       "public": true,
       "levels": [
         "debug"
+      ],
+      "tags": [
+        "obpf"
       ]
     },
     "amaru::blockperf::block::REQUESTED": {
@@ -137,6 +143,9 @@
       "public": true,
       "levels": [
         "debug"
+      ],
+      "tags": [
+        "obpf"
       ]
     },
     "amaru::blockperf::header::ANNOUNCED": {
@@ -182,6 +191,9 @@
       "public": true,
       "levels": [
         "debug"
+      ],
+      "tags": [
+        "obpf"
       ]
     },
     "amaru::bootstrap::COMPLETE": {
@@ -1298,6 +1310,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cli"
       ]
     },
     "amaru::cli::dev::chain::ANCHOR_UPDATED": {
@@ -1322,6 +1337,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cli"
       ]
     },
     "amaru::cli::dev::chain::BEST_CHAIN": {
@@ -1347,6 +1365,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cli"
       ]
     },
     "amaru::cli::dev::chain::CHILDREN": {
@@ -1376,6 +1397,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cli"
       ]
     },
     "amaru::cli::dev::chain::CLEAR_INVALID": {
@@ -1405,6 +1429,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cli"
       ]
     },
     "amaru::cli::dev::chain::DUMP": {
@@ -1430,6 +1457,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cli"
       ]
     },
     "amaru::cli::dev::chain::FETCH": {
@@ -1463,6 +1493,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cli"
       ]
     },
     "amaru::cli::dev::chain::MIGRATE": {
@@ -1488,6 +1521,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cli"
       ]
     },
     "amaru::cli::dev::chain::MIGRATION_NOT_NEEDED": {
@@ -1503,6 +1539,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cli"
       ]
     },
     "amaru::cli::dev::chain::MOVING_BEST_CHAIN": {
@@ -1518,6 +1557,9 @@
       "public": true,
       "levels": [
         "warn"
+      ],
+      "tags": [
+        "cli"
       ]
     },
     "amaru::cli::dev::chain::OPEN_FAILED": {
@@ -1539,6 +1581,9 @@
       "public": true,
       "levels": [
         "error"
+      ],
+      "tags": [
+        "cli"
       ]
     },
     "amaru::cli::dev::chain::PARENT_NOT_FOUND": {
@@ -1563,6 +1608,9 @@
       "public": true,
       "levels": [
         "error"
+      ],
+      "tags": [
+        "cli"
       ]
     },
     "amaru::cli::dev::chain::POINTS_TO_REMOVE": {
@@ -1584,6 +1632,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cli"
       ]
     },
     "amaru::cli::dev::chain::POINT_REMOVED": {
@@ -1632,6 +1683,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cli"
       ]
     },
     "amaru::cli::dev::chain::PRUNE": {
@@ -1661,6 +1715,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cli"
       ]
     },
     "amaru::cli::dev::chain::PRUNE_BOUNDARY": {
@@ -1686,6 +1743,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cli"
       ]
     },
     "amaru::cli::dev::chain::REMOVE": {
@@ -1723,6 +1783,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cli"
       ]
     },
     "amaru::cli::dev::chain::VALIDATION_CLEARED": {
@@ -1747,6 +1810,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cli"
       ]
     },
     "amaru::cli::last_block::RESOLVE": {
@@ -2176,7 +2242,10 @@
       "kind": "span",
       "target": "amaru::cli::node",
       "description": "The effective configuration a node run starts with",
-      "public": true
+      "public": true,
+      "tags": [
+        "setup"
+      ]
     },
     "amaru::cli::node::SUBMIT_API_SHUTDOWN_FAILED": {
       "type": "object",
@@ -2202,6 +2271,9 @@
       "public": true,
       "levels": [
         "warn"
+      ],
+      "tags": [
+        "setup"
       ]
     },
     "amaru::cli::pool::schedule::SPECULATIVE_NONCE": {
@@ -2557,6 +2629,9 @@
       "public": true,
       "levels": [
         "error"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::consensus::block::APPLY_FAILED": {
@@ -2613,6 +2688,9 @@
       "public": true,
       "levels": [
         "warn"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::consensus::block::HEADER_NOT_FOUND": {
@@ -2666,6 +2744,9 @@
       "public": true,
       "levels": [
         "warn"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::consensus::block::INVALID": {
@@ -2753,6 +2834,9 @@
       "public": true,
       "levels": [
         "warn"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::consensus::block::INVARIANT_VIOLATED": {
@@ -2805,6 +2889,9 @@
       "public": true,
       "levels": [
         "error"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::consensus::block::MISMATCHED_HASH": {
@@ -2848,6 +2935,9 @@
       "public": true,
       "levels": [
         "warn"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::consensus::block::SKIP": {
@@ -2927,6 +3017,9 @@
       "public": true,
       "levels": [
         "debug"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::consensus::block::SWITCH_FORK": {
@@ -3006,6 +3099,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::consensus::block::VALIDATE_FROM_GENESIS": {
@@ -3116,6 +3212,9 @@
       "public": true,
       "levels": [
         "error"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::consensus::block_source::KNOWN_INVALID": {
@@ -3721,7 +3820,10 @@
       "kind": "span",
       "target": "amaru::consensus::chain",
       "description": "Some blocks have been fetched for the current chain, decide what to do next",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::consensus::chain::FIND_BEST_CANDIDATE_FAILED": {
       "type": "object",
@@ -3767,7 +3869,10 @@
       "kind": "span",
       "target": "amaru::consensus::chain",
       "description": "Find chain intersection point with peer",
-      "public": true
+      "public": true,
+      "tags": [
+        "bootstrap"
+      ]
     },
     "amaru::consensus::chain::FORKS_REMOVED": {
       "type": "object",
@@ -4020,7 +4125,10 @@
       "kind": "span",
       "target": "amaru::consensus::chain",
       "description": "Received a block validation result",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::consensus::chain::SELECT_FROM_TIP": {
       "type": "object",
@@ -4072,7 +4180,10 @@
       "kind": "span",
       "target": "amaru::consensus::chain",
       "description": "Received a new tip from an upstream peer",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::consensus::chain::STORE_VALIDATION_FAILED": {
       "type": "object",
@@ -5388,7 +5499,10 @@
       "kind": "span",
       "target": "amaru::consensus::roll_forward",
       "description": "Received a new tip to roll forward. Parent of the exported `perf.header.forward` span.",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::consensus::tip::ADOPT": {
       "type": "object",
@@ -5436,6 +5550,9 @@
       "levels": [
         "debug",
         "info"
+      ],
+      "tags": [
+        "obpf"
       ]
     },
     "amaru::consensus::tip::MODE": {
@@ -5468,6 +5585,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "obpf"
       ]
     },
     "amaru::io::envelope::LEGACY": {
@@ -5528,6 +5648,9 @@
       "public": true,
       "levels": [
         "debug"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::block::APPLY": {
@@ -5549,7 +5672,10 @@
       "kind": "span",
       "target": "amaru::ledger::block",
       "description": "Apply a block to stable state",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::block::PREPARE": {
       "type": "object",
@@ -5561,7 +5687,10 @@
       "kind": "span",
       "target": "amaru::ledger::block",
       "description": "Prepare block for validation",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::block_validation_context::CREATE": {
       "type": "object",
@@ -5595,7 +5724,10 @@
       "kind": "span",
       "target": "amaru::ledger::block_validation_context",
       "description": "Create validation context for a block",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::chain_growth::VIOLATE": {
       "type": "object",
@@ -5620,6 +5752,9 @@
       "public": true,
       "levels": [
         "warn"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::constitutional_committee::DUMP": {
@@ -5638,7 +5773,10 @@
       "kind": "span",
       "target": "amaru::ledger::constitutional_committee",
       "description": "Load the current constitutional committee on startup",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::constitutional_committee::IGNORE": {
       "type": "object",
@@ -5667,6 +5805,9 @@
       "public": true,
       "levels": [
         "warn"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::constitutional_committee_member::DUMP": {
@@ -5700,6 +5841,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::epoch_transition::APPLY": {
@@ -5734,7 +5878,10 @@
       "kind": "span",
       "target": "amaru::ledger::epoch_transition",
       "description": "Flushing the epoch transition overlay to disk",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::epoch_transition::COMPUTE": {
       "type": "object",
@@ -5771,7 +5918,10 @@
       "kind": "span",
       "target": "amaru::ledger::epoch_transition",
       "description": "Epoch transition processing",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::epoch_transition::NEW_GOVERNANCE_UPDATES": {
       "type": "object",
@@ -5789,7 +5939,10 @@
       "kind": "span",
       "target": "amaru::ledger::epoch_transition",
       "description": "Create governance updates (i.e. ratify proposals) at an epoch boundary.",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::epoch_transition::NEW_POOLS_UPDATES": {
       "type": "object",
@@ -5801,7 +5954,10 @@
       "kind": "span",
       "target": "amaru::ledger::epoch_transition",
       "description": "Create pools updates",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::epoch_transition::RECORD": {
       "type": "object",
@@ -5832,6 +5988,9 @@
       "public": true,
       "levels": [
         "debug"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::epoch_transition::RETIRE_POOL": {
@@ -5856,6 +6015,9 @@
       "public": true,
       "levels": [
         "debug"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::epoch_transition::ROLLBACK": {
@@ -5887,6 +6049,9 @@
       "public": true,
       "levels": [
         "debug"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::epoch_transition::TICK_POOL": {
@@ -5944,6 +6109,9 @@
       "public": true,
       "levels": [
         "debug"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::governance::ENACTING": {
@@ -5971,7 +6139,10 @@
       "kind": "span",
       "target": "amaru::ledger::governance",
       "description": "Computing enactment of a ratified proposal",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::governance::NEW_RATIFICATION_CONTEXT": {
       "type": "object",
@@ -6004,7 +6175,10 @@
       "kind": "span",
       "target": "amaru::ledger::governance",
       "description": "Create ratification context",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::governance::RATIFYING": {
       "type": "object",
@@ -6051,7 +6225,10 @@
       "kind": "span",
       "target": "amaru::ledger::governance",
       "description": "Ratify a proposal while traversing the governance forest",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::governance::RATIFY_PROPOSALS": {
       "type": "object",
@@ -6089,7 +6266,10 @@
       "kind": "span",
       "target": "amaru::ledger::governance",
       "description": "Ratify proposals at epoch boundary",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::governance_activity::UPDATE": {
       "type": "object",
@@ -6110,6 +6290,9 @@
       "public": true,
       "levels": [
         "debug"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::overlay::NO_GOVERNANCE_UPDATES": {
@@ -6125,6 +6308,9 @@
       "public": true,
       "levels": [
         "debug"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::overlay::NO_POOLS_UPDATES": {
@@ -6140,6 +6326,9 @@
       "public": true,
       "levels": [
         "debug"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::pots::DUMP": {
@@ -6185,6 +6374,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::proposal::ACTIVE": {
@@ -6229,6 +6421,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::proposal::DROP": {
@@ -6258,6 +6453,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::proposal::SKIP": {
@@ -6316,6 +6514,9 @@
       "public": true,
       "levels": [
         "debug"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::proposal_roots::SUMMARIZE": {
@@ -6349,6 +6550,9 @@
       "public": true,
       "levels": [
         "debug"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::protocol::UPGRADE": {
@@ -6374,6 +6578,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::protocol_parameters::DUMP": {
@@ -6552,6 +6759,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::ratification::SKIP": {
@@ -6573,6 +6783,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::ratification::SUMMARIZE": {
@@ -6615,6 +6828,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::relays::COLLECT": {
@@ -6633,7 +6849,10 @@
       "kind": "span",
       "target": "amaru::ledger::relays",
       "description": "Fetch candidate relays from the immutable store",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::rewards::COMPUTE": {
       "type": "object",
@@ -6661,7 +6880,10 @@
       "kind": "span",
       "target": "amaru::ledger::rewards",
       "description": "Compute rewards for epoch",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::rewards::SUMMARIZE": {
       "type": "object",
@@ -6738,6 +6960,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::rules::BLOCK": {
@@ -6750,7 +6975,10 @@
       "kind": "span",
       "target": "amaru::ledger::rules",
       "description": "Block-related rules and other preflight checks",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::rules::PHASE_ONE": {
       "type": "object",
@@ -6820,7 +7048,10 @@
       "kind": "span",
       "target": "amaru::ledger::rules",
       "description": "All phase one validations",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::rules::PHASE_TWO": {
       "type": "object",
@@ -6838,7 +7069,10 @@
       "kind": "span",
       "target": "amaru::ledger::rules",
       "description": "Initialize script context and cost models for phase-2 validations, common to all scripts",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::stake_distribution::COMPUTE": {
       "type": "object",
@@ -6859,7 +7093,10 @@
       "kind": "span",
       "target": "amaru::ledger::stake_distribution",
       "description": "Compute stake distribution for epoch",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::stake_distribution::INITIAL_BEGIN": {
       "type": "object",
@@ -6883,6 +7120,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::stake_distribution::INITIAL_PROGRESS": {
@@ -6911,6 +7151,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::stake_distribution::INITIAL_READY": {
@@ -6932,6 +7175,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::stake_distribution::ROTATE": {
@@ -6956,6 +7202,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::stake_distribution::SNAPSHOT": {
@@ -7011,6 +7260,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::state::PUSH": {
@@ -7023,7 +7275,10 @@
       "kind": "span",
       "target": "amaru::ledger::state",
       "description": "Forward ledger state with new volatile state",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::state::ROLL_BACKWARD": {
       "type": "object",
@@ -7035,7 +7290,10 @@
       "kind": "span",
       "target": "amaru::ledger::state",
       "description": "Roll backward to a specific point",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::state::ROLL_FORWARD": {
       "type": "object",
@@ -7047,7 +7305,10 @@
       "kind": "span",
       "target": "amaru::ledger::state",
       "description": "Roll forward with a new block",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::state::SWITCH_TO_FORK": {
       "type": "object",
@@ -7109,7 +7370,10 @@
       "kind": "span",
       "target": "amaru::ledger::state",
       "description": "Switching to an alternative chain fork",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::tip::UPDATE": {
       "type": "object",
@@ -7174,6 +7438,9 @@
       "public": true,
       "levels": [
         "debug"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::ledger::transaction::VALIDATE": {
@@ -7195,7 +7462,10 @@
       "kind": "span",
       "target": "amaru::ledger::transaction",
       "description": "Validate a single transaction",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::transaction::script::EXECUTE": {
       "type": "object",
@@ -7234,7 +7504,10 @@
       "kind": "span",
       "target": "amaru::ledger::transaction::script",
       "description": "A single script execution, with the associated redeemer qualifiers",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::transaction_validation_context::CREATE": {
       "type": "object",
@@ -7255,7 +7528,10 @@
       "kind": "span",
       "target": "amaru::ledger::transaction_validation_context",
       "description": "Create validation context for a transaction",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::validation_context::accounts::HYDRATE": {
       "type": "object",
@@ -7277,7 +7553,10 @@
       "kind": "span",
       "target": "amaru::ledger::validation_context::accounts",
       "description": "Resolve accounts from the volatile db or the stable one",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::validation_context::committee::HYDRATE": {
       "type": "object",
@@ -7289,7 +7568,10 @@
       "kind": "span",
       "target": "amaru::ledger::validation_context::committee",
       "description": "Resolve committee members from the volatile db or the stable one",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::validation_context::dreps::HYDRATE": {
       "type": "object",
@@ -7311,7 +7593,10 @@
       "kind": "span",
       "target": "amaru::ledger::validation_context::dreps",
       "description": "Resolve dreps from the volatile db or the stable one",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::validation_context::inputs::HYDRATE": {
       "type": "object",
@@ -7333,7 +7618,10 @@
       "kind": "span",
       "target": "amaru::ledger::validation_context::inputs",
       "description": "Resolve transaction inputs from the volatile db or the stable one",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::validation_context::pools::HYDRATE": {
       "type": "object",
@@ -7355,7 +7643,10 @@
       "kind": "span",
       "target": "amaru::ledger::validation_context::pools",
       "description": "Resolve pools from the volatile db or the stable one",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::validation_context::proposals::HYDRATE": {
       "type": "object",
@@ -7377,7 +7668,10 @@
       "kind": "span",
       "target": "amaru::ledger::validation_context::proposals",
       "description": "Resolve proposals from the volatile db or the stable one",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::volatile::AGGREGATE": {
       "type": "object",
@@ -7389,7 +7683,10 @@
       "kind": "span",
       "target": "amaru::ledger::volatile",
       "description": "Recompute the volatile aggregate",
-      "public": true
+      "public": true,
+      "tags": [
+        "cpu"
+      ]
     },
     "amaru::ledger::volatile::WARM_UP": {
       "type": "object",
@@ -7410,6 +7707,9 @@
       "public": true,
       "levels": [
         "trace"
+      ],
+      "tags": [
+        "cpu"
       ]
     },
     "amaru::mempool::state::UPDATE": {
@@ -8018,6 +8318,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "io"
       ]
     },
     "amaru::network::connection::LISTENER_RESTART": {
@@ -8039,6 +8342,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "io"
       ]
     },
     "amaru::network::perf::blocks::FETCH": {
@@ -8171,6 +8477,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "obpf"
       ]
     },
     "amaru::node::build::FORGING": {
@@ -8203,6 +8512,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "setup"
       ]
     },
     "amaru::node::build::LEDGER_OPENED": {
@@ -8251,6 +8563,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "setup"
       ]
     },
     "amaru::node::metrics::PROCESS_NOT_FOUND": {
@@ -8293,6 +8608,9 @@
       "public": true,
       "levels": [
         "warn"
+      ],
+      "tags": [
+        "io"
       ]
     },
     "amaru::node::submit_api::STARTED": {
@@ -8314,6 +8632,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "io"
       ]
     },
     "amaru::node::submit_api::STOPPED": {
@@ -8335,6 +8656,9 @@
       "public": true,
       "levels": [
         "warn"
+      ],
+      "tags": [
+        "io"
       ]
     },
     "amaru::protocols::INVALID_INPUT": {
@@ -8492,6 +8816,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "obpf"
       ]
     },
     "amaru::protocols::connection::CHILD_STOPPED": {
@@ -8691,6 +9018,9 @@
       "public": true,
       "levels": [
         "error"
+      ],
+      "tags": [
+        "setup"
       ]
     },
     "amaru::protocols::manager::listen::STARTED": {
@@ -8712,6 +9042,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "setup"
       ]
     },
     "amaru::protocols::manager::message::PROCESS": {
@@ -8842,6 +9175,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "obpf"
       ]
     },
     "amaru::protocols::manager::peer::CONNECTION_DIED": {
@@ -8897,6 +9233,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "obpf"
       ]
     },
     "amaru::protocols::manager::peer::CONNECT_DISCARDED": {
@@ -8978,6 +9317,9 @@
       "levels": [
         "debug",
         "info"
+      ],
+      "tags": [
+        "obpf"
       ]
     },
     "amaru::protocols::manager::peer::DISCONNECT_IGNORED": {
@@ -9083,6 +9425,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "obpf"
       ]
     },
     "amaru::protocols::manager::peer::INBOUND_REFUSED": {
@@ -9162,6 +9507,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "obpf"
       ]
     },
     "amaru::protocols::manager::peer::REMOVE": {
@@ -9268,6 +9616,9 @@
       "levels": [
         "warn",
         "error"
+      ],
+      "tags": [
+        "obpf"
       ]
     },
     "amaru::protocols::mux::protocol::BUFFER_EXCEEDED": {
@@ -9343,6 +9694,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "setup"
       ]
     },
     "amaru::protocols::peer_selection::TICK": {
@@ -9523,6 +9877,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "obpf"
       ]
     },
     "amaru::protocols::peer_selection::peer::DISCONNECTED": {
@@ -9586,6 +9943,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "obpf"
       ]
     },
     "amaru::protocols::peer_selection::peer::REMOVED": {
@@ -10212,6 +10572,9 @@
       "public": true,
       "levels": [
         "info"
+      ],
+      "tags": [
+        "obpf"
       ]
     },
     "amaru::setup::lifecycle::TERMINATION_SIGNAL": {
@@ -10507,7 +10870,10 @@
       "kind": "span",
       "target": "amaru::stores::batch",
       "description": "Commit a write batch",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::batch::DROPPED_WITHOUT_CLOSE": {
       "type": "object",
@@ -10529,6 +10895,9 @@
       "levels": [
         "warn",
         "error"
+      ],
+      "tags": [
+        "db"
       ]
     },
     "amaru::stores::batch::ROLLBACK": {
@@ -10541,7 +10910,10 @@
       "kind": "span",
       "target": "amaru::stores::batch",
       "description": "Rollback a write batch",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::consensus::block::STORE": {
       "type": "object",
@@ -10562,7 +10934,10 @@
       "kind": "span",
       "target": "amaru::stores::consensus::block",
       "description": "Store a raw block",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::consensus::chain::ROLL_FORWARD": {
       "type": "object",
@@ -10590,7 +10965,10 @@
       "kind": "span",
       "target": "amaru::stores::consensus::chain",
       "description": "Roll forward the chain to a point",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::consensus::chain::SWITCH_TO_FORK": {
       "type": "object",
@@ -10618,7 +10996,10 @@
       "kind": "span",
       "target": "amaru::stores::consensus::chain",
       "description": "Switch the chain to a new fork",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::consensus::header::STORE": {
       "type": "object",
@@ -10639,7 +11020,10 @@
       "kind": "span",
       "target": "amaru::stores::consensus::header",
       "description": "Store a block header",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::ITER_SCAN": {
       "type": "object",
@@ -10670,7 +11054,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger",
       "description": "Full scan for a given collection",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::accounts::ADD": {
       "type": "object",
@@ -10682,7 +11069,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::accounts",
       "description": "Batch-upsert account entries",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::accounts::GET": {
       "type": "object",
@@ -10694,7 +11084,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::accounts",
       "description": "Point-read an account entry",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::accounts::REMOVE": {
       "type": "object",
@@ -10706,7 +11099,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::accounts",
       "description": "Batch-delete account entries",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::accounts::RESET_MANY": {
       "type": "object",
@@ -10731,6 +11127,9 @@
       "public": true,
       "levels": [
         "error"
+      ],
+      "tags": [
+        "db"
       ]
     },
     "amaru::stores::ledger::accounts::SET": {
@@ -10763,6 +11162,9 @@
       "public": true,
       "levels": [
         "debug"
+      ],
+      "tags": [
+        "db"
       ]
     },
     "amaru::stores::ledger::cc_members::GET": {
@@ -10775,7 +11177,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::cc_members",
       "description": "Read a constitutional committee member",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::cc_members::UPSERT": {
       "type": "object",
@@ -10787,7 +11192,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::cc_members",
       "description": "Upsert a constitutional committee member",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::dreps::ADD": {
       "type": "object",
@@ -10812,6 +11220,9 @@
       "public": true,
       "levels": [
         "error"
+      ],
+      "tags": [
+        "db"
       ]
     },
     "amaru::stores::ledger::dreps::GET": {
@@ -10824,7 +11235,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::dreps",
       "description": "Point-read a DRep entry",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::dreps::REMOVE": {
       "type": "object",
@@ -10849,6 +11263,9 @@
       "public": true,
       "levels": [
         "error"
+      ],
+      "tags": [
+        "db"
       ]
     },
     "amaru::stores::ledger::dreps::SET_VALID_UNTIL": {
@@ -10874,6 +11291,9 @@
       "public": true,
       "levels": [
         "warn"
+      ],
+      "tags": [
+        "db"
       ]
     },
     "amaru::stores::ledger::epoch::CREATE_SNAPSHOT": {
@@ -10895,7 +11315,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::epoch",
       "description": "Create ledger snapshot for epoch",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::epoch::PRUNE_OLD_SNAPSHOTS": {
       "type": "object",
@@ -10923,7 +11346,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::epoch",
       "description": "Prune old snapshots",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::epoch::TRY_TRANSITION": {
       "type": "object",
@@ -10945,7 +11371,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::epoch",
       "description": "Epoch transition tracking",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::overlay::APPLY_GOVERNANCE_UPDATES": {
       "type": "object",
@@ -10957,7 +11386,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::overlay",
       "description": "Enact all governance updates and flush their outcome to disk",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::overlay::PAY_OR_REFUND_ACCOUNTS": {
       "type": "object",
@@ -10985,7 +11417,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::overlay",
       "description": "Pay withdrawals to accounts, or refund deposits",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::overlay::PAY_REWARDS": {
       "type": "object",
@@ -11021,7 +11456,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::overlay",
       "description": "Pay rewards to all accounts before the epoch end",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::overlay::RECORD_PRUNED_PROPOSALS": {
       "type": "object",
@@ -11033,7 +11471,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::overlay",
       "description": "Pruned proposals at an epoch boundary, recorded to facilitate future stake distribution calculations.",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::overlay::RESET_BLOCKS_COUNT": {
       "type": "object",
@@ -11045,7 +11486,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::overlay",
       "description": "Reset blocks count to zero",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::overlay::RESET_FEES": {
       "type": "object",
@@ -11057,7 +11501,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::overlay",
       "description": "Reset fees to zero",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::overlay::UPDATE_CONSTITUTIONAL_COMMITTEE": {
       "type": "object",
@@ -11075,7 +11522,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::overlay",
       "description": "Add or remove CC members; or switch to a no-confidence state",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::overlay::UPDATE_OR_RETIRE_POOLS": {
       "type": "object",
@@ -11097,7 +11547,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::overlay",
       "description": "Updating pools metadata or retiring pools at an epoch boundary.",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::pools::ADD": {
       "type": "object",
@@ -11109,7 +11562,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::pools",
       "description": "Batch-upsert pool entries",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::pools::GET": {
       "type": "object",
@@ -11121,7 +11577,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::pools",
       "description": "Point-read a pool entry",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::pools::REMOVE": {
       "type": "object",
@@ -11149,6 +11608,9 @@
       "public": true,
       "levels": [
         "error"
+      ],
+      "tags": [
+        "db"
       ]
     },
     "amaru::stores::ledger::pots::GET": {
@@ -11161,7 +11623,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::pots",
       "description": "Read treasury/reserve/fees pots",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::pots::PUT": {
       "type": "object",
@@ -11173,7 +11638,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::pots",
       "description": "Write treasury/reserve/fees pots",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::proposals::ADD": {
       "type": "object",
@@ -11185,7 +11653,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::proposals",
       "description": "Insert governance proposals",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::proposals::GET": {
       "type": "object",
@@ -11197,7 +11668,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::proposals",
       "description": "Read governance proposals",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::proposals::REMOVE": {
       "type": "object",
@@ -11209,7 +11683,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::proposals",
       "description": "Remove enacted or expired proposals",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::recently_pruned_proposals::REPLACE_ALL": {
       "type": "object",
@@ -11221,7 +11698,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::recently_pruned_proposals",
       "description": "Inserting recently pruned proposals",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::recently_unregistered_accounts::INSERT": {
       "type": "object",
@@ -11233,7 +11713,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::recently_unregistered_accounts",
       "description": "Insert a recently unregistered account",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::recently_unregistered_accounts::PRUNE": {
       "type": "object",
@@ -11254,7 +11737,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::recently_unregistered_accounts",
       "description": "Prune recently unregistered accounts",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::recently_unregistered_accounts::REMOVE": {
       "type": "object",
@@ -11266,7 +11752,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::recently_unregistered_accounts",
       "description": "Remove a recently unregistered account",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::slots::GET": {
       "type": "object",
@@ -11278,7 +11767,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::slots",
       "description": "Point-read a slot/block-issuer entry",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::slots::PUT": {
       "type": "object",
@@ -11290,7 +11782,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::slots",
       "description": "Write a slot/block-issuer entry",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::snapshots::UNEXPECTED_FILE": {
       "type": "object",
@@ -11311,6 +11806,9 @@
       "public": true,
       "levels": [
         "warn"
+      ],
+      "tags": [
+        "db"
       ]
     },
     "amaru::stores::ledger::snapshots::VALIDATE": {
@@ -11333,7 +11831,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::snapshots",
       "description": "Validate sufficient snapshots exist",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::utxo::ADD": {
       "type": "object",
@@ -11345,7 +11846,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::utxo",
       "description": "Batch-insert UTxO entries",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::utxo::GET": {
       "type": "object",
@@ -11357,7 +11861,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::utxo",
       "description": "Point-read a UTxO entry",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::utxo::REMOVE": {
       "type": "object",
@@ -11369,7 +11876,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::utxo",
       "description": "Batch-delete UTxO entries",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::votes::ADD": {
       "type": "object",
@@ -11381,7 +11891,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::votes",
       "description": "Record governance votes",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     },
     "amaru::stores::ledger::votes::REMOVE": {
       "type": "object",
@@ -11393,7 +11906,10 @@
       "kind": "span",
       "target": "amaru::stores::ledger::votes",
       "description": "Remove now-obsolete governance votes",
-      "public": true
+      "public": true,
+      "tags": [
+        "db"
+      ]
     }
   }
 }

@@ -1,0 +1,6 @@
+kind: Added
+body: '`amaru::obpf=<level>` in `AMARU_LOG`, `AMARU_TRACE` or a `--log-export` filter turns on every OpenBlockPerf event up to that level, whatever the other directives say. `AMARU_LOG=off,amaru::obpf=debug` prints only those events. `docs/traces-schema.json` lists the tags of each trace.'
+time: 2026-12-13T14:20:02.036337+01:00
+custom:
+    Area: amaru, amaru-node, amaru-observability
+    Issues: "1723"

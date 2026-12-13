@@ -15,16 +15,20 @@
 //! Environment filters and grouped OTLP export failure reporting.
 
 use std::{
+    collections::BTreeSet,
     env::VarError,
     error::Error,
+    fmt,
+    str::FromStr,
     sync::{OnceLock, mpsc},
     time::{Duration, Instant},
 };
 
-use amaru_observability::{info, warn};
+use amaru_observability::{info, registry::SchemaEntry, warn};
 use tracing::{Metadata, Subscriber, level_filters::LevelFilter, span, subscriber::Interest};
 use tracing_subscriber::{
     EnvFilter,
+    filter::ParseError,
     layer::{Context, Filter},
 };
 
@@ -36,10 +40,94 @@ pub type StartupNotice = Box<dyn FnOnce()>;
 const OTEL_EXPORT_TRANSITION_DELAY: Duration = Duration::from_secs(5);
 static OTEL_EXPORT_REPORTER: OnceLock<OtelExportReporter> = OnceLock::new();
 
-/// Wraps an [`EnvFilter`] and replaces repeated OpenTelemetry SDK errors with
+const OBPF_DIRECTIVE: &str = "amaru::obpf";
+const OBPF_TAG: &str = "obpf";
+
+#[derive(Debug, Clone)]
+pub struct TraceFilter {
+    inner: EnvFilter,
+    obpf: LevelFilter,
+}
+
+impl TraceFilter {
+    pub fn new(directives: impl AsRef<str>) -> Self {
+        let directives = directives.as_ref();
+        Self { inner: EnvFilter::new(directives), obpf: obpf_level(directives) }
+    }
+
+    pub fn try_new(directives: impl AsRef<str>) -> Result<Self, ParseError> {
+        let directives = directives.as_ref();
+        Ok(Self { inner: EnvFilter::try_new(directives)?, obpf: obpf_level(directives) })
+    }
+
+    fn enables_obpf(&self, meta: &Metadata<'_>) -> bool {
+        meta.is_event() && *meta.level() <= self.obpf && obpf_events().contains(&(meta.target(), meta.name()))
+    }
+}
+
+impl fmt::Display for TraceFilter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.inner, f)
+    }
+}
+
+fn obpf_level(directives: &str) -> LevelFilter {
+    directives
+        .split(',')
+        .filter_map(|directive| match directive.strip_prefix(OBPF_DIRECTIVE)? {
+            "" | "=" => Some(LevelFilter::TRACE),
+            level => LevelFilter::from_str(level.strip_prefix('=')?).ok(),
+        })
+        .next_back()
+        .unwrap_or(LevelFilter::OFF)
+}
+
+fn obpf_events() -> &'static BTreeSet<(&'static str, &'static str)> {
+    static EVENTS: OnceLock<BTreeSet<(&'static str, &'static str)>> = OnceLock::new();
+    EVENTS.get_or_init(|| SchemaEntry::events_tagged(OBPF_TAG))
+}
+
+impl<S: Subscriber> Filter<S> for TraceFilter {
+    fn enabled(&self, meta: &Metadata<'_>, cx: &Context<'_, S>) -> bool {
+        self.enables_obpf(meta) || <EnvFilter as Filter<S>>::enabled(&self.inner, meta, cx)
+    }
+
+    fn callsite_enabled(&self, meta: &'static Metadata<'static>) -> Interest {
+        if self.enables_obpf(meta) {
+            return Interest::always();
+        }
+        <EnvFilter as Filter<S>>::callsite_enabled(&self.inner, meta)
+    }
+
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        <EnvFilter as Filter<S>>::max_level_hint(&self.inner).map(|level| level.max(self.obpf))
+    }
+
+    fn on_new_span(&self, attrs: &span::Attributes<'_>, id: &span::Id, ctx: Context<'_, S>) {
+        <EnvFilter as Filter<S>>::on_new_span(&self.inner, attrs, id, ctx);
+    }
+
+    fn on_record(&self, id: &span::Id, values: &span::Record<'_>, ctx: Context<'_, S>) {
+        <EnvFilter as Filter<S>>::on_record(&self.inner, id, values, ctx);
+    }
+
+    fn on_enter(&self, id: &span::Id, ctx: Context<'_, S>) {
+        <EnvFilter as Filter<S>>::on_enter(&self.inner, id, ctx);
+    }
+
+    fn on_exit(&self, id: &span::Id, ctx: Context<'_, S>) {
+        <EnvFilter as Filter<S>>::on_exit(&self.inner, id, ctx);
+    }
+
+    fn on_close(&self, id: span::Id, ctx: Context<'_, S>) {
+        <EnvFilter as Filter<S>>::on_close(&self.inner, id, ctx);
+    }
+}
+
+/// Wraps a [`TraceFilter`] and replaces repeated OpenTelemetry SDK errors with
 /// one actionable Amaru warning.
 pub(crate) struct OtelErrorFilter {
-    inner: EnvFilter,
+    inner: TraceFilter,
     reporter: Option<OtelExportReporter>,
 }
 
@@ -50,11 +138,11 @@ enum OtelExportTransition {
 }
 
 impl OtelErrorFilter {
-    fn new(inner: EnvFilter, reporter: Option<OtelExportReporter>) -> Self {
+    fn new(inner: TraceFilter, reporter: Option<OtelExportReporter>) -> Self {
         Self { inner, reporter }
     }
 
-    pub(crate) fn wrap(inner: EnvFilter, report_export_errors: bool) -> Self {
+    pub(crate) fn wrap(inner: TraceFilter, report_export_errors: bool) -> Self {
         let reporter =
             report_export_errors.then(|| OTEL_EXPORT_REPORTER.get_or_init(OtelExportReporter::start).clone());
         Self::new(inner, reporter)
@@ -196,7 +284,7 @@ impl<S: Subscriber> Filter<S> for OtelErrorFilter {
             self.report_otel_export_recovery(meta);
             return false;
         }
-        <EnvFilter as Filter<S>>::enabled(&self.inner, meta, cx)
+        <TraceFilter as Filter<S>>::enabled(&self.inner, meta, cx)
     }
 
     fn callsite_enabled(&self, meta: &'static Metadata<'static>) -> Interest {
@@ -205,43 +293,46 @@ impl<S: Subscriber> Filter<S> for OtelErrorFilter {
         if self.reporter.is_some() && (Self::is_otel_export_error(meta) || Self::is_otel_export_success(meta)) {
             return Interest::sometimes();
         }
-        <EnvFilter as Filter<S>>::callsite_enabled(&self.inner, meta)
+        <TraceFilter as Filter<S>>::callsite_enabled(&self.inner, meta)
     }
 
     fn max_level_hint(&self) -> Option<LevelFilter> {
-        let hint = <EnvFilter as Filter<S>>::max_level_hint(&self.inner);
+        let hint = <TraceFilter as Filter<S>>::max_level_hint(&self.inner);
         if self.reporter.is_some() { hint.map(|level| level.max(LevelFilter::DEBUG)) } else { hint }
     }
 
     fn on_new_span(&self, attrs: &span::Attributes<'_>, id: &span::Id, ctx: Context<'_, S>) {
-        <EnvFilter as Filter<S>>::on_new_span(&self.inner, attrs, id, ctx);
+        <TraceFilter as Filter<S>>::on_new_span(&self.inner, attrs, id, ctx);
     }
 
     fn on_record(&self, id: &span::Id, values: &span::Record<'_>, ctx: Context<'_, S>) {
-        <EnvFilter as Filter<S>>::on_record(&self.inner, id, values, ctx);
+        <TraceFilter as Filter<S>>::on_record(&self.inner, id, values, ctx);
     }
 
     fn on_enter(&self, id: &span::Id, ctx: Context<'_, S>) {
-        <EnvFilter as Filter<S>>::on_enter(&self.inner, id, ctx);
+        <TraceFilter as Filter<S>>::on_enter(&self.inner, id, ctx);
     }
 
     fn on_exit(&self, id: &span::Id, ctx: Context<'_, S>) {
-        <EnvFilter as Filter<S>>::on_exit(&self.inner, id, ctx);
+        <TraceFilter as Filter<S>>::on_exit(&self.inner, id, ctx);
     }
 
     fn on_close(&self, id: span::Id, ctx: Context<'_, S>) {
-        <EnvFilter as Filter<S>>::on_close(&self.inner, id, ctx);
+        <TraceFilter as Filter<S>>::on_close(&self.inner, id, ctx);
     }
 }
 
 /// Resolve an environment filter with a fallback and a notice to emit after installing tracing.
-pub fn filter_from_env(var: &str, default: &str) -> (EnvFilter, StartupNotice) {
+pub fn filter_from_env(var: &str, default: &str) -> (TraceFilter, StartupNotice) {
     let (filter, value, provided_by_user, error) = match EnvFilter::try_from_env(var) {
-        Ok(filter) => (filter, std::env::var(var).unwrap_or_default(), true, None),
+        Ok(inner) => {
+            let value = std::env::var(var).unwrap_or_default();
+            (TraceFilter { obpf: obpf_level(&value), inner }, value, true, None)
+        }
         Err(e) => {
             let missing = matches!(e.source().and_then(|e| e.downcast_ref::<VarError>()), Some(VarError::NotPresent));
             #[expect(clippy::expect_used)]
-            let filter = EnvFilter::try_new(default).expect("invalid default filter");
+            let filter = TraceFilter::try_new(default).expect("invalid default filter");
             (filter, default.to_string(), !missing, (!missing).then(|| e.to_string()))
         }
     };
@@ -263,7 +354,9 @@ mod tests {
         atomic::{AtomicUsize, Ordering as AtomicOrdering},
     };
 
-    use amaru_observability::tracing;
+    use amaru_kernel::HeaderHash;
+    use amaru_observability::{debug, tracing};
+    use test_case::test_case;
     use tracing_subscriber::prelude::*;
 
     use super::*;
@@ -298,7 +391,7 @@ mod tests {
     #[test]
     fn otel_errors_are_suppressed_after_scheduling_one_warning() {
         let (reporter, transitions) = test_reporter();
-        let filter = OtelErrorFilter::new(EnvFilter::try_new("error").unwrap(), Some(reporter));
+        let filter = OtelErrorFilter::new(TraceFilter::try_new("error").unwrap(), Some(reporter));
         let seen = count_events(filter, || {
             tracing::event!(name: "BatchLogProcessor.ExportError", target: "opentelemetry_sdk", tracing::Level::ERROR, "first");
             tracing::event!(name: "BatchSpanProcessor.ExportError", target: "opentelemetry_sdk", tracing::Level::ERROR, "second");
@@ -326,7 +419,7 @@ mod tests {
 
     #[test]
     fn non_error_otel_event_is_not_suppressed() {
-        let filter = OtelErrorFilter::new(EnvFilter::try_new("debug").unwrap(), Some(test_reporter().0));
+        let filter = OtelErrorFilter::new(TraceFilter::try_new("debug").unwrap(), Some(test_reporter().0));
         let seen = count_events(filter, || {
             tracing::event!(name: "BatchLogProcessor.ExportError", target: "opentelemetry_sdk", tracing::Level::WARN, "test");
         });
@@ -335,7 +428,7 @@ mod tests {
 
     #[test]
     fn unrelated_otel_error_is_not_suppressed() {
-        let filter = OtelErrorFilter::new(EnvFilter::try_new("error").unwrap(), Some(test_reporter().0));
+        let filter = OtelErrorFilter::new(TraceFilter::try_new("error").unwrap(), Some(test_reporter().0));
         let seen = count_events(filter, || {
             tracing::event!(name: "TracerProvider.GlobalSetFailed", target: "opentelemetry", tracing::Level::ERROR, "test");
         });
@@ -344,14 +437,96 @@ mod tests {
 
     #[test]
     fn non_otel_error_is_not_suppressed() {
-        let filter = OtelErrorFilter::new(EnvFilter::try_new("error").unwrap(), Some(test_reporter().0));
+        let filter = OtelErrorFilter::new(TraceFilter::try_new("error").unwrap(), Some(test_reporter().0));
         let seen = count_events(filter, || {
             tracing::error!(target: "amaru::stages", "test");
         });
         assert_eq!(seen, 1);
     }
 
+    #[test_case("error,amaru=info", LevelFilter::OFF; "absent")]
+    #[test_case("amaru::obpf=debug", LevelFilter::DEBUG; "level")]
+    #[test_case("amaru::obpf", LevelFilter::TRACE; "bare")]
+    #[test_case("amaru::obpf=", LevelFilter::TRACE; "empty_level")]
+    #[test_case("amaru::obpf=info,amaru::obpf=debug", LevelFilter::DEBUG; "last_wins")]
+    #[test_case("amaru::obpf_other=debug,amaru::obpf::nested=debug", LevelFilter::OFF; "other_targets")]
+    #[test_case(" amaru::obpf=debug", LevelFilter::OFF; "leading_whitespace")]
+    #[test_case("amaru::obpf=debug ", LevelFilter::OFF; "trailing_whitespace")]
+    fn obpf_level_follows_the_directive(directives: &str, expected: LevelFilter) {
+        assert_eq!(obpf_level(directives), expected);
+    }
+
+    #[test_case("off, amaru::obpf=debug"; "leading")]
+    #[test_case("off,amaru::obpf=debug "; "trailing")]
+    fn whitespace_around_the_directive_is_rejected(directives: &str) {
+        assert!(TraceFilter::try_new(directives).is_err());
+    }
+
+    #[test_case("off", &[]; "off")]
+    #[test_case("off,amaru::obpf=debug", &["block.adopted", "lifecycle.shutdown"]; "debug")]
+    #[test_case("off,amaru::obpf=info", &["lifecycle.shutdown"]; "info")]
+    #[test_case("off,amaru::obpf", &["block.adopted", "lifecycle.shutdown"]; "bare")]
+    #[test_case("off,amaru::obpf=off", &[]; "disabled")]
+    #[test_case("error,amaru=info", &["lifecycle.shutdown", "lifecycle.termination_signal"]; "absent")]
+    #[test_case(
+        "error,amaru=info,amaru::obpf=debug",
+        &["block.adopted", "lifecycle.shutdown", "lifecycle.termination_signal"];
+        "beside_other_directives"
+    )]
+    #[test_case("amaru::setup=off,amaru::obpf=info", &["lifecycle.shutdown"]; "over_other_directives")]
+    fn obpf_directive_selects_tagged_events(directives: &str, expected: &[&str]) {
+        let names = Arc::new(Mutex::new(Vec::new()));
+        let layer = NamingLayer { names: Arc::clone(&names) };
+        let subscriber =
+            tracing_subscriber::registry().with(layer.with_filter(TraceFilter::try_new(directives).unwrap()));
+        tracing::subscriber::with_default(subscriber, || {
+            debug!(
+                blockperf::block::ADOPTED,
+                header_hash = HeaderHash::new([0xab; 32]),
+                slot = 1_u64,
+                block_height = 1_u64
+            );
+            info!(setup::lifecycle::SHUTDOWN, reason = "node_restart");
+            warn!(setup::lifecycle::TERMINATION_SIGNAL);
+        });
+        assert_eq!(*names.lock().unwrap(), expected);
+    }
+
+    #[test]
+    fn obpf_tag_marks_the_openblockperf_events() {
+        let expected = BTreeSet::from([
+            ("amaru::blockperf", "block.adopted"),
+            ("amaru::blockperf", "block.received"),
+            ("amaru::blockperf", "block.requested"),
+            ("amaru::blockperf", "header.announced"),
+            ("amaru::consensus", "tip.adopt"),
+            ("amaru::consensus", "tip.mode"),
+            ("amaru::node", "run"),
+            ("amaru::protocols", "connection.child_died"),
+            ("amaru::protocols", "manager.peer.connected"),
+            ("amaru::protocols", "manager.peer.connection_died_handled"),
+            ("amaru::protocols", "manager.peer.disconnecting"),
+            ("amaru::protocols", "manager.peer.handshake_completed"),
+            ("amaru::protocols", "manager.peer.local_use_applied"),
+            ("amaru::protocols", "mux.failed"),
+            ("amaru::protocols", "peer_selection.peer.demoted"),
+            ("amaru::protocols", "peer_selection.peer.remote_use"),
+            ("amaru::setup", "lifecycle.shutdown"),
+        ]);
+        assert_eq!(*obpf_events(), expected);
+    }
+
     // HELPERS
+
+    struct NamingLayer {
+        names: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for NamingLayer {
+        fn on_event(&self, event: &tracing::Event<'_>, _ctx: tracing_subscriber::layer::Context<'_, S>) {
+            self.names.lock().unwrap().push(event.metadata().name());
+        }
+    }
 
     fn test_reporter() -> (OtelExportReporter, mpsc::Receiver<OtelExportTransition>) {
         let (sender, receiver) = mpsc::channel();
