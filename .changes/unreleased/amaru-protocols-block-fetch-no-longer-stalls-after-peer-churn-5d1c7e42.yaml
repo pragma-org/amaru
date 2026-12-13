@@ -1,0 +1,6 @@
+kind: Fixed
+body: the node no longer stops syncing, repeating `blocks.paused`, when the best-ranked peers for a block range have just been demoted by churn. Promoting a demoted peer again no longer logs `chainsync.reinitialized`.
+time: 2026-12-13T15:49:42.578050+01:00
+custom:
+    Area: amaru-protocols
+    Issues: "1799"

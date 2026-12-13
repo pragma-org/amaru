@@ -752,6 +752,7 @@ where
     match child {
         ChildId::ChainSync => {
             s.chainsync_initiator = None;
+            notify_chainsync_terminated(params, eff).await;
             mux::install_done_trap(
                 &s.muxer,
                 PROTO_N2N_CHAIN_SYNC.erase(),
@@ -1229,6 +1230,49 @@ mod tests {
         assert_eq!(established.actual_use, MiniProtocolUse::Maintenance);
         assert_eq!(established.transient, transient);
         tracking.local_uses().into_iter().map(|(_, _, local_use, _)| local_use).collect()
+    }
+
+    #[test]
+    fn demotion_to_maintenance_reports_the_end_of_chainsync() {
+        let mut network = SimulationBuilder::default();
+        network.resources().put::<amaru_ouroboros::PeerTrackingResource>(std::sync::Arc::new(
+            crate::peer_tracking::InMemoryPeerTracking::new(),
+        ));
+        let (pipeline, mut sent) = network.output::<ChainSyncInitiatorMsg>("pipeline", 10);
+
+        let mut demoted = established_connection(Role::Initiator, false);
+        demoted.params.pipeline = pipeline;
+        let State::Established(established) = &mut demoted.state else {
+            panic!("expected an established connection");
+        };
+        established.desired_use = MiniProtocolUse::Diffusion;
+        established.actual_use = MiniProtocolUse::Diffusion;
+        established.chainsync_initiator = Some(StageRef::blackhole());
+        let (peer, conn_id) = (demoted.params.peer, demoted.params.conn_id);
+
+        let connection = network.stage("connection", stage);
+        let connection = network.wire_up(connection, demoted);
+        network
+            .preload(
+                &connection,
+                [
+                    ConnectionMessage::SetLocalUse(MiniProtocolUse::Maintenance),
+                    ConnectionMessage::ChildDied(ChildId::ChainSync),
+                ],
+            )
+            .unwrap();
+        let rt = Runtime::new().unwrap();
+        let mut running = network.run(rt.handle());
+        running.run(Run::skip_wakeups());
+
+        let state = running.get_state(&connection).expect("a demoted connection stays open");
+        let State::Established(established) = &state.state else {
+            panic!("connection left the established state");
+        };
+        assert_eq!(established.actual_use, MiniProtocolUse::Maintenance);
+
+        let sent: Vec<_> = sent.drain().map(|msg| (msg.peer, msg.conn_id, msg.msg)).collect();
+        assert_eq!(sent, vec![(peer, conn_id, InitiatorResult::Terminated)]);
     }
 
     fn promote(role: Role, advertisable: bool, desired: MiniProtocolUse) -> Established {
