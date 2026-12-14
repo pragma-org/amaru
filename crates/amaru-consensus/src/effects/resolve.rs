@@ -17,8 +17,6 @@
 //! Resolution runs after a candidate is selected and before dialling. The
 //! effect reads a [`ResolverResource`] and keeps the first alternative.
 
-use std::sync::Arc;
-
 use amaru_kernel::{Peer, PeerCandidate};
 use amaru_ouroboros::ResolverResource;
 use amaru_pure_stage::{BoxFuture, DurationDist, ExternalEffectAPI, Resources, SendData};
@@ -57,10 +55,7 @@ impl ExternalEffectAPI for ResolvePeerCandidate {
     #[allow(clippy::expect_used)]
     fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
         self.wrap(|this| async move {
-            let resolver = resources
-                .get::<ResolverResource>()
-                .map(|installed| Arc::clone(&installed))
-                .expect("ResolverResource is required");
+            let resolver = resources.get::<ResolverResource>().expect("ResolverResource is required").clone();
             let peer = resolver.resolve(this.candidate.clone()).await.into_iter().next().map(|(_, peer)| peer);
             ResolvePeerCandidateResult { candidate: this.candidate, origin: this.origin, peer }
         })
