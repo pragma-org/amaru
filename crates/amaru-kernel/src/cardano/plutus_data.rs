@@ -12,13 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{collections::BTreeMap, ops::Deref};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Deref,
+};
 
 use stacksafe::{StackSafe, stacksafe};
 
 use crate::{
-    Bytes, Hash, Hasher, NonEmptyVec, cbor, data_structures::non_empty_vec, from_cbor, size::DATUM, to_cbor,
-    utils::string::blanket_try_from_hex_bytes,
+    Bytes, Hash, Hasher, NonEmptyVec, cbor, data_structures::non_empty_vec, from_cbor,
+    protocol_version::PROTOCOL_VERSION_12, size::DATUM, to_cbor, utils::string::blanket_try_from_hex_bytes,
 };
 
 mod bigint;
@@ -398,7 +401,18 @@ impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for PlutusDataSet {
 
 impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for PlutusDataSet {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+        let position = d.position();
         let (inner, encoding_metadata) = NonEmptyVec::<MemoizedPlutusData>::decode_with_metadata(d, ctx)?;
+
+        // The ledger keeps the datums in a map keyed by the hash of their original bytes: two encodings of
+        // the same data are two elements.
+        if ctx.protocol_version() >= PROTOCOL_VERSION_12 {
+            let mut seen = BTreeSet::new();
+            if !inner.iter().all(|datum| seen.insert(datum.hash())) {
+                return Err(cbor::decode::Error::message("found duplicate elements in a set of datums").at(position));
+            }
+        }
+
         Ok(Self { inner, encoding_metadata })
     }
 }
