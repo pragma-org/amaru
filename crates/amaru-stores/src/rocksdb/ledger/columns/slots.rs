@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use amaru_kernel::cbor::Storage;
 use amaru_ledger::store::{
     StoreError,
     columns::{
@@ -27,12 +28,16 @@ use crate::rocksdb::common::{PREFIX_LEN, as_key, as_value};
 /// Name prefixed used for storing Pool entries. UTF-8 encoding for "slot"
 pub const PREFIX: [u8; PREFIX_LEN] = [0x73, 0x6c, 0x6f, 0x74];
 
-pub fn get<T: ThreadMode>(db: &OptimisticTransactionDB<T>, key: &Key) -> Result<Option<Value>, StoreError> {
+pub fn get<T: ThreadMode>(
+    storage: &Storage,
+    db: &OptimisticTransactionDB<T>,
+    key: &Key,
+) -> Result<Option<Value>, StoreError> {
     trace_span!(stores::ledger::slots::GET).in_scope(|| {
         Ok(db
             .get_pinned(as_key(&PREFIX, key))
             .map_err(|err| StoreError::Internal(err.into()))?
-            .map(|d| unsafe_decode::<Value>(&d)))
+            .map(|d| unsafe_decode::<Value>(&d, storage)))
     })
 }
 

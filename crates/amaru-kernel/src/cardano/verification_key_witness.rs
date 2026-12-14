@@ -14,23 +14,33 @@
 
 use thiserror::Error;
 
-use crate::{Ed25519Signature, VerificationKey, cbor, ed25519};
+use crate::{
+    Ed25519Signature, ProtocolVersion, VerificationKey, cbor,
+    cbor::{DecoderExt, EncoderExt},
+    ed25519,
+};
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, cbor::Encode)]
-#[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VerificationKeyWitness {
-    #[n(0)]
     pub verification_key: VerificationKey,
-
-    #[n(1)]
     pub signature: Ed25519Signature,
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for VerificationKeyWitness {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl cbor::Encode<ProtocolVersion> for VerificationKeyWitness {
+    fn encode<W: cbor::encode::Write>(
+        &self,
+        e: &mut cbor::Encoder<W>,
+        version: &mut ProtocolVersion,
+    ) -> Result<(), cbor::encode::Error<W::Error>> {
+        e.encode_versioned((&self.verification_key, &self.signature), version)?.ok()
+    }
+}
+
+impl<'b> cbor::Decode<'b, ProtocolVersion> for VerificationKeyWitness {
+    fn decode(d: &mut cbor::Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(2)?;
-            Ok(Self { verification_key: d.decode_with(ctx)?, signature: d.decode_with(ctx)? })
+            Ok(Self { verification_key: d.decode_versioned(version)?, signature: d.decode_versioned(version)? })
         })
     }
 }

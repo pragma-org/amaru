@@ -216,7 +216,6 @@ fn agrees_in_shape(rule: &str, re_encoded: &[u8], expected: &[u8]) -> anyhow::Re
 fn rewrite_what_is_forgiven(rule: &str, bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
     let bytes = normalize_shape(bytes)?;
 
-    // The set tag #6.258 is optional on the fields of a witness set below protocol version 12.
     let bytes = if forgives_optional_set_tags(rule) { drop_optional_set_tags(rule, &bytes)? } else { bytes };
 
     // The node replays the bytes it read for metadata, where amaru rebuilds them in label order.

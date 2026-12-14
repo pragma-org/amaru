@@ -14,7 +14,7 @@
 
 use std::{fmt::Debug, ops::Deref};
 
-use crate::cbor;
+use crate::{ProtocolVersion, cbor, cbor::DecoderExt};
 
 /// A read-only non-empty vector: an ordered set of values with at least one element.
 #[derive(Debug, PartialEq, Eq, Clone, PartialOrd, serde::Serialize, serde::Deserialize)]
@@ -81,73 +81,22 @@ impl<T: Eq> From<NonEmptyVec<T>> for Vec<T> {
     }
 }
 
-impl<C, T> cbor::encode::Encode<C> for NonEmptyVec<T>
-where
-    C: cbor::HasProtocolVersion,
-    T: Eq + cbor::Encode<C>,
-{
+/// Omit the optional set tag so forging cannot increase the fee for an untagged witness collection.
+impl<T: Eq + cbor::Encode<ProtocolVersion>> cbor::Encode<ProtocolVersion> for NonEmptyVec<T> {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        version: &mut ProtocolVersion,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
-        if ctx.protocol_version() >= crate::protocol_version::PROTOCOL_VERSION_12 {
-            e.tag(cbor::TAG_SET_258)?;
-        }
-        cbor::encode_variable_length_array(e, self.iter(), ctx)?;
-        Ok(())
+        cbor::encode_variable_length_array(e, self.iter(), version)
     }
 }
 
-impl<'b, C, T> cbor::Decode<'b, C> for NonEmptyVec<T>
+impl<'b, T> cbor::Decode<'b, ProtocolVersion> for NonEmptyVec<T>
 where
-    T: Eq + Debug + cbor::Decode<'b, C>,
+    T: Eq + Debug + cbor::Decode<'b, ProtocolVersion>,
 {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        let (vec, _) = Self::decode_with_metadata(d, ctx)?;
-        Ok(vec)
-    }
-}
-
-/// Some information that helps re-serialising a NonEmptyVec back to its original shape.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct EncodingMetadata {
-    has_set_tag: bool,
-    indefinite: bool,
-}
-
-impl<T: Eq + Debug> NonEmptyVec<T> {
-    pub fn reencode<W: cbor::encode::Write, C>(
-        &self,
-        e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
-        metadata: &EncodingMetadata,
-    ) -> Result<(), cbor::encode::Error<W::Error>>
-    where
-        T: Eq + cbor::Encode<C>,
-    {
-        if metadata.has_set_tag {
-            e.tag(cbor::TAG_SET_258)?;
-        }
-
-        if metadata.indefinite {
-            cbor::encode_indefinite_array(e, self.iter(), ctx)?;
-        } else {
-            e.encode_with(&self.0, ctx)?;
-        }
-
-        Ok(())
-    }
-
-    pub fn decode_with_metadata<'b, C>(
-        d: &mut cbor::Decoder<'b>,
-        ctx: &mut C,
-    ) -> Result<(Self, EncodingMetadata), cbor::decode::Error>
-    where
-        T: cbor::Decode<'b, C>,
-    {
-        let mut metadata = EncodingMetadata::default();
-
+    fn decode(d: &mut cbor::Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
         // NOTE: Set tag for non-empty vectors
         //
         // This looks weird, doesn't it? This is because non_empty_vec were meant to be non-empty
@@ -159,18 +108,11 @@ impl<T: Eq + Debug> NonEmptyVec<T> {
             if found_tag != expected_tag {
                 return Err(cbor::decode::Error::tag_mismatch(expected_tag));
             }
-            metadata.has_set_tag = true;
         }
 
         let position = d.position();
-
-        metadata.indefinite = d.datatype()? == cbor::Type::ArrayIndef;
-
-        let vec: Vec<T> = d.decode_with(ctx)?;
-
-        let non_empty_vec = Self::try_from(vec).map_err(|e| cbor::decode::Error::message(e).at(position))?;
-
-        Ok((non_empty_vec, metadata))
+        let vec: Vec<T> = d.decode_versioned(version)?;
+        Self::try_from(vec).map_err(|e| cbor::decode::Error::message(e).at(position))
     }
 }
 
@@ -193,7 +135,7 @@ mod tests {
     use test_case::test_case;
 
     use super::NonEmptyVec;
-    use crate::{from_cbor_no_leftovers, to_cbor};
+    use crate::{BytesExt, ToVersionedCbor};
 
     proptest! {
         #[test]
@@ -201,7 +143,7 @@ mod tests {
             let set: Vec<u8> = BTreeSet::from_iter(elems).into_iter().collect();
             let non_empty_set: NonEmptyVec<u8> = NonEmptyVec::try_from(set).unwrap();
             assert_eq!(
-                from_cbor_no_leftovers::<NonEmptyVec<u8>>(to_cbor(&non_empty_set).as_slice()).unwrap(),
+                non_empty_set.encode_versioned_default().decode_versioned_default_no_leftovers::<NonEmptyVec<u8>>().unwrap(),
                 non_empty_set,
             )
         }
@@ -217,10 +159,10 @@ mod tests {
     #[test_case("D901028401010203", &[1,1,2,3], false; "tagged with duplicates")]
     fn from_cbor_success(s: &str, expected: &[u8], expected_roundtrip: bool) {
         let original_bytes = hex::decode(s).unwrap();
-        match from_cbor_no_leftovers::<NonEmptyVec<u8>>(original_bytes.as_slice()) {
+        match original_bytes.decode_versioned_default_no_leftovers::<NonEmptyVec<u8>>() {
             Ok(set) => {
                 assert_eq!(set.deref(), expected);
-                let bytes = to_cbor(&set);
+                let bytes = set.encode_versioned_default();
                 assert_eq!(
                     bytes == original_bytes,
                     expected_roundtrip,
@@ -238,7 +180,7 @@ mod tests {
     #[test_case("D9010282010203"; "leftovers")]
     #[test_case("D81B8101"; "unknown tag")]
     fn from_cbor_failures(s: &str) {
-        assert!(matches!(from_cbor_no_leftovers::<NonEmptyVec<u8>>(hex::decode(s).unwrap().as_slice()), Err(..),));
+        assert!(matches!(hex::decode(s).unwrap().decode_versioned_default_no_leftovers::<NonEmptyVec<u8>>(), Err(..),));
     }
 
     #[test]

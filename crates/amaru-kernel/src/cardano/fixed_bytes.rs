@@ -183,7 +183,10 @@ impl<const N: usize> schemars::JsonSchema for FixedBytes<N> {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion, const N: usize> cbor::Decode<'b, C> for FixedBytes<N> {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the KES signature in a peer's block header.
+/// - To decode data stored in the database: as the signature in a stored header.
+impl<'b, C: cbor::HasDecodingContext, const N: usize> cbor::Decode<'b, C> for FixedBytes<N> {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         Self::checked(&cbor::decode_bytes_v12(d, ctx)?).map_err(|e| cbor::decode::Error::message(e.to_string()))
     }

@@ -123,7 +123,7 @@ impl ForgingCredentials for TestCredentials {
 #[cfg(test)]
 mod tests {
     use amaru_kernel::{
-        Bytes, Hash, Header, ProtocolVersion, Slot, VrfCert, cardano::fixed_bytes::FixedBytes, size::BLOCK_BODY,
+        Bytes, Hash, Header, Slot, VrfCert, cardano::fixed_bytes::FixedBytes, protocol_version, size::BLOCK_BODY,
     };
     use amaru_ouroboros::praos::header::{AssertKesSignatureError, AssertOperationalCertificateError};
     use amaru_ouroboros_traits::{HeaderDraft, kes_message};
@@ -138,7 +138,7 @@ mod tests {
             vrf_result: VrfCert { output: Bytes::default(), proof: FixedBytes::<80>::zeroes() },
             block_body_size: 0,
             block_body_hash: Hash::new([0u8; BLOCK_BODY]),
-            protocol_version: ProtocolVersion::new(11, 0),
+            protocol_version: protocol_version::DEFAULT,
         }
     }
 

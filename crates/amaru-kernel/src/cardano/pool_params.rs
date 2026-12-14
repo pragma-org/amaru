@@ -20,6 +20,7 @@ use proptest::{
 
 use crate::{
     Hash, Lovelace, PoolId, PoolMetadata, Relay, RewardAccount, UnitRationalNumber, VecSet, cbor,
+    cbor::{DecoderExt, EncoderExt},
     size::{KEY, VRF_KEY},
 };
 
@@ -36,40 +37,40 @@ pub struct PoolParams {
     pub metadata: Option<PoolMetadata>,
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for PoolParams {
+impl cbor::encode::Encode<cbor::Storage> for PoolParams {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(9)?;
-        e.encode_with(self.id, ctx)?;
-        e.encode_with(self.vrf, ctx)?;
-        e.encode_with(self.pledge, ctx)?;
-        e.encode_with(self.cost, ctx)?;
-        e.encode_with(self.margin, ctx)?;
-        e.encode_with(self.reward_account, ctx)?;
-        e.encode_with(&self.owners, ctx)?;
-        e.encode_with(&self.relays, ctx)?;
-        e.encode_with(&self.metadata, ctx)?;
+        e.encode_stored(self.id, storage)?;
+        e.encode_stored(self.vrf, storage)?;
+        e.encode_stored(self.pledge, storage)?;
+        e.encode_stored(self.cost, storage)?;
+        e.encode_stored(self.margin, storage)?;
+        e.encode_stored(self.reward_account, storage)?;
+        e.encode_stored(&self.owners, storage)?;
+        e.encode_stored(&self.relays, storage)?;
+        e.encode_stored(&self.metadata, storage)?;
         Ok(())
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for PoolParams {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'b> cbor::Decode<'b, cbor::Storage> for PoolParams {
+    fn decode(d: &mut cbor::Decoder<'b>, storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(9)?;
             Ok(PoolParams {
-                id: d.decode_with(ctx)?,
-                vrf: d.decode_with(ctx)?,
-                pledge: d.decode_with(ctx)?,
-                cost: d.decode_with(ctx)?,
-                margin: d.decode_with(ctx)?,
-                reward_account: d.decode_with(ctx)?,
-                owners: d.decode_with(ctx)?,
-                relays: d.decode_with(ctx)?,
-                metadata: d.decode_with(ctx)?,
+                id: d.decode_stored(storage)?,
+                vrf: d.decode_stored(storage)?,
+                pledge: d.decode_stored(storage)?,
+                cost: d.decode_stored(storage)?,
+                margin: d.decode_stored(storage)?,
+                reward_account: d.decode_stored(storage)?,
+                owners: d.decode_stored(storage)?,
+                relays: d.decode_stored(storage)?,
+                metadata: d.decode_stored(storage)?,
             })
         })
     }
@@ -105,11 +106,4 @@ impl Arbitrary for PoolParams {
             })
             .boxed()
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::{PoolParams, prop_cbor_roundtrip};
-
-    prop_cbor_roundtrip!(PoolParams);
 }

@@ -20,7 +20,7 @@
 //!
 //! This test pins that agreement on the cases where the two have drifted apart before.
 
-use amaru_kernel::{PlutusData as KernelPlutusData, cbor, protocol_version::PROTOCOL_VERSION_10};
+use amaru_kernel::{BytesExt, PlutusData as KernelPlutusData, protocol_version};
 use amaru_uplc::{arena::Arena, data::PlutusData as UplcPlutusData};
 use test_case::test_case;
 
@@ -43,8 +43,7 @@ use test_case::test_case;
 #[test_case(vec![0xd8, 0x66, 0x83, 0x00, 0x80, 0x80]    ; "tag 102 with three elements")]
 #[test_case(vec![0xd8, 0x66, 0x81, 0x00]                ; "tag 102 with one element")]
 fn both_decoders_agree(input: Vec<u8>) {
-    let mut version = PROTOCOL_VERSION_10;
-    let kernel: Result<KernelPlutusData, _> = cbor::decode_with(&input, &mut version);
+    let kernel: Result<KernelPlutusData, _> = input.decode_versioned(&protocol_version::DEFAULT);
 
     let arena = Arena::new();
     let uplc = UplcPlutusData::from_cbor(&arena, &input);
@@ -63,15 +62,14 @@ fn both_decoders_agree(input: Vec<u8>) {
 /// them rejected everything. This pins one case on each side so the corpus cannot go vacuous.
 #[test]
 fn the_corpus_contains_both_outcomes() {
-    let mut version = PROTOCOL_VERSION_10;
     let arena = Arena::new();
 
     let accepted = bytes(64);
-    assert!(cbor::decode_with::<_, KernelPlutusData>(&accepted, &mut version).is_ok());
+    assert!(accepted.decode_versioned::<KernelPlutusData>(&protocol_version::DEFAULT).is_ok());
     assert!(UplcPlutusData::from_cbor(&arena, &accepted).is_ok());
 
     let rejected = bytes(65);
-    assert!(cbor::decode_with::<_, KernelPlutusData>(&rejected, &mut version).is_err());
+    assert!(rejected.decode_versioned::<KernelPlutusData>(&protocol_version::DEFAULT).is_err());
     assert!(UplcPlutusData::from_cbor(&arena, &rejected).is_err());
 }
 

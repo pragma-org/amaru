@@ -15,37 +15,36 @@
 #[cfg(test)]
 mod tests {
     use amaru_kernel::{
-        EraName, Hasher, MempoolTransaction, MempoolTransactionId, TransactionId, cbor, from_cbor_no_leftovers_with,
-        to_cbor,
+        BytesExt, EraName, Hasher, MempoolTransaction, MempoolTransactionId, ToCbor, TransactionId, cbor,
     };
+    use amaru_mempool::strategies::InMemoryMempool;
+    use amaru_ouroboros_traits::{Mempool, TxInsertResult, TxOrigin};
 
     use crate::tx_submission::Message;
 
     #[test]
     fn a_mary_transaction_id_can_be_decoded() {
         let message = Message::RequestTxs(vec![mary_id()]);
-        let bytes = to_cbor(&message);
-        let decoded: Message = from_cbor_no_leftovers_with(&bytes, &mut ()).expect("decode a Mary transaction request");
+        let bytes = message.encode();
+        let decoded: Message = bytes.decode_no_leftovers().expect("decode a Mary transaction request");
         assert_eq!(decoded, message);
     }
 
     #[test]
     fn a_mary_transaction_can_be_decoded() {
         let bytes = mary_message();
-        let decoded: Message =
-            from_cbor_no_leftovers_with(&bytes, &mut ()).expect("decode a signed Mary transaction body");
+        let decoded: Message = bytes.decode_no_leftovers().expect("decode a signed Mary transaction body");
         let Message::ReplyTxs(txs) = decoded else { panic!("expected ReplyTxs") };
 
         assert_eq!(txs[0].tx_id(), mary_id().id);
         assert_eq!(txs[0].era(), EraName::Mary);
+        assert!(txs[0].transaction().is_expected_valid);
         assert_eq!(txs[0].as_ref(), mary_transaction().as_slice());
     }
 
     #[test]
     fn a_mary_transaction_is_relayed_as_a_conway_transaction() {
-        let Message::ReplyTxs(txs) = from_cbor_no_leftovers_with(&mary_message(), &mut ()).unwrap() else {
-            panic!("expected ReplyTxs")
-        };
+        let Message::ReplyTxs(txs) = mary_message().decode_no_leftovers().unwrap() else { panic!("expected ReplyTxs") };
         let txs: Vec<_> = txs.into_iter().map(|tx| tx.translate_to(EraName::Conway).unwrap()).collect();
 
         // The identity and the bytes of the body and the witnesses are the ones of the Mary transaction.
@@ -54,13 +53,29 @@ mod tests {
         assert_eq!(txs[0].as_ref(), conway_form(&mary_transaction()).as_slice());
 
         // The relayed message is a Conway message, which a Conway decoder reads.
-        let relayed = to_cbor(&Message::ReplyTxs(txs));
+        let relayed = Message::ReplyTxs(txs).encode();
         let conway_header = [0x82, EraName::Conway.header_variant(), 0xd8, 0x18];
         assert!(relayed.windows(conway_header.len()).any(|window| window == conway_header), "a Conway tag is expected");
-        let Message::ReplyTxs(again) = from_cbor_no_leftovers_with(&relayed, &mut ()).unwrap() else {
-            panic!("expected ReplyTxs")
-        };
+        let Message::ReplyTxs(again) = relayed.decode_no_leftovers().unwrap() else { panic!("expected ReplyTxs") };
         assert_eq!(again[0].tx_id(), mary_id().id);
+    }
+
+    #[test]
+    fn mempool_announces_the_translated_size_and_era() {
+        let bytes = mary_transaction();
+        let tx = decode_reply_txs(EraName::Mary, &bytes).unwrap().remove(0);
+        assert_eq!(tx.size_bytes(), bytes.len());
+
+        let translated = tx.translate_to(EraName::Conway).unwrap();
+        let mempool = InMemoryMempool::default();
+        let TxInsertResult::Accepted { seq_no, .. } = mempool.insert(translated, (), TxOrigin::Local) else {
+            panic!("expected the translated transaction to be accepted");
+        };
+
+        let id = MempoolTransactionId { era: EraName::Conway, id: mary_id().id };
+        let expected = conway_form(&bytes);
+        assert_eq!(mempool.slice(seq_no, 1), vec![(id, expected.len() as u32, seq_no)]);
+        assert_eq!(mempool.read().iter().next().unwrap().original_bytes(), expected);
     }
 
     #[test]
@@ -97,9 +112,8 @@ mod tests {
     fn a_conway_transaction_id_announcement_decodes_ok() {
         let id = MempoolTransactionId { era: EraName::Conway, ..mary_id() };
         let message = Message::ReplyTxIds(vec![(id, mary_transaction().len() as u32)]);
-        let bytes = to_cbor(&message);
-        let decoded: Message =
-            from_cbor_no_leftovers_with(&bytes, &mut ()).expect("decode a Conway transaction announcement");
+        let bytes = message.encode();
+        let decoded: Message = bytes.decode_no_leftovers().expect("decode a Conway transaction announcement");
         assert_eq!(decoded, message);
     }
 
@@ -123,18 +137,29 @@ mod tests {
     }
 
     #[test]
+    fn translation_rechecks_pointer_addresses_even_when_both_eras_have_a_validity_flag() {
+        // The output address has a trailing zero after the pointer (1, 2, 3), allowed only before Conway.
+        let address = [&[0x41][..], &[0x22; 28], &[1, 2, 3, 0]].concat();
+        let bytes =
+            [&[0x84, 0xa3, 0, 0x80, 1, 0x81, 0x82, 0x58, 0x21][..], &address, &[1, 2, 0, 0xa0, 0xf5, 0xf6]].concat();
+        let tx = MempoolTransaction::from_bytes(&bytes, EraName::Babbage).unwrap();
+        assert!(tx.translate_to(EraName::Conway).is_err());
+    }
+
+    #[test]
     fn a_mempool_transaction_with_trailing_bytes_is_refused() {
-        for tx in [mary_transaction(), conway_form(&mary_transaction())] {
+        for (era, tx) in [(EraName::Mary, mary_transaction()), (EraName::Conway, conway_form(&mary_transaction()))] {
             let with_trailing_bytes = [tx.as_slice(), &[0x00]].concat();
 
-            assert!(MempoolTransaction::from_untagged_bytes(&tx, EraName::Conway).is_ok());
-            assert!(MempoolTransaction::from_untagged_bytes(&with_trailing_bytes, EraName::Conway).is_err());
+            assert!(MempoolTransaction::from_bytes(&tx, era).is_ok());
+            assert!(MempoolTransaction::from_bytes(&with_trailing_bytes, era).is_err());
         }
     }
 
     #[test]
     fn a_transaction_without_validity_flag_is_refused_from_alonzo_on() {
         for era in [EraName::Alonzo, EraName::Babbage, EraName::Conway] {
+            assert!(MempoolTransaction::from_bytes(&mary_transaction(), era).is_err());
             assert!(decode_reply_txs(era, &mary_transaction()).is_err(), "{era} needs `is_valid`");
         }
     }
@@ -185,7 +210,7 @@ mod tests {
     }
 
     fn decode_reply_txs(era: EraName, tx: &[u8]) -> Result<Vec<MempoolTransaction>, cbor::decode::Error> {
-        let message: Message = from_cbor_no_leftovers_with(&reply_txs_message(era, tx), &mut ())?;
+        let message: Message = reply_txs_message(era, tx).decode_no_leftovers()?;
         let Message::ReplyTxs(txs) = message else { panic!("expected ReplyTxs") };
         Ok(txs)
     }

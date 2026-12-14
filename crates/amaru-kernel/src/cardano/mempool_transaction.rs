@@ -13,19 +13,12 @@
 // limitations under the License.
 
 use crate::{
-    EraName, HasEra, HasTransactionId, Transaction, TransactionBody, TransactionId, cbor, cbor::WithOriginalBytes,
+    BytesExt, EraName, HasEra, HasTransactionId, Transaction, TransactionBody, TransactionId, cbor,
+    cbor::{DecoderExt, WithOriginalBytes},
 };
 
-/// A transaction paired with an era.
-///
-/// A transaction decoded from a peer carries the era of the peer.
-///
-/// We use `translate_to` to move it to the current era of the chain.
-/// The body and the witnesses keep their original bytes, so the transaction id and the script
-/// hashes do not change.
-///
-/// However we add an `is_valid` field which is always == true to make the transaction a Conway transaction.
-/// A peer can therefore always decode what we relay, whatever the era of the transaction was.
+/// A transaction paired with its wire era. Translation from a pre-Alonzo era inserts
+/// `is_valid = true` while preserving the original body, witnesses and auxiliary data.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MempoolTransaction {
     era: EraName,
@@ -37,34 +30,31 @@ impl MempoolTransaction {
         Self { era, tx }
     }
 
-    /// Read a transaction that arrives without an era, for example from a local client, and
-    /// translate it to the given era.
-    pub fn from_untagged_bytes(bytes: &[u8], era: EraName) -> Result<Self, cbor::decode::Error> {
-        let source = if has_validity_flag(bytes)? { era } else { EraName::Mary };
-        Self::from_tagged_bytes(source, bytes)?.translate_to(era)
-    }
-
-    /// Read a transaction created in the given era.
-    fn from_tagged_bytes(era: EraName, bytes: &[u8]) -> Result<Self, cbor::decode::Error> {
-        check_transaction_shape(era, bytes)?;
-        Ok(Self::new(era, cbor::from_cbor_no_leftovers_with(bytes, &mut ())?))
+    /// Local submissions use the current era. Peers supply an era tag with each transaction.
+    pub fn from_bytes(bytes: &[u8], era: EraName) -> Result<Self, cbor::decode::Error> {
+        Ok(Self::new(era, bytes.decode_versioned_no_leftovers(&era.transaction_protocol_version())?))
     }
 
     /// Translate the transaction to a later (or the same) era.
     ///
     /// A transaction from before Alonzo gets the `is_valid` field that later eras expect.
-    pub fn translate_to(self, era: EraName) -> Result<Self, cbor::decode::Error> {
-        if self.era > era {
+    pub fn translate_to(self, current_era: EraName) -> Result<Self, cbor::decode::Error> {
+        if self.era > current_era {
             return Err(cbor::decode::Error::message(format!(
-                "cannot translate a {} transaction to the earlier {era} era",
+                "cannot translate a {} transaction to the earlier {current_era} era",
                 self.era
             )));
         }
-        if self.era < EraName::Alonzo && era >= EraName::Alonzo {
-            let bytes = add_validity_flag(self.tx.as_bytes())?;
-            return Ok(Self::new(era, cbor::from_cbor_no_leftovers_with(&bytes, &mut ())?));
+        if self.era == current_era {
+            return Ok(self);
         }
-        Ok(Self { era, ..self })
+        let source = self.era.transaction_protocol_version();
+        let target = current_era.transaction_protocol_version();
+        if !source.requires_transaction_validity_flag() && target.requires_transaction_validity_flag() {
+            return Self::from_bytes(&add_validity_flag(self.tx.as_bytes())?, current_era);
+        }
+        // Even when the shape is unchanged, the target may enforce stricter rules, e.g. for pointer addresses.
+        Self::from_bytes(self.tx.as_bytes(), current_era)
     }
 
     /// The era the transaction was created in.
@@ -108,10 +98,12 @@ impl MempoolTransaction {
     }
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 impl Transaction {
-    /// Tag this transaction with the era it was created in. The original bytes are the canonical encoding.
+    /// Encode a transaction built in memory using the rules for the given era.
     pub fn in_era(self, era: EraName) -> MempoolTransaction {
-        MempoolTransaction::new(era, self.into())
+        let mut version = era.transaction_protocol_version();
+        MempoolTransaction::new(era, WithOriginalBytes::new_with(self, &mut version))
     }
 }
 
@@ -142,11 +134,11 @@ impl AsRef<[u8]> for MempoolTransaction {
     }
 }
 
-impl<C> cbor::Encode<C> for MempoolTransaction {
+impl cbor::Encode<()> for MempoolTransaction {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        _ctx: &mut C,
+        _ctx: &mut (),
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(2)?.u16(self.era.header_variant() as u16)?.tag(cbor::IanaTag::Cbor)?.bytes(self.tx.as_bytes())?;
         Ok(())
@@ -168,7 +160,7 @@ impl<'b> cbor::Decode<'b, ()> for MempoolTransaction {
         // which rejects indefinite-length byte strings, so we reject them too.
         #[allow(clippy::disallowed_methods)]
         let bytes = d.bytes()?;
-        MempoolTransaction::from_tagged_bytes(era, bytes)
+        MempoolTransaction::from_bytes(bytes, era)
     }
 }
 
@@ -185,31 +177,6 @@ fn add_validity_flag(bytes: &[u8]) -> Result<Vec<u8>, cbor::decode::Error> {
     let auxiliary_data_end = d.position();
     debug_assert!(!indefinite || bytes.get(auxiliary_data_end) == Some(&0xff));
     Ok([&[0x84][..], &bytes[body_start..witnesses_end], &[0xf5], &bytes[witnesses_end..auxiliary_data_end]].concat())
-}
-
-/// Make sure that a transaction has the shape of the era it is tagged with: `[body, witnesses, auxiliary_data]`
-/// before Alonzo, and `[body, witnesses, is_valid, auxiliary_data]` from Alonzo on.
-fn check_transaction_shape(era: EraName, bytes: &[u8]) -> Result<(), cbor::decode::Error> {
-    let expected = era >= EraName::Alonzo;
-    if has_validity_flag(bytes)? == expected {
-        Ok(())
-    } else if expected {
-        Err(cbor::decode::Error::message(format!("a {era} transaction must have an `is_valid` element")))
-    } else {
-        Err(cbor::decode::Error::message(format!("a {era} transaction must not have an `is_valid` element")))
-    }
-}
-
-/// Return true if the transaction has an `is_valid` element after its witnesses.
-///
-/// This looks at the elements, and not at the length of the array, because the array can have an
-/// indefinite length.
-fn has_validity_flag(bytes: &[u8]) -> Result<bool, cbor::decode::Error> {
-    let mut d = cbor::Decoder::new(bytes);
-    d.array()?;
-    d.skip()?; // body
-    d.skip()?; // witnesses
-    Ok(d.datatype()? == cbor::data::Type::Bool)
 }
 
 /// A transaction id paired with the era it was created in. Encoded on the wire as
@@ -234,7 +201,7 @@ impl cbor::Encode<()> for MempoolTransactionId {
 impl<'b> cbor::Decode<'b, ()> for MempoolTransactionId {
     fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
         let era = decode_era_tag(d)?;
-        let id = d.decode()?;
+        let id = d.decode_versioned(&era.transaction_protocol_version())?;
         Ok(MempoolTransactionId { era, id })
     }
 }

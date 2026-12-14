@@ -17,6 +17,7 @@ const _: () = amaru_deps::AMARU_DEPS_USED;
 
 use std::{borrow::BorrowMut, cell::RefCell, marker::PhantomData, rc::Rc};
 
+use amaru_minicbor_extra::from_cbor_no_leftovers_with;
 use borrowable_proxy::BorrowableProxy;
 use minicbor as cbor;
 
@@ -29,11 +30,20 @@ pub type IterBorrow<'a, 'b, K, V> = Box<dyn Iterator<Item = (K, Box<dyn BorrowMu
 pub fn new<'a, const PREFIX: usize, K: Clone, V: Clone>(
     inner: impl Iterator<Item = (Box<[u8]>, Box<[u8]>)> + 'a,
 ) -> KeyValueIterator<'a, PREFIX, K, V> {
+    new_with(inner, ())
+}
+
+/// Same as [`new`], decoding keys and values with the given context.
+pub fn new_with<'a, const PREFIX: usize, K: Clone, V: Clone, C>(
+    inner: impl Iterator<Item = (Box<[u8]>, Box<[u8]>)> + 'a,
+    context: C,
+) -> KeyValueIterator<'a, PREFIX, K, V, C> {
     KeyValueIterator {
         inner: Box::new(inner),
         updates: Rc::new(RefCell::new(Vec::new())),
         rows_seen: 0,
         phantom_k: PhantomData,
+        context,
     }
 }
 
@@ -41,18 +51,20 @@ pub fn new<'a, const PREFIX: usize, K: Clone, V: Clone>(
 /// iterated elements. This allows, for example, to iterate over elements of a key/value store,
 /// collect mutations to the underlying value, and persist those mutations without leaking the
 /// underlying store implementation to the caller.
-pub struct KeyValueIterator<'a, const PREFIX: usize, K, V: Clone> {
+pub struct KeyValueIterator<'a, const PREFIX: usize, K, V: Clone, C = ()> {
     updates: SharedVec<Option<V>>,
     inner: RawIterator<'a>,
     rows_seen: u64,
     phantom_k: PhantomData<&'a K>,
+    /// The context to decode keys and values with.
+    context: C,
 }
 
 pub type RawIterator<'a> = Box<dyn Iterator<Item = (Box<[u8]>, Box<[u8]>)> + 'a>;
 
 pub type SharedVec<T> = Rc<RefCell<Vec<(Vec<u8>, T)>>>;
 
-impl<const PREFIX: usize, K: Clone, V: Clone> KeyValueIterator<'_, PREFIX, K, V> {
+impl<const PREFIX: usize, K: Clone, V: Clone, C> KeyValueIterator<'_, PREFIX, K, V, C> {
     /// Number of rows yielded by this iterator so far.
     pub fn rows_seen(&self) -> u64 {
         self.rows_seen
@@ -69,8 +81,8 @@ impl<const PREFIX: usize, K: Clone, V: Clone> KeyValueIterator<'_, PREFIX, K, V>
     }
 }
 
-impl<'a, const PREFIX: usize, K: Clone + for<'d> cbor::Decode<'d, ()>, V: Clone + for<'d> cbor::Decode<'d, ()>>
-    KeyValueIterator<'a, PREFIX, K, V>
+impl<'a, const PREFIX: usize, K: Clone + for<'d> cbor::Decode<'d, C>, V: Clone + for<'d> cbor::Decode<'d, C>, C: Clone>
+    KeyValueIterator<'a, PREFIX, K, V, C>
 where
     Self: 'a,
 {
@@ -79,8 +91,8 @@ where
     }
 }
 
-impl<'a, const PREFIX: usize, K: Clone + for<'d> cbor::Decode<'d, ()>, V: Clone + for<'d> cbor::Decode<'d, ()>> Iterator
-    for KeyValueIterator<'a, PREFIX, K, V>
+impl<'a, const PREFIX: usize, K: Clone + for<'d> cbor::Decode<'d, C>, V: Clone + for<'d> cbor::Decode<'d, C>, C: Clone>
+    Iterator for KeyValueIterator<'a, PREFIX, K, V, C>
 where
     Self: 'a,
 {
@@ -89,8 +101,9 @@ where
     fn next(&mut self) -> Option<Self::Item> {
         self.inner.next().map(|(k, v)| {
             self.rows_seen += 1;
-            let key: K = cbor::decode(&k[PREFIX..])?;
-            let original: V = cbor::decode(&v)?;
+            let bytes = k.get(PREFIX..).ok_or_else(|| cbor::decode::Error::message("missing key prefix"))?;
+            let key: K = from_cbor_no_leftovers_with(bytes, &mut self.context.clone())?;
+            let original: V = from_cbor_no_leftovers_with(&v, &mut self.context.clone())?;
 
             // NOTE: .clone() is cheap, because `self.updates` is an Rc
             let updates = self.updates.clone();
@@ -191,6 +204,18 @@ pub mod borrowable_proxy {
                 assert_eq!(item_ref, &42);
             }
             assert!(xs.is_empty(), "{xs:?}")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn rejects_trailing_bytes_in_keys_and_values() {
+        for (key, value) in [(vec![42, 1, 0], vec![2]), (vec![42, 1], vec![2, 0])] {
+            let row = (key.into_boxed_slice(), value.into_boxed_slice());
+            let mut rows = super::new::<1, u8, u8>(std::iter::once(row));
+            assert!(matches!(rows.next(), Some(Err(_))));
         }
     }
 }

@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{collections::BTreeSet, ops::Deref};
+use std::collections::BTreeSet;
+#[cfg(any(test, feature = "test-utils"))]
+use std::ops::Deref;
 
 use stacksafe::{StackSafe, stacksafe};
 
@@ -37,7 +39,8 @@ pub struct NativeScript {
 impl NativeScript {
     #[cfg(any(test, feature = "test-utils"))]
     fn new(tree: NativeScriptTree) -> Self {
-        Self { original_bytes: crate::to_cbor(&tree), tree }
+        use crate::ToStoredCbor;
+        Self { original_bytes: tree.encode_stored_default(), tree }
     }
 
     pub fn eval(&self, verification_key_hashes: &BTreeSet<Hash<KEY>>, validity_interval: ValidityInterval) -> bool {
@@ -76,14 +79,20 @@ impl TryFrom<String> for NativeScript {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for NativeScript {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as a native script in a transaction's witness set.
+/// - To decode data stored in the database: as a reference script in a UTxO entry.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for NativeScript {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let (tree, original_bytes) = cbor::tee(d, |d| d.decode_with(ctx))?;
         Ok(Self { original_bytes: original_bytes.to_vec(), tree })
     }
 }
 
-impl<C> cbor::Encode<C> for NativeScript {
+/// This data type requires an [EncodingContext](crate::cbor::HasEncodingContext):
+/// - To encode data given a protocol version: as a script in a transaction witness set.
+/// - To encode data stored in the database: as a reference script in a UTxO entry.
+impl<C: cbor::HasEncodingContext> cbor::Encode<C> for NativeScript {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
@@ -98,7 +107,7 @@ impl<C> cbor::Encode<C> for NativeScript {
 // -------------------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum NativeScriptTree {
+pub(super) enum NativeScriptTree {
     VerificationKey(Hash<{ KEY }>),
     All(StackSafe<Vec<NativeScriptTree>>),
     Any(StackSafe<Vec<NativeScriptTree>>),
@@ -168,7 +177,10 @@ impl NativeScriptTree {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for NativeScriptTree {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the nodes of a native script in a witness set.
+/// - To decode data stored in the database: as the tree of a native reference script in a UTxO entry.
+impl<'b, C: cbor::HasDecodingContext> cbor::decode::Decode<'b, C> for NativeScriptTree {
     #[stacksafe]
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| match d.u32()? {
@@ -201,44 +213,46 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for NativeScri
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for NativeScriptTree {
+#[cfg(any(test, feature = "test-utils"))]
+impl cbor::encode::Encode<cbor::Storage> for NativeScriptTree {
     #[stacksafe]
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
+        use crate::cbor::EncoderExt;
         match self {
             Self::VerificationKey(v) => {
                 e.array(2)?;
-                e.encode_with(0, ctx)?;
-                e.encode_with(v, ctx)?;
+                e.encode_stored(0, storage)?;
+                e.encode_stored(v, storage)?;
             }
             Self::All(v) => {
                 e.array(2)?;
-                e.encode_with(1, ctx)?;
-                e.encode_with(v.deref(), ctx)?;
+                e.encode_stored(1, storage)?;
+                e.encode_stored(v.deref(), storage)?;
             }
             Self::Any(v) => {
                 e.array(2)?;
-                e.encode_with(2, ctx)?;
-                e.encode_with(v.deref(), ctx)?;
+                e.encode_stored(2, storage)?;
+                e.encode_stored(v.deref(), storage)?;
             }
             Self::AtLeast(n, v) => {
                 e.array(3)?;
-                e.encode_with(3, ctx)?;
-                e.encode_with(n, ctx)?;
-                e.encode_with(v.deref(), ctx)?;
+                e.encode_stored(3, storage)?;
+                e.encode_stored(n, storage)?;
+                e.encode_stored(v.deref(), storage)?;
             }
             Self::InvalidBefore(v) => {
                 e.array(2)?;
-                e.encode_with(4, ctx)?;
-                e.encode_with(v, ctx)?;
+                e.encode_stored(4, storage)?;
+                e.encode_stored(v, storage)?;
             }
             Self::InvalidAfter(v) => {
                 e.array(2)?;
-                e.encode_with(5, ctx)?;
-                e.encode_with(v, ctx)?;
+                e.encode_stored(5, storage)?;
+                e.encode_stored(v, storage)?;
             }
         }
 
@@ -254,7 +268,7 @@ mod variable_encoding_native_script {
     use proptest::prelude::*;
 
     use super::NativeScriptTree;
-    use crate::{Hash, NativeScript, cbor, size::KEY, to_cbor, utils::cbor::CborArray};
+    use crate::{BytesExt, Hash, NativeScript, ToVersionedCbor, cbor, size::KEY, utils::cbor::CborArray};
 
     /// A native script that also picks, at every branch, whether to encode its children as a
     /// definite or an indefinite array.
@@ -323,7 +337,10 @@ mod variable_encoding_native_script {
         }
     }
 
-    impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for VariableEncodingNativeScript {
+    /// This data type requires an [EncodingContext](crate::cbor::HasEncodingContext):
+    /// - To encode data given a protocol version: to generate native script fixtures for tests.
+    /// - Stored scripts retain their original bytes. This encoder only generates test data.
+    impl<C: cbor::HasEncodingContext> cbor::encode::Encode<C> for VariableEncodingNativeScript {
         fn encode<W: cbor::encode::Write>(
             &self,
             e: &mut cbor::Encoder<W>,
@@ -370,7 +387,7 @@ mod variable_encoding_native_script {
     proptest! {
         #[test]
         fn roundtrip_hex_encoded_str(original_script in VariableEncodingNativeScript::any(3)) {
-            let original_bytes = to_cbor(&original_script);
+            let original_bytes = original_script.encode_versioned_default();
             let result = NativeScript::try_from(hex::encode(&original_bytes)).unwrap();
 
             assert_eq!(result.original_bytes(), &original_bytes);
@@ -381,8 +398,8 @@ mod variable_encoding_native_script {
     proptest! {
         #[test]
         fn roundtrip_cbor(original_script in VariableEncodingNativeScript::any(3)) {
-            let original_bytes = to_cbor(&original_script);
-            let result: NativeScript = cbor::decode(&original_bytes).unwrap();
+            let original_bytes = original_script.encode_versioned_default();
+            let result: NativeScript = original_bytes.decode_versioned_default_no_leftovers().unwrap();
 
             assert_eq!(result.original_bytes(), &original_bytes);
             assert_eq!(result, NativeScript::from(original_script));
@@ -417,7 +434,7 @@ mod tests {
         }
     }
 
-    fn any_native_script_tree(depth: u8) -> BoxedStrategy<NativeScriptTree> {
+    pub(in crate::cardano) fn any_native_script_tree(depth: u8) -> BoxedStrategy<NativeScriptTree> {
         use NativeScriptTree::*;
 
         let sig = any::<Hash<KEY>>().prop_map(VerificationKey);
@@ -587,13 +604,13 @@ mod tests {
     mod decoding {
         use test_case::test_case;
 
-        use crate::{NativeScript, cbor, from_cbor, from_cbor_no_leftovers};
+        use crate::{BytesExt, NativeScript, cbor};
 
         /// A 28-byte key hash of zeroes, as a CBOR byte string. Spelled `K` in the fixtures below.
         const KEY_HASH: &str = "581c00000000000000000000000000000000000000000000000000000000";
 
         fn decode(template: &str) -> Result<NativeScript, cbor::decode::Error> {
-            from_cbor_no_leftovers(&hex::decode(template.replace('K', KEY_HASH)).unwrap())
+            hex::decode(template.replace('K', KEY_HASH)).unwrap().decode_versioned_default_no_leftovers()
         }
 
         #[test_case("8200K"; "script pubkey")]
@@ -624,8 +641,8 @@ mod tests {
         #[test]
         fn indefinite_outer_array_arity_is_checked() {
             let bytes = hex::decode("9f00K00ff".replace('K', KEY_HASH)).unwrap();
-            assert!(from_cbor::<NativeScript>(&bytes).is_none());
-            assert!(from_cbor_no_leftovers::<NativeScript>(&bytes).is_err());
+            assert!(bytes.decode_versioned_default::<NativeScript>().is_err());
+            assert!(bytes.decode_versioned_default_no_leftovers::<NativeScript>().is_err());
         }
     }
 
@@ -645,7 +662,9 @@ mod tests {
     mod depth {
         use std::{collections::BTreeSet, error::Error};
 
-        use crate::{HasScriptHash, Hash, NativeScript, ValidityInterval, from_cbor, size::KEY, to_cbor, utils::stack};
+        use crate::{
+            BytesExt, HasScriptHash, Hash, NativeScript, ToVersionedCbor, ValidityInterval, size::KEY, utils::stack,
+        };
 
         type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
 
@@ -664,7 +683,7 @@ mod tests {
         fn decodes_the_preprod_transaction_that_broke_indexers() -> TestResult {
             stack::with_stack_size(stack::STACK_SIZE_2MIB, || {
                 let bytes = nested_script(PREPROD_DEPTH, &PREPROD_SIGNER);
-                let script: NativeScript = from_cbor(&bytes).ok_or("the script decodes")?;
+                let script: NativeScript = bytes.decode_versioned_default()?;
 
                 assert_eq!(script.script_hash().to_string(), PREPROD_SCRIPT_HASH);
                 assert_eq!(script.original_bytes(), bytes);
@@ -682,9 +701,9 @@ mod tests {
         fn handles_the_deepest_script_a_transaction_can_hold() -> TestResult {
             stack::with_stack_size(stack::STACK_SIZE_2MIB, || {
                 let bytes = nested_script(MAX_DEPTH, &PREPROD_SIGNER);
-                let script: NativeScript = from_cbor(&bytes).ok_or("the script decodes")?;
+                let script: NativeScript = bytes.decode_versioned_default()?;
 
-                assert_eq!(to_cbor(&script), bytes);
+                assert_eq!(script.encode_versioned_default(), bytes);
                 assert!(script == script);
                 assert!(script.eval(&signers(&[PREPROD_SIGNER]), ValidityInterval::default()));
 

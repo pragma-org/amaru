@@ -14,7 +14,10 @@
 
 use std::path::Path;
 
-use amaru_kernel::{BlockHeight, HeaderHash, IsHeader, NetworkTip, ORIGIN_HASH, Point, cbor, size::HEADER, to_cbor};
+use amaru_kernel::{
+    BlockHeight, HeaderHash, IsHeader, NetworkTip, ORIGIN_HASH, Point, ToStoredCbor, cbor, cbor::DecoderExt,
+    size::HEADER,
+};
 use amaru_observability::{info, warn};
 use amaru_ouroboros_traits::{BaseReadChainStore, DiagnosticChainStore, StoreError};
 use rocksdb::{DB, IteratorMode, PrefixRange, ReadOptions};
@@ -53,7 +56,7 @@ pub fn migrate_db_path(path: &Path) -> Result<(u16, u16), StoreError> {
     let config = RocksDbConfig::new(path.to_path_buf());
 
     let (basedir, db) = open_db(&config)?;
-    let store = RocksDBStore { db, basedir };
+    let store = RocksDBStore { db, basedir, storage: config.storage };
 
     migrate_db(&store)
 }
@@ -142,7 +145,7 @@ pub(crate) fn migrate_to_v4(store: &RocksDBStore<DB>) -> Result<(), StoreError> 
     for header in store.load_headers() {
         store
             .db
-            .put(opcert_key(&header), to_cbor(&header.op_cert_seq()))
+            .put(opcert_key(&header), header.op_cert_seq().encode_stored(&store.storage))
             .map_err(|e| StoreError::WriteError { error: e.to_string() })?;
     }
     set_version(store, 4)
@@ -186,7 +189,7 @@ fn rewrite_singleton_point(store: &RocksDBStore<DB>, key: &[u8]) -> Result<(), S
     if let Some(point) = point_from_legacy_hash(store, &bytes)? {
         store
             .db
-            .put(key, to_cbor(&NetworkTip::from(point)))
+            .put(key, NetworkTip::from(point).encode_stored(&store.storage))
             .map_err(|e| StoreError::WriteError { error: e.to_string() })?;
     }
     Ok(())
@@ -200,7 +203,7 @@ fn rewrite_chain_prefix_points(store: &RocksDBStore<DB>) -> Result<(), StoreErro
     for item in store.db.iterator_opt(IteratorMode::Start, opts) {
         let (key, value) = item.map_err(|e| StoreError::ReadError { error: e.to_string() })?;
         if let Some(point) = point_from_legacy_hash(store, &value)? {
-            updates.push((key, to_cbor(&NetworkTip::from(point))));
+            updates.push((key, NetworkTip::from(point).encode_stored(&store.storage)));
         }
     }
     store.with_batch(|batch| {
@@ -294,6 +297,6 @@ fn load_stored_header_point(store: &RocksDBStore<DB>, hash: &HeaderHash) -> Opti
     decoder.array().ok()?;
     let height = decoder.u64().ok()?;
     let slot = decoder.u64().ok()?;
-    let parent = decoder.decode().ok()?;
+    let parent = decoder.decode_stored(&store.storage).ok()?;
     Some((Point::Specific(slot.into(), *hash, BlockHeight::from(height)), parent))
 }

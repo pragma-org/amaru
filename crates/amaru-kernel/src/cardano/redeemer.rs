@@ -12,25 +12,34 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[cfg(any(test, feature = "test-utils"))]
+use crate::cbor::EncoderExt;
 use crate::{ExUnits, MemoizedPlutusData, RedeemerTag, cbor};
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, cbor::Encode)]
-#[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Redeemer {
-    #[n(0)]
     pub tag: RedeemerTag,
-
-    #[n(1)]
     pub index: u32,
-
-    #[n(2)]
     pub data: MemoizedPlutusData,
-
-    #[n(3)]
     pub ex_units: ExUnits,
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for Redeemer {
+// The CBOR conformance suite encodes individual redeemers. Transaction witnesses retain the original bytes.
+#[cfg(any(test, feature = "test-utils"))]
+impl cbor::Encode<cbor::Storage> for Redeemer {
+    fn encode<W: cbor::encode::Write>(
+        &self,
+        e: &mut cbor::Encoder<W>,
+        storage: &mut cbor::Storage,
+    ) -> Result<(), cbor::encode::Error<W::Error>> {
+        e.encode_stored((self.tag, self.index, &self.data, self.ex_units), storage)?.ok()
+    }
+}
+
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as a list entry in witnesses before protocol 12.
+/// - To decode data stored in a Serde trace: as a list entry in a saved witness set.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for Redeemer {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(4)?;

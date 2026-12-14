@@ -205,7 +205,7 @@ mod mailbox {
 
 #[cfg(test)]
 mod request_ingress {
-    use amaru_kernel::{HeaderHash, NetworkPoint, Slot, to_cbor};
+    use amaru_kernel::{HeaderHash, NetworkPoint, Slot, ToCbor};
 
     use super::messages::Message;
     use crate::protocol::{CHAIN_SYNC_INTERSECT_POINTS, CHAIN_SYNC_REQUEST_INGRESS};
@@ -214,7 +214,7 @@ mod request_ingress {
     fn find_intersect_of_the_capped_point_list_fits_the_request_queue() {
         let point = NetworkPoint::Specific(Slot::from(u64::MAX), HeaderHash::new([0xff; 32]));
         let msg = Message::FindIntersect(vec![point; CHAIN_SYNC_INTERSECT_POINTS]);
-        let len = to_cbor(&msg).len();
+        let len = msg.encode().len();
         assert_eq!(len, 5_636);
         assert!(len <= CHAIN_SYNC_REQUEST_INGRESS);
     }

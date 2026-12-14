@@ -14,7 +14,7 @@
 
 use std::collections::BTreeSet;
 
-use amaru_kernel::{CertificatePointer, Credential, DRepRegistration, Epoch};
+use amaru_kernel::{CertificatePointer, Credential, DRepRegistration, Epoch, cbor::Storage};
 use amaru_ledger::store::{
     StoreError,
     columns::{
@@ -32,18 +32,20 @@ pub const PREFIX: [u8; PREFIX_LEN] = [0x64, 0x72, 0x65, 0x70];
 
 /// Retrieve a single DRep
 pub fn get<'a>(
+    storage: &Storage,
     db_get: impl Fn(&[u8]) -> Result<Option<DBPinnableSlice<'a>>, rocksdb::Error>,
     credential: &Key,
 ) -> Result<Option<Row>, StoreError> {
     trace_span!(stores::ledger::dreps::GET).in_scope(|| {
         let key = as_key(&PREFIX, credential);
         let bytes = db_get(&key);
-        bytes.map_err(|err| StoreError::Internal(err.into())).map(|opt| opt.map(|d| unsafe_decode::<Row>(&d)))
+        bytes.map_err(|err| StoreError::Internal(err.into())).map(|opt| opt.map(|d| unsafe_decode::<Row>(&d, storage)))
     })
 }
 
 /// Register a new DRep.
 pub fn add<DB>(
+    storage: &Storage,
     db: &Transaction<'_, DB>,
     valid_until_on_update: Epoch,
     rows: impl Iterator<Item = (Key, Value)>,
@@ -51,8 +53,10 @@ pub fn add<DB>(
     for (credential, value) in rows {
         let key = as_key(&PREFIX, credential);
 
-        let row = if let Some(mut row) =
-            db.get_pinned(&key).map_err(|err| StoreError::Internal(err.into()))?.map(|d| unsafe_decode::<Row>(&d))
+        let row = if let Some(mut row) = db
+            .get_pinned(&key)
+            .map_err(|err| StoreError::Internal(err.into()))?
+            .map(|d| unsafe_decode::<Row>(&d, storage))
         {
             // Registration already exists. Which represents one of two cases:
             //
@@ -97,6 +101,7 @@ pub fn add<DB>(
 /// Re-calculate drep expiry based the current epoch. This happens each time a drep vote on an
 /// active governance proposal.
 pub fn set_valid_until<DB>(
+    storage: &Storage,
     db: &Transaction<'_, DB>,
     credentials: BTreeSet<Credential>,
     valid_until: Epoch,
@@ -104,8 +109,10 @@ pub fn set_valid_until<DB>(
     for credential in credentials {
         let key = as_key(&PREFIX, credential);
 
-        if let Some(mut row) =
-            db.get_pinned(&key).map_err(|err| StoreError::Internal(err.into()))?.map(|d| unsafe_decode::<Row>(&d))
+        if let Some(mut row) = db
+            .get_pinned(&key)
+            .map_err(|err| StoreError::Internal(err.into()))?
+            .map(|d| unsafe_decode::<Row>(&d, storage))
         {
             row.valid_until = valid_until;
             db.put(key, as_value(row)).map_err(|err| StoreError::Internal(err.into()))?;

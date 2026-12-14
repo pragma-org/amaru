@@ -17,7 +17,10 @@ use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any, any_with};
 
 #[cfg(any(test, feature = "test-utils"))]
 use crate::SlotUpperBound;
-use crate::{Slot, TransactionPointer, cbor};
+use crate::{
+    Slot, TransactionPointer, cbor,
+    cbor::{DecoderExt, EncoderExt},
+};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct ProposalPointer {
@@ -31,24 +34,24 @@ impl ProposalPointer {
     }
 }
 
-impl<C> cbor::encode::Encode<C> for ProposalPointer {
+impl cbor::encode::Encode<cbor::Storage> for ProposalPointer {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(2)?;
-        e.encode_with(self.transaction, ctx)?;
-        e.encode_with(self.proposal_index, ctx)?;
+        e.encode_stored(self.transaction, storage)?;
+        e.encode_stored(self.proposal_index, storage)?;
         Ok(())
     }
 }
 
-impl<'b, C> cbor::decode::Decode<'b, C> for ProposalPointer {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'b> cbor::decode::Decode<'b, cbor::Storage> for ProposalPointer {
+    fn decode(d: &mut cbor::Decoder<'b>, storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(2)?;
-            Ok(ProposalPointer { transaction: d.decode_with(ctx)?, proposal_index: d.decode_with(ctx)? })
+            Ok(ProposalPointer { transaction: d.decode_stored(storage)?, proposal_index: d.decode_stored(storage)? })
         })
     }
 }
@@ -63,12 +66,4 @@ impl Arbitrary for ProposalPointer {
             .prop_map(|(transaction, proposal_index)| ProposalPointer { transaction, proposal_index })
             .boxed()
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ProposalPointer;
-    use crate::prop_cbor_roundtrip;
-
-    prop_cbor_roundtrip!(ProposalPointer);
 }

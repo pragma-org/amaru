@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use amaru_kernel::{Header, HeaderHash, IsHeader, NetworkTip, ORIGIN_HASH, Point, RawBlock, from_cbor, to_cbor};
+use amaru_kernel::{
+    BytesExt, Header, HeaderHash, IsHeader, NetworkTip, ORIGIN_HASH, Point, RawBlock, ToStoredCbor, cbor::Storage,
+};
 use amaru_observability::debug_span;
 use amaru_ouroboros_traits::{Nonces, OpcertSequenceNumbers, StoreError, WriteChainStore};
 use rocksdb::{IteratorMode, PrefixRange, ReadOptions, WriteBatch};
@@ -29,7 +31,7 @@ impl WriteChainStore for RocksDBStore {
         let _guard = span.enter();
 
         self.with_batch(|batch| {
-            put_header(batch, header);
+            put_header(batch, header, &self.storage);
             Ok(())
         })
     }
@@ -39,21 +41,21 @@ impl WriteChainStore for RocksDBStore {
         let _guard = span.enter();
 
         self.with_batch(|batch| {
-            put_header(batch, header);
-            batch.put([&NONCES_PREFIX[..], &header.hash()[..]].concat(), to_cbor(nonces));
+            put_header(batch, header, &self.storage);
+            batch.put([&NONCES_PREFIX[..], &header.hash()[..]].concat(), nonces.encode_stored(&self.storage));
             Ok(())
         })
     }
 
     fn set_anchor_point(&self, point: &Point) -> Result<(), StoreError> {
         self.db
-            .put(ANCHOR_PREFIX, to_cbor(&NetworkTip::from(point)))
+            .put(ANCHOR_PREFIX, NetworkTip::from(point).encode_stored(&self.storage))
             .map_err(|e| StoreError::WriteError { error: e.to_string() })
     }
 
     fn set_best_chain_tip(&self, tip: &Point) -> Result<(), StoreError> {
         self.db
-            .put(BEST_CHAIN_PREFIX, to_cbor(&NetworkTip::from(tip)))
+            .put(BEST_CHAIN_PREFIX, NetworkTip::from(tip).encode_stored(&self.storage))
             .map_err(|e| StoreError::WriteError { error: e.to_string() })
     }
 
@@ -80,7 +82,7 @@ impl WriteChainStore for RocksDBStore {
 
     fn put_nonces(&self, header: &HeaderHash, nonces: &Nonces) -> Result<(), StoreError> {
         self.db
-            .put([&NONCES_PREFIX[..], &header[..]].concat(), to_cbor(nonces))
+            .put([&NONCES_PREFIX[..], &header[..]].concat(), nonces.encode_stored(&self.storage))
             .map_err(|e| StoreError::WriteError { error: e.to_string() })
     }
 
@@ -89,7 +91,10 @@ impl WriteChainStore for RocksDBStore {
         let hash = at.hash();
         self.with_batch(|batch| {
             for (pool_id, sequence_number) in counters.iter() {
-                batch.put([&OPCERT_PREFIX[..], &pool_id[..], &slot[..], &hash[..]].concat(), to_cbor(sequence_number));
+                batch.put(
+                    [&OPCERT_PREFIX[..], &pool_id[..], &slot[..], &hash[..]].concat(),
+                    sequence_number.encode_stored(&self.storage),
+                );
             }
             Ok(())
         })
@@ -109,7 +114,7 @@ impl WriteChainStore for RocksDBStore {
         let existing = self.db.get_pinned(&fork_key).map_err(|e| StoreError::ReadError { error: e.to_string() })?;
         let matches = existing
             .as_ref()
-            .and_then(|bytes| from_cbor::<NetworkTip>(bytes.as_ref()).map(Point::from))
+            .and_then(|bytes| bytes.decode_stored_no_leftovers::<NetworkTip>(&self.storage).ok().map(Point::from))
             .is_some_and(|stored| stored.hash() == fork_point.hash());
         if !matches {
             return Err(StoreError::ReadError {
@@ -140,10 +145,14 @@ impl WriteChainStore for RocksDBStore {
 
             for point in forward_points.iter() {
                 let slot = u64::from(point.slot_or_default()).to_be_bytes();
-                batch.put([&CHAIN_PREFIX[..], &slot[..]].concat(), to_cbor(&NetworkTip::from(point)));
+                batch
+                    .put([&CHAIN_PREFIX[..], &slot[..]].concat(), NetworkTip::from(point).encode_stored(&self.storage));
             }
 
-            batch.put(BEST_CHAIN_PREFIX, to_cbor(&NetworkTip::from(forward_points.last().unwrap_or(fork_point))));
+            batch.put(
+                BEST_CHAIN_PREFIX,
+                NetworkTip::from(forward_points.last().unwrap_or(fork_point)).encode_stored(&self.storage),
+            );
 
             Ok(())
         })
@@ -156,8 +165,8 @@ impl WriteChainStore for RocksDBStore {
 
         self.with_batch(|batch| {
             let slot = u64::from(point.slot_or_default()).to_be_bytes();
-            batch.put([&CHAIN_PREFIX[..], &slot[..]].concat(), to_cbor(&NetworkTip::from(point)));
-            batch.put(BEST_CHAIN_PREFIX, to_cbor(&NetworkTip::from(point)));
+            batch.put([&CHAIN_PREFIX[..], &slot[..]].concat(), NetworkTip::from(point).encode_stored(&self.storage));
+            batch.put(BEST_CHAIN_PREFIX, NetworkTip::from(point).encode_stored(&self.storage));
             Ok(())
         })
     }
@@ -166,11 +175,11 @@ impl WriteChainStore for RocksDBStore {
 /// Record a header, its link to its parent, and the opcert sequence number it declares. Every
 /// stored header must contribute to the opcert index, otherwise the sequence numbers observed on
 /// the chain go stale and subsequent headers get rejected as being too far ahead.
-fn put_header(batch: &mut WriteBatch, header: &Header) {
+fn put_header(batch: &mut WriteBatch, header: &Header, storage: &Storage) {
     let hash = header.hash();
     let parent_hash = header.parent().unwrap_or(ORIGIN_HASH);
 
     batch.put([&CHILD_PREFIX[..], &parent_hash[..], &hash[..]].concat(), []);
-    batch.put([&HEADER_PREFIX[..], &hash[..]].concat(), to_cbor(header));
-    batch.put(opcert_key(header), to_cbor(&header.op_cert_seq()));
+    batch.put([&HEADER_PREFIX[..], &hash[..]].concat(), header.encode_stored(storage));
+    batch.put(opcert_key(header), header.op_cert_seq().encode_stored(storage));
 }

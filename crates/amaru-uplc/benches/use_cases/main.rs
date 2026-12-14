@@ -17,7 +17,12 @@
 use std::{fs, time::Duration};
 
 use amaru_kernel::{PROTOCOL_VERSION_10, PlutusVersion};
-use amaru_uplc::{arena::Arena, binder::DeBruijn, flat};
+use amaru_uplc::{
+    arena::Arena,
+    binder::DeBruijn,
+    flat,
+    machine::{CostModel, ExBudget},
+};
 use criterion::{Criterion, criterion_group, criterion_main};
 use itertools::Itertools;
 
@@ -38,7 +43,8 @@ pub fn bench_plutus_use_cases(c: &mut Criterion) {
                         flat::decode::<DeBruijn>(&arena, &script, PlutusVersion::V3, PROTOCOL_VERSION_10)
                             .expect("Failed to decode");
 
-                    let result = program.eval_default(&arena);
+                    let cost_model = CostModel::default_for(PlutusVersion::V3, PROTOCOL_VERSION_10);
+                    let result = program.eval(&arena, cost_model, ExBudget::default());
 
                     let _term = result.into_term().expect("Failed to evaluate");
 

@@ -148,7 +148,7 @@ mod tests {
     };
 
     use amaru_kernel::{
-        EraHistory, Lovelace, ProtocolParameters, Transaction, cbor, json, utils::serde::FilesystemRefResolver,
+        BytesExt, EraHistory, Lovelace, ProtocolParameters, Transaction, json, utils::serde::FilesystemRefResolver,
     };
     use amaru_ouroboros_traits::ValidationMode;
     use amaru_uplc::arena_pool::ArenaPool;
@@ -166,7 +166,7 @@ mod tests {
     #[test_case("scenarios/00296-pass-invalid-transaction-with-a-treasury-donation", 0)]
     fn treasury_donation_is_credited_only_by_valid_transactions(fixture_path: &str, credited: Lovelace) {
         let fixture = load(fixture_path);
-        let tx: Transaction = cbor::decode(&fixture.transaction).expect("decode tx");
+        let tx: Transaction = fixture.transaction.decode_versioned_default_no_leftovers().expect("decode tx");
 
         let (_, result, ctx) = validate(fixture, &tx);
 
@@ -242,7 +242,7 @@ mod tests {
             return;
         }
 
-        let decoded = cbor::decode::<Transaction>(&fixture.transaction);
+        let decoded = fixture.transaction.decode_versioned_default_no_leftovers::<Transaction>();
 
         if matches!(fixture.expected, Expected::DecodingFailure) {
             assert!(

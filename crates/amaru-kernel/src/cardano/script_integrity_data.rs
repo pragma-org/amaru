@@ -14,7 +14,7 @@
 
 use std::{collections::BTreeSet, fmt};
 
-use crate::{CostModels, Hash, Hasher, LanguageView, PlutusVersion, WitnessSet, cbor, cbor::Encode};
+use crate::{CostModels, Hash, Hasher, LanguageView, PlutusVersion, ToCbor, WitnessSet, cbor};
 
 /// All inputs that feed into the script integrity hash, kept around so a mismatch can be
 /// reported with enough detail for a user to byte-diff against their own encoder.
@@ -57,7 +57,7 @@ impl ScriptIntegrityData {
             None => vec![0xa0],
         };
 
-        let datums_bytes = witness_set.plutus_data.as_ref().map(|d| d.original_bytes());
+        let datums_bytes = witness_set.plutus_data.as_ref().map(ToCbor::encode);
 
         let language_views: BTreeSet<LanguageView> =
             languages.iter().map(|lang| LanguageView::from_cost_models(*lang, cost_models)).collect();
@@ -85,7 +85,7 @@ impl ScriptIntegrityData {
             let mut e = cbor::Encoder::new(buf);
             e.map(self.language_views.len() as u64).expect("infallible: writing to Vec");
             for view in &self.language_views {
-                view.encode(&mut e, &mut ()).expect("infallible: writing to Vec");
+                e.encode(view).expect("infallible: writing to Vec");
             }
         }
     }
@@ -128,7 +128,28 @@ mod tests {
     use test_case::test_case;
 
     use super::*;
-    use crate::PlutusVersion::*;
+    use crate::{
+        BytesExt, PROTOCOL_VERSION_11, PlutusVersion::*, ToVersionedCbor, protocol_version::PROTOCOL_VERSION_12,
+    };
+
+    #[test_case("98011801"; "non-minimal array length and datum")]
+    #[test_case("da00000102980101"; "non-minimal set tag and array length")]
+    #[test_case("db00000000000001029b000000000000000101"; "maximum width set tag and array length")]
+    #[test_case("d901029f0102ff"; "tagged indefinite array")]
+    #[test_case("9f9f01ffff"; "nested indefinite arrays")]
+    #[test_case("8141ff"; "definite array ending in ff")]
+    fn preserves_datum_set_bytes(input: &str) {
+        let datums = hex::decode(input).unwrap();
+        let bytes = [vec![0xa1, 0x04], datums.clone()].concat();
+        let expected = [vec![0xa0], datums, vec![0xa0]].concat();
+        for version in [PROTOCOL_VERSION_11, PROTOCOL_VERSION_12] {
+            let witnesses: WitnessSet = bytes.decode_versioned_no_leftovers(&version).unwrap();
+            assert_eq!(witnesses.encode_versioned(&version), bytes);
+            let integrity = ScriptIntegrityData::from_witness_set(&witnesses, &fixture_cost_models(), &[]).unwrap();
+            assert_eq!(integrity.encoded_buffer(), expected);
+            assert_eq!(integrity.hash(), Hasher::<256>::hash(&expected));
+        }
+    }
 
     fn fixture_cost_models() -> CostModels {
         CostModels {

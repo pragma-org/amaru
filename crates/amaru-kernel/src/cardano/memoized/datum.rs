@@ -17,7 +17,7 @@ use proptest::prelude::{Arbitrary, BoxedStrategy, Just, Strategy, any, prop_oneo
 use serde::ser::SerializeStruct;
 
 use crate::{
-    Hash, Legacy, MemoizedPlutusData,
+    BytesExt, Hash, Legacy, MemoizedPlutusData,
     cbor::{self, IanaTag},
     size::DATUM,
 };
@@ -94,22 +94,26 @@ impl From<InlineData> for MemoizedDatum {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for InlineData {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as tagged CBOR in a transaction output.
+/// - To decode data stored in the database: as the embedded datum in a UTxO entry.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for InlineData {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         if d.tag()? != IanaTag::Cbor.tag() {
             return Err(cbor::decode::Error::message("unknown tag for a cbor-in-cbor payload"));
         }
 
         let payload = cbor::decode_bytes_v12(d, ctx)?;
-        Ok(Self(cbor::from_cbor_no_leftovers_with(&payload, ctx)?))
+        Ok(Self(payload.decode_with_no_leftovers(ctx)?))
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for InlineData {
+#[cfg(any(test, feature = "test-utils"))]
+impl cbor::Encode<cbor::Storage> for InlineData {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        _ctx: &mut C,
+        _ctx: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.tag(IanaTag::Cbor)?;
         e.bytes(self.0.original_bytes())?;
@@ -117,7 +121,10 @@ impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for InlineData {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for MemoizedDatum {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as a datum hash or inline datum in an output.
+/// - To decode data stored in the database: as the datum in a UTxO entry.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for MemoizedDatum {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(2)?;
@@ -134,7 +141,10 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for MemoizedDatum {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for Legacy<MemoizedDatum> {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the bare datum hash in a legacy output.
+/// - To decode data stored in the database: as the hash in an array-encoded UTxO entry.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for Legacy<MemoizedDatum> {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let raw = cbor::decode_bytes_v12(d, ctx)?;
         let hash = Hash::<DATUM>::try_from(&raw[..]).map_err(|e| cbor::decode::Error::message(e.to_string()))?;
@@ -142,7 +152,10 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for Legacy<MemoizedDat
     }
 }
 
-impl<C> cbor::Encode<C> for MemoizedDatum {
+/// This data type requires an [EncodingContext](crate::cbor::HasEncodingContext):
+/// - To encode data given a protocol version: as the datum when measuring an output rebuilt from a snapshot.
+/// - To encode data stored in the database: as the datum in a UTxO entry.
+impl<C: cbor::HasEncodingContext> cbor::Encode<C> for MemoizedDatum {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
@@ -182,7 +195,7 @@ mod tests {
     use test_case::test_case;
 
     use super::*;
-    use crate::protocol_version::PROTOCOL_VERSION_10;
+    use crate::{BytesExt, protocol_version::PROTOCOL_VERSION_10};
 
     /// An inline datum is `[1, #6.24(bytes)]`, the byte string wrapping one Plutus datum.
     ///
@@ -192,7 +205,7 @@ mod tests {
     #[test_case(&[0x82, 0x01, 0xd8, 0x18, 0x42, 0x00, 0x00]       => matches Err(_) ; "a second datum left over")]
     #[test_case(&[0x82, 0x01, 0xd8, 0x18, 0x42, 0x00, 0xff]       => matches Err(_) ; "junk left over")]
     fn inline_datum_must_consume_the_whole_payload(bytes: &[u8]) -> Result<MemoizedDatum, cbor::decode::Error> {
-        let mut version = PROTOCOL_VERSION_10;
-        cbor::from_cbor_no_leftovers_with(bytes, &mut version)
+        let version = PROTOCOL_VERSION_10;
+        bytes.decode_versioned_no_leftovers(&version)
     }
 }

@@ -14,7 +14,7 @@
 
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
-use amaru_kernel::{Header, IsHeader, Point, cbor};
+use amaru_kernel::{BytesExt, Header, IsHeader, Point};
 use amaru_observability::tracing;
 use amaru_ouroboros_traits::Nonces;
 use amaru_pure_stage::{Effects, StageRef};
@@ -209,7 +209,7 @@ pub(super) async fn test_chainsync_stage(
             PeerTrack::new(&eff).record_uninteresting(msg.peer, msg.conn_id, now).await;
         }
         RollForward(header_content, tip) => {
-            let block_header: Header = cbor::from_cbor(header_content.cbor.as_slice()).unwrap();
+            let block_header: Header = header_content.cbor.decode_versioned_default().unwrap();
             let header_hash = block_header.hash();
             let point = block_header.point();
             let store = Store::new(eff.clone());

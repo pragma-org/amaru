@@ -224,13 +224,13 @@ impl ExternalEffectAPI for TakeForForgeEffect {
             drop(mempool_view);
 
             let body = async {
-                let mut builder = BlockBodyBuilder::default();
+                let mut builder = BlockBodyBuilder::new(&constraints);
                 let mut state = Arc::new(Vec::new());
 
                 for entry in &entries {
                     let transaction = entry.tx.transaction();
 
-                    if let Some(sizes) = builder.try_fit(transaction, &constraints)? {
+                    if let Some(sizes) = builder.try_fit(transaction)? {
                         let Ok(fragment) = validator
                             .validate_tx(
                                 transaction.clone(),

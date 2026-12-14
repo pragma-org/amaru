@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use amaru_kernel::{Epoch, PoolParams, cbor};
+use amaru_kernel::{
+    Epoch, PoolParams, cbor,
+    cbor::{DecoderExt, EncoderExt},
+};
 
 /// List of registration / retirement updates collected at the end of an epoch.
 /// It can be summarized as the effect to perform at the current epoch + the remaining updates to
@@ -21,28 +24,28 @@ use amaru_kernel::{Epoch, PoolParams, cbor};
 #[derive(Debug, Default, PartialEq, Clone)]
 pub struct PoolCertificates(Vec<PoolCertificate>);
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for PoolCertificates {
+impl cbor::encode::Encode<cbor::Storage> for PoolCertificates {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         // NOTE: We explicitly enforce the use of *indefinite* arrays here because it allows us
         // to extend the serialized data easily without having to deserialise it (`Row::extend`
         // appends a certificate by splicing it in front of the trailing break byte).
         e.begin_array()?;
         for certificate in self.0.iter() {
-            e.encode_with(certificate, ctx)?;
+            e.encode_stored(certificate, storage)?;
         }
         e.end()?;
         Ok(())
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for PoolCertificates {
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'b> cbor::decode::Decode<'b, cbor::Storage> for PoolCertificates {
+    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
         let mut certificates = Vec::new();
-        for item in &mut d.array_iter()? {
+        for item in &mut d.array_iter_with(ctx)? {
             certificates.push(item?);
         }
         Ok(Self(certificates))
@@ -147,11 +150,11 @@ impl From<Epoch> for PoolCertificate {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for PoolCertificate {
+impl cbor::encode::Encode<cbor::Storage> for PoolCertificate {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         // This used to be encoded as `(Option<PoolParams>, Epoch)` tuple, where a
         // retirement is an absent parameters update. We now encode in a similar manner to allow
@@ -159,29 +162,29 @@ impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for PoolCertificate {
         match self {
             Self::Registration(params) => {
                 e.array(1)?;
-                e.encode_with(params, ctx)?;
+                e.encode_stored(params, storage)?;
             }
             Self::Retirement(at) => {
                 e.array(2)?;
                 e.null()?;
-                e.encode_with(at, ctx)?;
+                e.encode_stored(at, storage)?;
             }
         }
         Ok(())
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for PoolCertificate {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'b> cbor::decode::Decode<'b, cbor::Storage> for PoolCertificate {
+    fn decode(d: &mut cbor::Decoder<'b>, storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
         let len = d
             .array()?
             .ok_or_else(|| cbor::decode::Error::message("expected definite length when decoding PoolCertificate"))?;
 
         if d.datatype()? == cbor::data::Type::Null {
             d.null()?;
-            Ok(Self::Retirement(d.decode_with(ctx)?))
+            Ok(Self::Retirement(d.decode_stored(storage)?))
         } else {
-            let params = d.decode_with(ctx)?;
+            let params = d.decode_stored(storage)?;
             if len == 2 {
                 d.skip()?; // Legacy epoch that may be present.
             }
@@ -240,13 +243,15 @@ mod tests {
 
     use PoolCertificate::*;
     use amaru_kernel::prop_cbor_roundtrip;
+    #[cfg(test)]
+    use amaru_kernel::{BytesExt, ToStoredCbor};
     use proptest::{collection, prelude::*};
 
     use super::*;
 
-    prop_cbor_roundtrip!(prop_cbor_roundtrip_pool_certificate, PoolCertificate, any_pool_certificate(Epoch::from(42)));
+    prop_cbor_roundtrip!(prop_cbor_roundtrip_pool_certificate, PoolCertificate, any_pool_certificate(Epoch::from(42)); amaru_kernel::cbor::Storage);
 
-    prop_cbor_roundtrip!(prop_cbor_roundtrip_pool_certificates, PoolCertificates, any_pool_certificates());
+    prop_cbor_roundtrip!(prop_cbor_roundtrip_pool_certificates, PoolCertificates, any_pool_certificates(); amaru_kernel::cbor::Storage);
 
     proptest! {
         // The on-disk format predates this type: certificates must keep encoding exactly like the
@@ -258,7 +263,7 @@ mod tests {
                 Retirement(at) => (None, *at),
             };
 
-            prop_assert_eq!(amaru_kernel::from_cbor(&amaru_kernel::to_cbor(&legacy)), Some(certificate))
+            prop_assert_eq!(legacy.encode_stored_default().decode_stored_default::<PoolCertificate>().unwrap(), certificate)
         }
 
         // Whatever the submission order and effective epochs, the pool is registered or retired at

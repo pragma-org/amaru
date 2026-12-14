@@ -122,7 +122,7 @@ impl FromStr for NetworkTip {
 }
 
 /// CBOR encoding matches the Ouroboros tip wire form: `[network_point, block_height]`.
-impl cbor::encode::Encode<()> for NetworkTip {
+impl cbor::Encode<()> for NetworkTip {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::encode::Encoder<W>,
@@ -135,13 +135,29 @@ impl cbor::encode::Encode<()> for NetworkTip {
     }
 }
 
-impl<'b> cbor::decode::Decode<'b, ()> for NetworkTip {
+impl<'b> cbor::Decode<'b, ()> for NetworkTip {
     fn decode(d: &mut cbor::decode::Decoder<'b>, _ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
         let len = d.array()?;
         cbor::check_tagged_array_length(0, len, 2)?;
         let network_point = d.decode::<NetworkPoint>()?;
         let block_height = d.decode::<BlockHeight>()?;
         Ok(NetworkTip::new(network_point, block_height))
+    }
+}
+
+impl cbor::Encode<cbor::Storage> for NetworkTip {
+    fn encode<W: cbor::encode::Write>(
+        &self,
+        e: &mut cbor::Encoder<W>,
+        _storage: &mut cbor::Storage,
+    ) -> Result<(), cbor::encode::Error<W::Error>> {
+        e.encode(self)?.ok()
+    }
+}
+
+impl<'b> cbor::Decode<'b, cbor::Storage> for NetworkTip {
+    fn decode(d: &mut cbor::Decoder<'b>, _storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
+        d.decode()
     }
 }
 
@@ -179,9 +195,20 @@ impl Arbitrary for NetworkTip {
 mod tests {
     use test_case::test_case;
 
-    use crate::{BlockHeight, Hash, NetworkPoint, NetworkTip, Point, Slot, prop_cbor_roundtrip};
+    use crate::{
+        BlockHeight, BytesExt, Hash, NetworkPoint, NetworkTip, Point, Slot, ToCbor, ToStoredCbor, prop_cbor_roundtrip,
+    };
 
     prop_cbor_roundtrip!(NetworkTip);
+
+    proptest::proptest! {
+        #[test]
+        fn storage_matches_chainsync(value in proptest::prelude::any::<NetworkTip>()) {
+            let bytes = value.encode();
+            proptest::prop_assert_eq!(value.encode_stored_default(), &bytes[..]);
+            proptest::prop_assert_eq!(bytes.decode_stored_default_no_leftovers::<NetworkTip>().unwrap(), value);
+        }
+    }
 
     const SAMPLE_HASH: [u8; 32] = [
         254, 252, 156, 3, 124, 63, 156, 139, 79, 183, 138, 155, 15, 19, 123, 94, 208, 128, 60, 61, 70, 189, 45, 14, 64,

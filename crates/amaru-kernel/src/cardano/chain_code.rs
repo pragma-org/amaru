@@ -14,7 +14,7 @@
 
 use std::ops::Deref;
 
-use crate::{Bytes, cbor, protocol_version::PROTOCOL_VERSION_12};
+use crate::{Bytes, ProtocolVersion, cbor};
 
 pub const CHAIN_CODE_SIZE: usize = 32;
 
@@ -47,14 +47,14 @@ impl<C> cbor::Encode<C> for ChainCode {
         e: &mut cbor::Encoder<W>,
         ctx: &mut C,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
-        e.encode_with(&self.0, ctx)?.ok()
+        self.0.encode(e, ctx)
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for ChainCode {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        let bytes = cbor::decode_bytes_v12(d, ctx)?;
-        if ctx.protocol_version() >= PROTOCOL_VERSION_12 && bytes.len() != CHAIN_CODE_SIZE {
+impl<'b> cbor::Decode<'b, ProtocolVersion> for ChainCode {
+    fn decode(d: &mut cbor::Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
+        let bytes = cbor::decode_bytes_v12(d, version)?;
+        if version.requires_fixed_chain_code_length() && bytes.len() != CHAIN_CODE_SIZE {
             return Err(cbor::decode::Error::message(format!(
                 "chain code is expected to be {CHAIN_CODE_SIZE} bytes, got {}",
                 bytes.len()
@@ -70,7 +70,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        ProtocolVersion, cbor,
+        BytesExt, ProtocolVersion, ToCbor, cbor,
         protocol_version::{PROTOCOL_VERSION_11, PROTOCOL_VERSION_12},
     };
 
@@ -92,14 +92,14 @@ mod tests {
     #[test_case(PROTOCOL_VERSION_12, definite(33) => matches Err(_))]
     #[test_case(PROTOCOL_VERSION_12, chunked(&[16, 16]) => matches Ok(_))]
     #[test_case(PROTOCOL_VERSION_12, chunked(&[16, 15]) => matches Err(_))]
-    fn decode(mut version: ProtocolVersion, bytes: Vec<u8>) -> Result<ChainCode, cbor::decode::Error> {
-        cbor::from_cbor_no_leftovers_with(&bytes, &mut version)
+    fn decode(version: ProtocolVersion, bytes: Vec<u8>) -> Result<ChainCode, cbor::decode::Error> {
+        bytes.decode_versioned_no_leftovers(&version)
     }
 
     #[test]
     fn re_encodes_as_a_single_definite_string() {
-        let mut version = PROTOCOL_VERSION_12;
-        let chain_code: ChainCode = cbor::from_cbor_no_leftovers_with(&chunked(&[16, 16]), &mut version).unwrap();
-        assert_eq!(cbor::to_cbor_with(&chain_code, &mut version), definite(32));
+        let version = PROTOCOL_VERSION_12;
+        let chain_code: ChainCode = chunked(&[16, 16]).decode_versioned_no_leftovers(&version).unwrap();
+        assert_eq!(chain_code.encode(), definite(32));
     }
 }

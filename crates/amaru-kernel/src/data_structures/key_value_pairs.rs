@@ -91,7 +91,10 @@ where
     }
 }
 
-impl<'b, C, K, V> cbor::Decode<'b, C> for KeyValuePairs<K, V>
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as transaction metadata or a proposed committee update.
+/// - To decode data stored in the database: as members to add in a pending committee update.
+impl<'b, C: cbor::HasDecodingContext, K, V> cbor::Decode<'b, C> for KeyValuePairs<K, V>
 where
     K: for<'k> cbor::Decode<'k, C> + Ord,
     V: for<'v> cbor::Decode<'v, C>,
@@ -162,7 +165,7 @@ mod tests {
     use test_case::test_case;
 
     use super::{KeyValuePairs, has_duplicate};
-    use crate::{from_cbor_no_leftovers, to_cbor};
+    use crate::{BytesExt, ToVersionedCbor};
 
     #[test]
     fn has_duplicate_empty() {
@@ -187,7 +190,7 @@ mod tests {
             let set: Vec<(u8, u8)> = BTreeMap::from_iter(elems).into_iter().collect();
             let kvs: KeyValuePairs<u8, u8> = KeyValuePairs::try_from(set).unwrap();
             assert_eq!(
-                from_cbor_no_leftovers::<KeyValuePairs<u8, u8>>(to_cbor(&kvs).as_slice()).unwrap(),
+                kvs.encode_versioned_default().decode_versioned_default_no_leftovers::<KeyValuePairs<u8, u8>>().unwrap(),
                 kvs,
             )
         }
@@ -199,10 +202,10 @@ mod tests {
     #[test_case("A3046162016163026161", &[(1, "c"), (2, "a"), (4, "b")], false; "def map, keys out of order")]
     fn from_cbor_success(s: &str, expected: &[(u8, &str)], expected_roundtrip: bool) {
         let original_bytes = hex::decode(s).unwrap();
-        match from_cbor_no_leftovers::<KeyValuePairs<u8, String>>(original_bytes.as_slice()) {
+        match original_bytes.decode_versioned_default_no_leftovers::<KeyValuePairs<u8, String>>() {
             Ok(set) => {
                 assert_eq!(set.iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>().as_slice(), expected);
-                let bytes = to_cbor(&set);
+                let bytes = set.encode_versioned_default();
                 assert_eq!(
                     bytes == original_bytes,
                     expected_roundtrip,
@@ -218,8 +221,9 @@ mod tests {
     #[test_case("D901028101"; "not an map")]
     #[test_case("A2040001000200"; "leftovers")]
     fn from_cbor_failures(s: &str) {
-        assert!(
-            matches!(from_cbor_no_leftovers::<KeyValuePairs<u8, u8>>(hex::decode(s).unwrap().as_slice()), Err(..),)
-        );
+        assert!(matches!(
+            hex::decode(s).unwrap().decode_versioned_default_no_leftovers::<KeyValuePairs<u8, u8>>(),
+            Err(..),
+        ));
     }
 }

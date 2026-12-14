@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use amaru_kernel::Epoch;
+use amaru_kernel::{Epoch, cbor::Storage};
 use amaru_ledger::{
     epoch_transition::pools_updates::{PoolCertificate, PoolCertificates},
     store::{
@@ -32,12 +32,13 @@ use crate::rocksdb::common::{PREFIX_LEN, as_key, as_value};
 pub const PREFIX: [u8; PREFIX_LEN] = [0x70, 0x6f, 0x6f, 0x6c];
 
 pub fn get<'a>(
+    storage: &Storage,
     db_get: impl Fn(&[u8]) -> Result<Option<DBPinnableSlice<'a>>, rocksdb::Error>,
     pool: &Key,
 ) -> Result<Option<Row>, StoreError> {
     trace_span!(stores::ledger::pools::GET).in_scope(|| {
         let key = as_key(&PREFIX, pool);
-        Ok(db_get(&key).map_err(|err| StoreError::Internal(err.into()))?.map(|d| unsafe_decode::<Row>(&d)))
+        Ok(db_get(&key).map_err(|err| StoreError::Internal(err.into()))?.map(|d| unsafe_decode::<Row>(&d, storage)))
     })
 }
 

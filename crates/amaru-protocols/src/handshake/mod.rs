@@ -85,7 +85,7 @@ pub(crate) fn verify_accept(
 mod negotiation_tests {
     use std::collections::BTreeMap;
 
-    use amaru_kernel::{NetworkMagic, cbor};
+    use amaru_kernel::{NetworkMagic, ToCbor, cbor};
 
     use super::*;
     use crate::protocol_messages::version_table::tests::{haskell_ping_propose, n2n_version_data_cbor};
@@ -249,7 +249,7 @@ mod negotiation_tests {
         assert!(!v15.query());
         assert!(theirs.values.contains_key(&VersionNumber::V14));
 
-        let encoded = cbor::to_cbor(&Message::Propose(Propose(theirs.clone())));
+        let encoded = Message::Propose(Propose(theirs.clone())).encode();
         let decoded: Message = cbor::decode(&encoded).unwrap_or_else(|error| panic!("{error}"));
         let Message::Propose(Propose(again)) = decoded else { panic!("expected propose") };
         assert_eq!(again.unknown.get(&v16), theirs.unknown.get(&v16));

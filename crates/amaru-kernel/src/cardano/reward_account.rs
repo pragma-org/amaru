@@ -130,7 +130,10 @@ impl fmt::Display for RewardAccount {
     }
 }
 
-impl<C> cbor::Encode<C> for RewardAccount {
+/// This data type requires an [EncodingContext](crate::cbor::HasEncodingContext):
+/// - To encode data given a protocol version: as a withdrawal key in conformance tests.
+/// - To encode data stored in the database: as the reward account in pool parameters.
+impl<C: cbor::HasEncodingContext> cbor::Encode<C> for RewardAccount {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
@@ -140,7 +143,10 @@ impl<C> cbor::Encode<C> for RewardAccount {
     }
 }
 
-impl<'d, C: cbor::HasProtocolVersion> cbor::Decode<'d, C> for RewardAccount {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the reward account in a pool registration.
+/// - To decode data stored in the database: as part of a pool's parameters.
+impl<'d, C: cbor::HasDecodingContext> cbor::Decode<'d, C> for RewardAccount {
     fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let position = d.position();
         let bytes = cbor::decode_bytes_v12(d, ctx)?;
@@ -191,14 +197,12 @@ mod tests {
     use test_case::test_case;
 
     use super::RewardAccount;
-    use crate::{Credential, cbor, prop_cbor_roundtrip, protocol_version};
+    use crate::{Credential, cbor, cbor::DecoderExt, prop_cbor_roundtrip, protocol_version};
 
-    prop_cbor_roundtrip!(RewardAccount);
+    prop_cbor_roundtrip!(RewardAccount; protocol_version::DEFAULT);
 
     fn decode(bytes: &[u8]) -> Result<RewardAccount, cbor::decode::Error> {
-        let mut ctx = protocol_version::MINIMUM_SUPPORTED;
-        let mut d = cbor::Decoder::new(bytes);
-        d.decode_with(&mut ctx)
+        cbor::Decoder::new(bytes).decode_versioned(&protocol_version::MINIMUM_SUPPORTED)
     }
 
     #[test_case(&[0xE0; 28]; "missing header byte")]

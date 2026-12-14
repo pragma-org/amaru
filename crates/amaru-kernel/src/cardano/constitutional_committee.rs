@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{Credential, Epoch, UnitRationalNumber, cbor};
+use crate::{Credential, Epoch, ProtocolVersion, UnitRationalNumber, cbor, cbor::DecoderExt};
 
 #[derive(Debug)]
 pub struct ConstitutionalCommittee {
@@ -22,11 +22,14 @@ pub struct ConstitutionalCommittee {
     pub threshold: UnitRationalNumber,
 }
 
-impl<'d, C: cbor::HasProtocolVersion> cbor::decode::Decode<'d, C> for ConstitutionalCommittee {
-    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'d> cbor::Decode<'d, ProtocolVersion> for ConstitutionalCommittee {
+    fn decode(d: &mut cbor::Decoder<'d>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(2)?;
-            Ok(ConstitutionalCommittee { members: d.decode_with(ctx)?, threshold: d.decode_with(ctx)? })
+            Ok(ConstitutionalCommittee {
+                members: d.decode_versioned(version)?,
+                threshold: d.decode_versioned(version)?,
+            })
         })
     }
 }

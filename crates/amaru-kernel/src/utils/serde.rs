@@ -12,11 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::BTreeMap;
-
-use serde::Deserialize;
-
-use crate::{MemoizedTransactionOutput, TransactionInput, cbor, from_cbor_no_leftovers};
+pub mod millis;
 
 // ----------------------------------------------------------------------------------- Generic utils
 
@@ -26,84 +22,6 @@ where
 {
     let s: String = serde::Deserialize::deserialize(deserializer)?;
     hex::decode(s).map_err(serde::de::Error::custom)
-}
-
-/// Decode a fixture-shape UTxO list — `[{ "input": "<cbor-hex>", "output": "<cbor-hex>" }]` —
-/// into a `BTreeMap<TransactionInput, MemoizedTransactionOutput>` by hex-decoding then
-/// CBOR-decoding each entry.
-pub fn deserialize_utxo<'de, D>(
-    deserializer: D,
-) -> Result<BTreeMap<TransactionInput, MemoizedTransactionOutput>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    #[derive(serde::Deserialize)]
-    struct UtxoEntryProxy {
-        #[serde(deserialize_with = "hex_to_bytes")]
-        input: Vec<u8>,
-        #[serde(deserialize_with = "hex_to_bytes")]
-        output: Vec<u8>,
-    }
-
-    let entries: Vec<UtxoEntryProxy> = serde::Deserialize::deserialize(deserializer)?;
-    entries
-        .into_iter()
-        .map(|entry| {
-            let input: TransactionInput = cbor::decode(&entry.input).map_err(serde::de::Error::custom)?;
-            let output: MemoizedTransactionOutput = cbor::decode(&entry.output).map_err(serde::de::Error::custom)?;
-            Ok((input, output))
-        })
-        .collect()
-}
-
-// --------------------------------------------------------- Derive serde instance from minicbor ones
-
-pub struct SerdeUsingCbor<T>(pub T);
-
-impl<T> From<T> for SerdeUsingCbor<T> {
-    fn from(t: T) -> Self {
-        Self(t)
-    }
-}
-
-impl<T: cbor::Encode<()>> serde::Serialize for SerdeUsingCbor<T> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serialize_using_cbor(&self.0, serializer)
-    }
-}
-
-pub fn serialize_using_cbor<S, T>(value: &T, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: serde::Serializer,
-    T: cbor::Encode<()>,
-{
-    let bytes = cbor::to_cbor(value);
-
-    if serializer.is_human_readable() {
-        serializer.serialize_str(&hex::encode(bytes))
-    } else {
-        serializer.serialize_bytes(&bytes)
-    }
-}
-
-impl<'de, T: for<'d> cbor::Decode<'d, ()>> serde::Deserialize<'de> for SerdeUsingCbor<T> {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        deserialize_using_cbor(d).map(SerdeUsingCbor)
-    }
-}
-
-pub fn deserialize_using_cbor<'de, T, D>(deserializer: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: for<'d> cbor::Decode<'d, ()>,
-{
-    if deserializer.is_human_readable() {
-        let encoded = String::deserialize(deserializer)?;
-        from_cbor_no_leftovers(&hex::decode(encoded).map_err(serde::de::Error::custom)?)
-    } else {
-        from_cbor_no_leftovers(<&[u8]>::deserialize(deserializer)?)
-    }
-    .map_err(serde::de::Error::custom)
 }
 
 // ----------------------------------------------------------------------------------- RefOrInline

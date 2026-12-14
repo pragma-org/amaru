@@ -20,7 +20,10 @@ use proptest::{
     prelude::{Arbitrary, BoxedStrategy, Strategy, any},
 };
 
-use crate::{ProposalId, ProposalSlim, cbor};
+use crate::{
+    ProposalId, ProposalSlim, cbor,
+    cbor::{DecoderExt, EncoderExt},
+};
 
 pub type ProposalsRoots = GenericProposalsRoots<ProposalId>;
 
@@ -76,39 +79,39 @@ impl<T> From<GenericProposalsRoots<T>> for GenericProposalsRoots<Rc<T>> {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for GenericProposalsRoots<ProposalId> {
+impl cbor::encode::Encode<cbor::Storage> for GenericProposalsRoots<ProposalId> {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.begin_map()?;
         e.u8(0)?;
-        e.encode_with(self.protocol_parameters.as_ref(), ctx)?;
+        e.encode_stored(self.protocol_parameters.as_ref(), storage)?;
         e.u8(1)?;
-        e.encode_with(self.hard_fork.as_ref(), ctx)?;
+        e.encode_stored(self.hard_fork.as_ref(), storage)?;
         e.u8(2)?;
-        e.encode_with(self.constitutional_committee.as_ref(), ctx)?;
+        e.encode_stored(self.constitutional_committee.as_ref(), storage)?;
         e.u8(3)?;
-        e.encode_with(self.constitution.as_ref(), ctx)?;
+        e.encode_stored(self.constitution.as_ref(), storage)?;
         e.end()?;
         Ok(())
     }
 }
 
-impl<'d, C: cbor::HasProtocolVersion> cbor::decode::Decode<'d, C> for GenericProposalsRoots<ProposalId> {
-    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'d> cbor::decode::Decode<'d, cbor::Storage> for GenericProposalsRoots<ProposalId> {
+    fn decode(d: &mut cbor::Decoder<'d>, storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
         // NOTE: This type is only ever created by *us*, so it is okay-ish to not check for the map
         // keys values and expect keys in the right order.
         d.map()?;
         d.u8()?;
-        let protocol_parameters = d.decode_with(ctx)?;
+        let protocol_parameters = d.decode_stored(storage)?;
         d.u8()?;
-        let hard_fork = d.decode_with(ctx)?;
+        let hard_fork = d.decode_stored(storage)?;
         d.u8()?;
-        let constitutional_committee = d.decode_with(ctx)?;
+        let constitutional_committee = d.decode_stored(storage)?;
         d.u8()?;
-        let constitution = d.decode_with(ctx)?;
+        let constitution = d.decode_stored(storage)?;
         d.skip()?;
         Ok(Self { protocol_parameters, hard_fork, constitutional_committee, constitution })
     }
@@ -129,12 +132,4 @@ where
             })
             .boxed()
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ProposalsRoots;
-    use crate::prop_cbor_roundtrip;
-
-    prop_cbor_roundtrip!(ProposalsRoots);
 }

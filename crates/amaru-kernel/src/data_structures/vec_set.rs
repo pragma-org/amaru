@@ -20,7 +20,7 @@ use crate::cbor;
 
 /// A read-only set of unique values, held in ascending order in a `Vec`.
 ///
-/// The CBOR representation is an array, optionally tagged with 258 below protocol version 12. Its
+/// The CBOR representation is an array, optionally tagged with 258. Its
 /// order carries no information and is discarded on decoding. A repeated element is rejected.
 ///
 // NOTE: we use a 'Vec' internally rather than 'BTreeSet'
@@ -117,30 +117,28 @@ impl<T: Ord> AsRef<[T]> for VecSet<T> {
     }
 }
 
-impl<C, T> cbor::Encode<C> for VecSet<T>
+impl<T> cbor::Encode<cbor::Storage> for VecSet<T>
 where
-    C: cbor::HasProtocolVersion,
-    T: Ord + cbor::Encode<C>,
+    T: Ord + cbor::Encode<cbor::Storage>,
 {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
-        if ctx.protocol_version() >= crate::protocol_version::PROTOCOL_VERSION_12 {
-            e.tag(cbor::TAG_SET_258)?;
-        }
-        cbor::encode_variable_length_array(e, self.0.iter(), ctx)?;
+        cbor::encode_variable_length_array(e, self.0.iter(), storage)?;
         Ok(())
     }
 }
 
-impl<'b, C, T> cbor::Decode<'b, C> for VecSet<T>
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as pool owners in a registration certificate.
+/// - To decode data stored in the database: as pool owners in the pool parameters.
+impl<'b, C: cbor::HasDecodingContext, T> cbor::Decode<'b, C> for VecSet<T>
 where
     T: Ord + cbor::Decode<'b, C>,
 {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        // The set tag is optional below protocol version 12, and becomes mandatory at it.
         if d.datatype()? == cbor::Type::Tag {
             let expected_tag = cbor::TAG_SET_258;
             let found_tag = d.tag()?;
@@ -171,7 +169,7 @@ mod tests {
     use test_case::test_case;
 
     use super::VecSet;
-    use crate::{from_cbor_no_leftovers, to_cbor};
+    use crate::{BytesExt, ToStoredCbor};
 
     #[test_case("d9010283010203", &[1, 2, 3]; "a tagged set")]
     #[test_case("83010203", &[1, 2, 3]; "an untagged array")]
@@ -179,27 +177,26 @@ mod tests {
     #[test_case("83030102", &[1, 2, 3]; "elements out of order are ordered")]
     #[test_case("80", &[]; "the empty set")]
     fn decodes_into_ascending_order(input: &str, expected: &[u8]) {
-        let set: VecSet<u8> = from_cbor_no_leftovers(&hex::decode(input).unwrap()).unwrap();
+        let set: VecSet<u8> = hex::decode(input).unwrap().decode_versioned_default_no_leftovers().unwrap();
 
         assert_eq!(set.as_ref(), expected);
     }
 
-    /// Whatever shape it arrived in, a set is written as an ascending array in the compact form
-    /// used before protocol version 12.
+    /// Storage writes an untagged array in ascending order regardless of the input encoding.
     #[test_case("83030102"; "out of order")]
     #[test_case("9f030102ff"; "indefinite-length")]
     #[test_case("d9010283010203"; "already tagged and ordered")]
     fn re_encodes_as_an_ascending_compact_set(input: &str) {
-        let set: VecSet<u8> = from_cbor_no_leftovers(&hex::decode(input).unwrap()).unwrap();
+        let set: VecSet<u8> = hex::decode(input).unwrap().decode_versioned_default_no_leftovers().unwrap();
 
-        assert_eq!(hex::encode(to_cbor(&set)), "83010203");
+        assert_eq!(hex::encode(set.encode_stored_default()), "83010203");
     }
 
     #[test_case("830101"; "a repeated element")]
     #[test_case("d901028401010203"; "a repeated element in a tagged set")]
     #[test_case("d9010383010203"; "the wrong tag")]
     fn rejects(input: &str) {
-        assert!(from_cbor_no_leftovers::<VecSet<u8>>(&hex::decode(input).unwrap()).is_err());
+        assert!(hex::decode(input).unwrap().decode_versioned_default_no_leftovers::<VecSet<u8>>().is_err());
     }
 
     #[test]

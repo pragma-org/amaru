@@ -14,7 +14,9 @@
 
 use minicbor::{Decoder, decode::Error};
 
-use crate::{NonEmptyKeyValuePairs, ProposalId, Voter, VotingProcedure, cbor};
+#[cfg(any(test, feature = "test-utils"))]
+use crate::cbor::EncoderExt;
+use crate::{NonEmptyKeyValuePairs, ProposalId, ProtocolVersion, Voter, VotingProcedure, cbor, cbor::DecoderExt};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VotingProcedures(NonEmptyKeyValuePairs<Voter, NonEmptyKeyValuePairs<ProposalId, VotingProcedure>>);
@@ -28,21 +30,20 @@ impl IntoIterator for VotingProcedures {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for VotingProcedures {
-    fn decode(d: &mut Decoder<'b>, ctx: &mut C) -> Result<Self, Error> {
-        let voting_procedures =
-            NonEmptyKeyValuePairs::<Voter, NonEmptyKeyValuePairs<ProposalId, VotingProcedure>>::decode(d, ctx)?;
-        Ok(Self(voting_procedures))
+impl<'b> cbor::Decode<'b, ProtocolVersion> for VotingProcedures {
+    fn decode(d: &mut Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, Error> {
+        d.decode_versioned(version).map(Self)
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for VotingProcedures {
+#[cfg(any(test, feature = "test-utils"))]
+impl cbor::Encode<cbor::Storage> for VotingProcedures {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut minicbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
-        self.0.encode(e, ctx)
+        e.encode_stored(&self.0, storage)?.ok()
     }
 }
 

@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/// Generate a roundtrip property to assert that Cbor encoder and decoder for a given type can
-/// safely be called in sequence and yield the original input.
+/// Check that a CBOR round trip preserves the original value.
+/// The default context is `()`. Pass a protocol version or storage context after a semicolon.
 ///
 /// Requires:
 /// - proptest
@@ -28,26 +28,70 @@
 /// #
 /// # // Or with just the type when it implements `proptest::Arbitrary`:
 /// # prop_cbor_roundtrip!(MyType)
+/// #
+/// # // For a versioned type:
+/// # prop_cbor_roundtrip!(MyType; amaru_kernel::protocol_version::DEFAULT)
+/// #
+/// # // For a stored type:
+/// # prop_cbor_roundtrip!(MyType; amaru_kernel::cbor::Storage)
 /// # ```
 #[macro_export]
 macro_rules! prop_cbor_roundtrip {
-    ($title:ident, $ty:ty, $strategy:expr) => {
+    ($title:ident, $ty:ty, $strategy:expr; ()) => {
+        $crate::prop_cbor_roundtrip!(
+            @test $title, $ty, $strategy; ToCbor, encode, decode_no_leftovers
+        );
+    };
+
+    ($title:ident, $ty:ty, $strategy:expr; $context:expr) => {
+        $crate::prop_cbor_roundtrip!(
+            @test $title, $ty, $strategy; ToCborWith, encode_with, decode_with_no_leftovers, $context
+        );
+    };
+
+    (@test $title:ident, $ty:ty, $strategy:expr; $codec:ident, $encode:ident, $decode:ident $(, $context:expr)?) => {
         proptest::proptest! {
             #[test]
             fn $title(val in $strategy) {
-                let bytes = $crate::to_cbor(&val);
-                let decoded = $crate::from_cbor_no_leftovers::<$ty>(&bytes).map_err(|e| e.to_string());
+                use $crate::BytesExt as _;
+                let bytes = $crate::$codec::$encode(&val $(, &mut { $context })?);
+                let decoded: ::std::result::Result<$ty, _> =
+                    bytes.$decode($(&mut { $context })?).map_err(|e| e.to_string());
                 proptest::prop_assert_eq!(Ok(val), decoded, "bytes: {}", hex::encode(&bytes));
             }
         }
+    };
+
+    ($title:ident, $ty:ty, $strategy:expr) => {
+        $crate::prop_cbor_roundtrip!($title, $ty, $strategy; ());
+    };
+
+    ($ty:ty, $strategy:expr; $($context:tt)+) => {
+        $crate::prop_cbor_roundtrip!(prop_cbor_roundtrip, $ty, $strategy; $($context)+);
     };
 
     ($ty:ty, $strategy:expr) => {
         $crate::prop_cbor_roundtrip!(prop_cbor_roundtrip, $ty, $strategy);
     };
 
+    ($ty:ty; $($context:tt)+) => {
+        $crate::prop_cbor_roundtrip!(prop_cbor_roundtrip, $ty, proptest::prelude::any::<$ty>(); $($context)+);
+    };
+
     ($ty:ty) => {
         $crate::prop_cbor_roundtrip!(prop_cbor_roundtrip, $ty, proptest::prelude::any::<$ty>());
+    };
+}
+
+/// Check a storage round trip using a kernel type's default generator or a custom strategy.
+#[cfg(any(test, feature = "test-utils"))]
+#[macro_export]
+macro_rules! storage_roundtrip {
+    ($name:ident, $ty:ident) => {
+        $crate::storage_roundtrip!($name, $crate::$ty, proptest::prelude::any::<$crate::$ty>());
+    };
+    ($name:ident, $ty:ty, $strategy:expr) => {
+        $crate::prop_cbor_roundtrip!($name, $ty, $strategy; $crate::cbor::Storage);
     };
 }
 
@@ -87,8 +131,14 @@ macro_rules! hash {
 /// Like 'include_cbor!', but do not panic when failing to decode. Return a Result instead.
 #[macro_export]
 macro_rules! try_include_cbor {
+    ($filepath:expr, $protocol_version:expr) => {
+        $crate::BytesExt::decode_versioned_no_leftovers(
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/", $filepath,)).as_slice(),
+            &$protocol_version,
+        )
+    };
     ($filepath:expr) => {
-        $crate::cbor::decode(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/", $filepath,)))
+        $crate::try_include_cbor!($filepath, $crate::protocol_version::DEFAULT)
     };
 }
 
@@ -96,6 +146,9 @@ macro_rules! try_include_cbor {
 /// project's tests/data folder, relative to the project's Cargo.toml.
 #[macro_export]
 macro_rules! include_cbor {
+    ($filepath:expr, $protocol_version:expr) => {
+        $crate::try_include_cbor!($filepath, $protocol_version).expect(concat!("invalid cbor file: ", $filepath))
+    };
     ($filepath:expr) => {
         $crate::try_include_cbor!($filepath).expect(concat!("invalid cbor file: ", $filepath))
     };

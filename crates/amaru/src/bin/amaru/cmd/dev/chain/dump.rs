@@ -16,7 +16,7 @@ use std::fmt::Display;
 
 use amaru::lifecycle::{Runnable, RuntimeKind};
 use amaru_consensus::effects::find_best_candidate;
-use amaru_kernel::{HeaderHash, IsHeader, NetworkName, to_cbor, utils::string::ListToString};
+use amaru_kernel::{HeaderHash, IsHeader, NetworkName, ToStoredCbor, utils::string::ListToString};
 use amaru_observability::info;
 use amaru_ouroboros::{ChildTipsMode, DiagnosticChainStore, ReadChainStore};
 use amaru_stores::rocksdb::{RocksDbConfig, consensus::RocksDBStore};
@@ -70,12 +70,14 @@ async fn run(args: Args) -> anyhow::Result<()> {
 
     info!(cli::dev::chain::DUMP, db_chain = db_chain.to_string_lossy(), network);
 
-    let db = RocksDBStore::open_for_readonly(&RocksDbConfig::new(db_chain))?;
+    let config = RocksDbConfig::new(db_chain);
+    let db = RocksDBStore::open_for_readonly(&config)?;
 
     if args.headers {
         print_iterator(
             "headers",
-            db.load_headers().map(|header| (format!("\n{}", header.hash()), hex::encode(to_cbor(&header)))),
+            db.load_headers()
+                .map(|header| (format!("\n{}", header.hash()), hex::encode(header.encode_stored(&config.storage)))),
         );
     }
     if args.parents_children {
@@ -85,7 +87,10 @@ async fn run(args: Args) -> anyhow::Result<()> {
         );
     }
     if args.nonces {
-        print_iterator("nonces\n", db.load_nonces().map(|(hash, nonces)| (hash, hex::encode(to_cbor(&nonces)))));
+        print_iterator(
+            "nonces\n",
+            db.load_nonces().map(|(hash, nonces)| (hash, hex::encode(nonces.encode_stored(&config.storage)))),
+        );
     }
     if args.opcert_sequence_numbers {
         print_iterator(

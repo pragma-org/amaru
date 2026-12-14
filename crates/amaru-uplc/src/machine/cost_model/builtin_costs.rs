@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use crate::{
     builtin::DefaultFunction,
     machine::{
-        CostModel, ExBudget, Semantics,
+        ExBudget, Semantics,
         cost_model::{
             ParamName,
             cost_argument::CostArgument,
@@ -149,12 +149,6 @@ pub struct BuiltinCosts {
     pub verify_ecdsa_secp256k1_signature: Costing<ThreeArguments>,
     pub verify_ed25519_signature: Costing<ThreeArguments>,
     pub verify_schnorr_secp256k1_signature: Costing<ThreeArguments>,
-}
-
-impl Default for BuiltinCosts {
-    fn default() -> Self {
-        CostModel::v3().builtin_costs
-    }
 }
 
 fn cost<T>(costing: &Costing<T>, args: &[CostArgument<'_>]) -> ExBudget
@@ -1108,11 +1102,20 @@ impl BuiltinCosts {
 mod tests {
     use std::cell::Cell;
 
+    use amaru_kernel::{PROTOCOL_VERSION_11, PlutusVersion};
+
     use super::BuiltinCosts;
     use crate::{
         builtin::DefaultFunction,
-        machine::cost_model::cost_argument::{CostArgument, IntoMachineSize},
+        machine::{
+            CostModel,
+            cost_model::cost_argument::{CostArgument, IntoMachineSize},
+        },
     };
+
+    fn builtin_costs() -> BuiltinCosts {
+        CostModel::default_for(PlutusVersion::V3, PROTOCOL_VERSION_11).builtin_costs
+    }
 
     struct CountedMachineSize<'a> {
         calls: &'a Cell<u8>,
@@ -1136,7 +1139,7 @@ mod tests {
         let z = CountedMachineSize { calls: &z_calls, value: 3 };
         let args = [CostArgument::from(&x), CostArgument::from(&y), CostArgument::from(&z)];
 
-        BuiltinCosts::default().get_cost(DefaultFunction::WriteBits, args.as_slice());
+        builtin_costs().get_cost(DefaultFunction::WriteBits, args.as_slice());
 
         assert_eq!(x_calls.get(), 1);
         assert_eq!(y_calls.get(), 1);
@@ -1149,7 +1152,7 @@ mod tests {
         let argument = CountedMachineSize { calls: &calls, value: 42 };
         let args = [CostArgument::from(&argument)];
 
-        BuiltinCosts::default().get_cost(DefaultFunction::Blake2b_256, args.as_slice());
+        builtin_costs().get_cost(DefaultFunction::Blake2b_256, args.as_slice());
 
         // Memory is constant; CPU depends on X. The shared lazy argument must not be measured twice.
         assert_eq!(calls.get(), 1);
@@ -1162,7 +1165,7 @@ mod tests {
             std::array::from_fn(|index| CountedMachineSize { calls: &calls[index], value: index as i64 });
         let args = arguments.each_ref().map(CostArgument::from);
 
-        BuiltinCosts::default().get_cost(DefaultFunction::ChooseData, args.as_slice());
+        builtin_costs().get_cost(DefaultFunction::ChooseData, args.as_slice());
 
         assert!(calls.iter().all(|calls| calls.get() == 0));
     }
@@ -1179,7 +1182,7 @@ mod tests {
         let u = CountedMachineSize { calls: &u_calls, value: 4 };
         let args = [CostArgument::from(&x), CostArgument::from(&y), CostArgument::from(&z), CostArgument::from(&u)];
 
-        BuiltinCosts::default().get_cost(DefaultFunction::InsertCoin, args.as_slice());
+        builtin_costs().get_cost(DefaultFunction::InsertCoin, args.as_slice());
 
         assert_eq!(x_calls.get(), 0);
         assert_eq!(y_calls.get(), 0);

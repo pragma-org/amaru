@@ -14,7 +14,7 @@
 
 use serde::ser::SerializeStruct;
 
-use crate::{Bytes, HasScriptHash, Hash, Hasher, NativeScript, PlutusScript, cbor, size::SCRIPT};
+use crate::{Bytes, BytesExt, HasScriptHash, Hash, Hasher, NativeScript, PlutusScript, cbor, size::SCRIPT};
 
 // ------------------------------------------------------------------------ MemoizedScript
 
@@ -64,7 +64,10 @@ pub fn serialize_memoized_script<S: serde::ser::Serializer>(
     s.end()
 }
 
-impl<'b, C: crate::cbor::HasProtocolVersion> minicbor::Decode<'b, C> for MemoizedScript {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as a reference script in a transaction output.
+/// - To decode data stored in the database: as the reference script in a UTxO entry.
+impl<'b, C: crate::cbor::HasDecodingContext> minicbor::Decode<'b, C> for MemoizedScript {
     fn decode(d: &mut minicbor::Decoder<'b>, ctx: &mut C) -> Result<Self, minicbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(2)?;
@@ -79,7 +82,10 @@ impl<'b, C: crate::cbor::HasProtocolVersion> minicbor::Decode<'b, C> for Memoize
     }
 }
 
-impl<C: crate::cbor::HasProtocolVersion> minicbor::Encode<C> for MemoizedScript {
+/// This data type requires an [EncodingContext](crate::cbor::HasEncodingContext):
+/// - To encode data given a protocol version: to measure a reference script in a rebuilt output.
+/// - To encode data stored in the database: as a reference script in a UTxO entry.
+impl<C: crate::cbor::HasEncodingContext> minicbor::Encode<C> for MemoizedScript {
     fn encode<W: minicbor::encode::Write>(
         &self,
         e: &mut minicbor::Encoder<W>,
@@ -190,11 +196,25 @@ impl TryFrom<PlaceholderScript> for MemoizedScript {
     fn try_from(placeholder: PlaceholderScript) -> Result<Self, Self::Error> {
         Ok(match placeholder {
             PlaceholderScript::NativeScript(bytes) => MemoizedScript::NativeScript(
-                cbor::from_cbor(&bytes).ok_or_else(|| "invalid native script".to_string())?,
+                bytes.decode_stored(&cbor::Storage).map_err(|e| format!("invalid native script: {e}"))?,
             ),
             PlaceholderScript::PlutusV1(bytes) => MemoizedScript::PlutusV1Script(PlutusScript(bytes)),
             PlaceholderScript::PlutusV2(bytes) => MemoizedScript::PlutusV2Script(PlutusScript(bytes)),
             PlaceholderScript::PlutusV3(bytes) => MemoizedScript::PlutusV3Script(PlutusScript(bytes)),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MemoizedScript;
+    use crate::{deserialize_script, json};
+
+    #[test]
+    fn deserialize_native_script_with_chunked_key_hash() {
+        let bytes = [&[0x82, 0x00, 0x5f, 0x4e][..], &[0x11; 14], &[0x4e], &[0x22; 14], &[0xff]].concat();
+        let script = deserialize_script(json::json!({ "NativeScript": hex::encode(&bytes) })).unwrap().unwrap();
+        let MemoizedScript::NativeScript(native) = *script else { panic!("expected native script") };
+        assert_eq!(native.original_bytes(), bytes);
     }
 }

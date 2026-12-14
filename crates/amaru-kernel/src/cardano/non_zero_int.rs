@@ -43,8 +43,8 @@ impl From<&NonZeroInt> for i64 {
 }
 
 impl<'b, C> cbor::Decode<'b, C> for NonZeroInt {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        let n = d.decode_with(ctx)?;
+    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+        let n = d.decode()?;
 
         if n == 0 {
             return Err(cbor::decode::Error::message("decoding 0 as NonZeroInt"));
@@ -54,6 +54,7 @@ impl<'b, C> cbor::Decode<'b, C> for NonZeroInt {
     }
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 impl<C> cbor::Encode<C> for NonZeroInt {
     fn encode<W: cbor::encode::Write>(
         &self,

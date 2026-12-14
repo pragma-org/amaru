@@ -14,16 +14,13 @@
 
 use crate::{RedeemerTag, cbor};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize, cbor::Encode)]
-#[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct RedeemerKey {
-    #[n(0)]
     pub tag: RedeemerTag,
-    #[n(1)]
     pub index: u32,
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for RedeemerKey {
+impl<'b, C> cbor::Decode<'b, C> for RedeemerKey {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(2)?;

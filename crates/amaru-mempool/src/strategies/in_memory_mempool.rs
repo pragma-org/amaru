@@ -105,13 +105,13 @@ impl<Tx: HasTransactionId + HasEra + AsRef<[u8]>, State> InMemoryMempoolInner<Tx
         state: State,
         tx_origin: TxOrigin,
     ) -> Result<(TransactionId, MempoolSeqNo), TxRejectReason> {
-        let tx_size = tx.as_ref().len() as u32;
         let tx_id = tx.tx_id();
 
         if self.entries_by_id.contains_key(&tx_id) {
             return Err(TxRejectReason::Duplicate);
         }
 
+        let tx_size = tx.as_ref().len() as u32;
         if self.current_bytes.saturating_add(tx_size as u64) > config.max_bytes {
             return Err(TxRejectReason::MempoolFull);
         }
@@ -271,7 +271,7 @@ where
 mod tests {
     use std::{ops::Deref, slice, str::FromStr};
 
-    use amaru_kernel::{EraName, Hash, Hasher, Peer, Point, cbor, cbor as minicbor, size::TRANSACTION_BODY, to_cbor};
+    use amaru_kernel::{EraName, Hash, Hasher, Peer, Point, cbor, cbor as minicbor, size::TRANSACTION_BODY};
     use amaru_ouroboros_traits::TxRejectReason;
 
     use super::*;
@@ -403,7 +403,7 @@ mod tests {
 
     impl HasTransactionId for Tx {
         fn tx_id(&self) -> TransactionId {
-            TransactionId::new(Hasher::<{ TRANSACTION_BODY * 8 }>::hash(&to_cbor(self)))
+            TransactionId::new(Hasher::<{ TRANSACTION_BODY * 8 }>::hash(self.as_ref()))
         }
     }
 }

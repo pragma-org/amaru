@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 
+use amaru_kernel::cbor::Storage;
 pub use amaru_ledger::store::{
     StoreError,
     columns::{
@@ -34,13 +35,14 @@ pub const PREFIX: [u8; PREFIX_LEN] = *b"prop";
 
 /// Retrieve a single governance proposal.
 pub fn get<'a>(
+    storage: &Storage,
     db_get: impl Fn(&[u8]) -> Result<Option<DBPinnableSlice<'a>>, rocksdb::Error>,
     id: &Key,
 ) -> Result<Option<Row>, StoreError> {
     trace_span!(stores::ledger::proposals::GET).in_scope(|| {
         let key = as_key(&PREFIX, id);
         let bytes = db_get(&key);
-        bytes.map_err(|err| StoreError::Internal(err.into())).map(|opt| opt.map(|d| unsafe_decode::<Row>(&d)))
+        bytes.map_err(|err| StoreError::Internal(err.into())).map(|opt| opt.map(|d| unsafe_decode::<Row>(&d, storage)))
     })
 }
 
@@ -55,10 +57,14 @@ pub fn add<DB>(db: &Transaction<'_, DB>, rows: impl Iterator<Item = (Key, Value)
 }
 
 /// Remove an expired or enacted proposal and the votes that pertains to it.
-pub fn remove<DB, V>(db: &Transaction<'_, DB>, proposals: &BTreeMap<Key, V>) -> Result<(), StoreError> {
+pub fn remove<DB, V>(
+    storage: &Storage,
+    db: &Transaction<'_, DB>,
+    proposals: &BTreeMap<Key, V>,
+) -> Result<(), StoreError> {
     trace_span!(stores::ledger::proposals::REMOVE).in_scope(|| {
         for key in proposals.keys() {
-            votes::iter_by_proposal(db, key)?.try_for_each(|vote| votes::remove(db, vote))?;
+            votes::iter_by_proposal(storage, db, key)?.try_for_each(|vote| votes::remove(db, vote))?;
             db.delete(as_key(&PREFIX, key)).map_err(|err| StoreError::Internal(err.into()))?;
         }
 
@@ -131,7 +137,7 @@ mod tests {
             prop_assume!(!removed.is_empty());
 
             // Remove proposals and associated votes
-            DB.with_transaction(|ctx| proposals::remove(&ctx.db, &removed)).unwrap();
+            DB.with_transaction(|ctx| proposals::remove(&ctx.storage, &ctx.db, &removed)).unwrap();
 
             let mut votes_count_after = BTreeMap::new();
 
@@ -150,7 +156,7 @@ mod tests {
             DB.with_transaction(|ctx| {
                 for (proposal_id, proposal) in proposals {
                     prop_assert_eq!(
-                        proposals::get(|key| ctx.db.get_pinned(key), &proposal_id).unwrap(),
+                        proposals::get(&ctx.storage, |key| ctx.db.get_pinned(key), &proposal_id).unwrap(),
                         if removed.contains_key(&proposal_id) {
                             None
                         } else {

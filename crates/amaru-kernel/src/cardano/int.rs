@@ -16,25 +16,26 @@ use std::ops::Deref;
 
 use crate::cbor;
 
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    std::hash::Hash,
-    serde::Serialize,
-    serde::Deserialize,
-    cbor::Encode,
-    cbor::Decode,
-)]
-#[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
-#[cbor(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, std::hash::Hash, serde::Serialize, serde::Deserialize)]
 #[serde(into = "i128")]
 #[serde(try_from = "i128")]
-pub struct Int(#[n(0)] pub cbor::data::Int);
+pub struct Int(pub cbor::data::Int);
+
+impl<'b, C> cbor::Decode<'b, C> for Int {
+    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+        d.int().map(Self)
+    }
+}
+
+impl<C> cbor::Encode<C> for Int {
+    fn encode<W: cbor::encode::Write>(
+        &self,
+        e: &mut cbor::Encoder<W>,
+        _ctx: &mut C,
+    ) -> Result<(), cbor::encode::Error<W::Error>> {
+        e.int(self.0)?.ok()
+    }
+}
 
 impl Deref for Int {
     type Target = cbor::data::Int;

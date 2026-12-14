@@ -18,7 +18,11 @@ use std::{
 };
 
 use amaru::lifecycle::{Runnable, RuntimeKind};
-use amaru_kernel::{KesPeriod, OperationalCert, VerificationKey, cbor, protocol_version::PROTOCOL_VERSION_12};
+use amaru_kernel::{
+    KesPeriod, OperationalCert, ProtocolVersion, VerificationKey, cbor,
+    cbor::{DecoderExt, EncoderExt},
+    protocol_version::PROTOCOL_VERSION_12,
+};
 use amaru_ouroboros::{
     credentials::{ColdSigningKey, load_cold_signing_key},
     envelope::{HasEnvelope, ReadEnvelopeError, read_cbor_or_envelope, read_key_file},
@@ -115,8 +119,10 @@ fn issue_certificate(
         operational_cert_sigma: cold.sign(&message),
     };
     let mut encoder = cbor::Encoder::new(Vec::new());
-    let mut ctx = PROTOCOL_VERSION_12;
-    encoder.array(2)?.encode_with(&certificate, &mut ctx)?.encode_with(public, &mut ctx)?;
+    encoder
+        .array(2)?
+        .encode_versioned(&certificate, &PROTOCOL_VERSION_12)?
+        .encode_versioned(public, &PROTOCOL_VERSION_12)?;
     Ok((encoder.into_writer(), IssueCounter { next, cold: public }))
 }
 
@@ -184,9 +190,9 @@ impl HasEnvelope for KesVerificationKey {
     const ACCEPTED_TYPES: &'static [&'static str] = &["KesVerificationKey_ed25519_kes_2^6"];
 }
 
-impl<'d, C: cbor::HasProtocolVersion> cbor::Decode<'d, C> for KesVerificationKey {
-    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        Ok(Self(d.decode_with(ctx)?))
+impl<'d> cbor::Decode<'d, ProtocolVersion> for KesVerificationKey {
+    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
+        Ok(Self(d.decode_versioned(ctx)?))
     }
 }
 

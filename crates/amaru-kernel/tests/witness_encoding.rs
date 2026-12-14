@@ -14,7 +14,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use amaru_kernel::{ProtocolVersion, WitnessSet, cbor};
+use amaru_kernel::{BytesExt, ProtocolVersion, ToVersionedCbor, WitnessSet};
 use serde::Deserialize;
 
 const CORPUS_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/witness_encoding");
@@ -57,17 +57,13 @@ fn witness_encoding_corpus_matches_the_protocol_aware_encoder() {
         assert_eq!(case.class, if case.delta == 0 { "same" } else { "shrinking" });
 
         let protocol_version: ProtocolVersion = case.protocol_version.parse().expect("valid protocol version");
-        let mut decode_context = protocol_version;
         let witnesses: WitnessSet =
-            cbor::from_cbor_no_leftovers_with(&original, &mut decode_context).expect("decode original witness set");
+            original.decode_versioned_no_leftovers(&protocol_version).expect("decode original witness set");
 
-        let mut encode_context = protocol_version;
-        let encoded = cbor::to_cbor_with(&witnesses, &mut encode_context);
+        let encoded = witnesses.encode_versioned(&protocol_version);
         assert_eq!(encoded, compact, "compact encoding mismatch: {}", case.compact_path.display());
 
-        let mut compact_decode_context = protocol_version;
-        cbor::from_cbor_no_leftovers_with::<_, WitnessSet>(&compact, &mut compact_decode_context)
-            .expect("decode compact witness set");
+        compact.decode_versioned_no_leftovers::<WitnessSet>(&protocol_version).expect("decode compact witness set");
     }
 }
 

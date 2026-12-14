@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use amaru_kernel::{EraName, Header, NetworkPoint, NetworkTip, Point, cbor, to_cbor, utils::debug_bytes};
+use amaru_kernel::{EraName, Header, NetworkPoint, NetworkTip, Point, ToVersionedCbor, cbor, utils::debug_bytes};
 use amaru_pure_stage::DeserializerGuards;
 
 pub fn register_deserializers() -> DeserializerGuards {
@@ -67,7 +67,7 @@ impl std::fmt::Debug for HeaderContent {
 
 impl HeaderContent {
     pub fn new(header: &Header, era: EraName) -> Self {
-        Self { variant: era, byron_prefix: None, cbor: to_cbor(header) }
+        Self { variant: era, byron_prefix: None, cbor: header.encode_versioned(&header.body().protocol_version) }
     }
 
     pub fn with_bytes(bytes: Vec<u8>, variant: EraName) -> Self {
@@ -277,13 +277,15 @@ mod tests {
     }
 
     mod message {
+        use amaru_kernel::BytesExt;
+
         use super::*;
         prop_cbor_roundtrip!(Message, any_message());
 
         #[test]
         fn rejects_indefinite_length_array() {
-            assert!(matches!(cbor::from_cbor_no_leftovers::<Message>(&[0x81, 0x00]), Ok(Message::RequestNext(_))));
-            assert!(cbor::from_cbor_no_leftovers::<Message>(&[0x9f, 0x00, 0xff]).is_err());
+            assert!(matches!([0x81, 0x00].decode_no_leftovers::<Message>(), Ok(Message::RequestNext(_))));
+            assert!([0x9f, 0x00, 0xff].decode_no_leftovers::<Message>().is_err());
         }
     }
 

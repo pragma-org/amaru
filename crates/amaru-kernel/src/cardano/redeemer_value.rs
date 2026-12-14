@@ -14,16 +14,16 @@
 
 use crate::{ExUnits, MemoizedPlutusData, cbor};
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, cbor::Encode)]
-#[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RedeemerValue {
-    #[n(0)]
     pub data: MemoizedPlutusData,
-    #[n(1)]
     pub ex_units: ExUnits,
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for RedeemerValue {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the data and budget in a transaction's redeemer map.
+/// - To decode data stored in a Serde trace: as a map value in a saved witness set.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for RedeemerValue {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array_v12(d, ctx, 2, |d, ctx| {
             Ok(Self { data: d.decode_with(ctx)?, ex_units: d.decode_with(ctx)? })

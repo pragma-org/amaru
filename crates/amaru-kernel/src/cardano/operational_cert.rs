@@ -14,8 +14,11 @@
 
 use crate::{Ed25519Signature, KesPeriod, cardano::fixed_bytes::FixedBytes, cbor};
 
+/// This data type requires an [EncodingContext](crate::cbor::HasEncodingContext):
+/// - To encode data given a protocol version: as the issuer's certificate in a forged header.
+/// - To encode data stored in the database: as part of a header in the chain store.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, cbor::Encode)]
-#[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
+#[cbor(context_bound = "crate::cbor::HasEncodingContext")]
 pub struct OperationalCert {
     #[n(0)]
     // TODO: Should use kes::PublicKey
@@ -34,7 +37,10 @@ pub struct OperationalCert {
     pub operational_cert_sigma: Ed25519Signature,
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for OperationalCert {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the issuer's certificate in a peer's header.
+/// - To decode data stored in the database: as the operational certificate in a stored header.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for OperationalCert {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(4)?;

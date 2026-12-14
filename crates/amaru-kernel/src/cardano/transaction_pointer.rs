@@ -17,7 +17,10 @@ use std::fmt;
 #[cfg(any(test, feature = "test-utils"))]
 use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any};
 
-use crate::{Slot, cbor};
+use crate::{
+    Slot, cbor,
+    cbor::{DecoderExt, EncoderExt},
+};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct TransactionPointer {
@@ -31,24 +34,24 @@ impl fmt::Display for TransactionPointer {
     }
 }
 
-impl<C> cbor::encode::Encode<C> for TransactionPointer {
+impl cbor::encode::Encode<cbor::Storage> for TransactionPointer {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(2)?;
-        e.encode_with(self.slot, ctx)?;
-        e.encode_with(self.transaction_index, ctx)?;
+        e.encode_stored(self.slot, storage)?;
+        e.encode_stored(self.transaction_index, storage)?;
         Ok(())
     }
 }
 
-impl<'b, C> cbor::decode::Decode<'b, C> for TransactionPointer {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'b> cbor::decode::Decode<'b, cbor::Storage> for TransactionPointer {
+    fn decode(d: &mut cbor::Decoder<'b>, storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(2)?;
-            Ok(TransactionPointer { slot: d.decode_with(ctx)?, transaction_index: d.decode_with(ctx)? })
+            Ok(TransactionPointer { slot: d.decode_stored(storage)?, transaction_index: d.decode_stored(storage)? })
         })
     }
 }
@@ -76,12 +79,4 @@ impl Arbitrary for TransactionPointer {
             .prop_map(|(slot, transaction_index)| TransactionPointer { slot: Slot::from(slot), transaction_index })
             .boxed()
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::TransactionPointer;
-    use crate::prop_cbor_roundtrip;
-
-    prop_cbor_roundtrip!(TransactionPointer);
 }

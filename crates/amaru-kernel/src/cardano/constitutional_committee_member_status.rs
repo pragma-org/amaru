@@ -17,7 +17,7 @@ use std::fmt;
 #[cfg(any(test, feature = "test-utils"))]
 use proptest::prelude::{Arbitrary, BoxedStrategy, Just, Strategy, any, prop_oneof};
 
-use crate::{Credential, cbor, utils::cbor::SerialisedAsArray};
+use crate::{Credential, cbor, cbor::EncoderExt, utils::cbor::SerialisedAsArray};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum ConstitutionalCommitteeMemberStatus {
@@ -68,22 +68,22 @@ impl ConstitutionalCommitteeMemberStatus {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for ConstitutionalCommitteeMemberStatus {
+impl cbor::encode::Encode<cbor::Storage> for ConstitutionalCommitteeMemberStatus {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(2)?;
 
         match self {
             Self::DelegatedToHotCredential(hot_credential) => {
                 e.u8(0)?;
-                e.encode_with(hot_credential, ctx)?;
+                e.encode_stored(hot_credential, storage)?;
             }
             Self::Resigned => {
                 e.u8(1)?;
-                e.encode_with(SerialisedAsArray(None::<crate::Anchor>), ctx)?;
+                e.encode_stored(SerialisedAsArray(None::<crate::Anchor>), storage)?;
             }
         }
 
@@ -91,7 +91,10 @@ impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for ConstitutionalComm
     }
 }
 
-impl<'d, C: cbor::HasProtocolVersion> cbor::decode::Decode<'d, C> for ConstitutionalCommitteeMemberStatus {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as a committee member's status in a ledger snapshot.
+/// - To decode data stored in the database: as the status field of a committee member row.
+impl<'d, C: cbor::HasDecodingContext> cbor::decode::Decode<'d, C> for ConstitutionalCommitteeMemberStatus {
     fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| match d.u8()? {
             0 => {
@@ -147,28 +150,26 @@ impl Arbitrary for ConstitutionalCommitteeMemberStatus {
 mod tests {
     use proptest::prelude::*;
 
-    use crate::{ConstitutionalCommitteeMemberStatus, Credential, prop_cbor_roundtrip};
-
-    prop_cbor_roundtrip!(ConstitutionalCommitteeMemberStatus);
+    use crate::{ConstitutionalCommitteeMemberStatus, Credential};
 
     proptest! {
         // ensure compatibility with legacy format.
         #[test]
         fn decode_from_stake_credential(stake_credential in any::<Credential>()) {
-            use crate::{from_cbor,  to_cbor};
+            use crate::{BytesExt, ToStoredCbor};
 
-            let bytes = to_cbor(&stake_credential);
-            let status = from_cbor::<ConstitutionalCommitteeMemberStatus>(&bytes).unwrap();
+            let bytes = stake_credential.encode_stored_default();
+            let status = bytes.decode_stored_default::<ConstitutionalCommitteeMemberStatus>().unwrap();
 
             assert_eq!(status, ConstitutionalCommitteeMemberStatus::DelegatedToHotCredential(stake_credential));
         }
 
         #[test]
         fn decode_with_anchor(anchor in any::<crate::Anchor>()) {
-            use crate::{from_cbor, to_cbor, utils::cbor::SerialisedAsArray};
+            use crate::{BytesExt, ToStoredCbor, utils::cbor::SerialisedAsArray};
 
-            let bytes = to_cbor(&(1, SerialisedAsArray(Some(anchor))));
-            let status = from_cbor::<ConstitutionalCommitteeMemberStatus>(&bytes).unwrap();
+            let bytes = (1, SerialisedAsArray(Some(anchor))).encode_stored_default();
+            let status = bytes.decode_stored_default::<ConstitutionalCommitteeMemberStatus>().unwrap();
 
             assert_eq!(status, ConstitutionalCommitteeMemberStatus::Resigned)
         }

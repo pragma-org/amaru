@@ -1124,8 +1124,8 @@ mod cmp_tip_unit_tests {
     use std::cmp::Ordering;
 
     use amaru_kernel::{
-        Bytes, Hasher, Header, HeaderBody, HeaderHash, IsHeader, KesPeriod, OperationalCert, ProtocolVersion, VrfCert,
-        cardano::fixed_bytes::FixedBytes, size::BLOCK_BODY, to_cbor, vrf,
+        Bytes, Hasher, Header, HeaderBody, HeaderHash, IsHeader, KesPeriod, OperationalCert, ProtocolVersion,
+        ToVersionedCbor, VrfCert, cardano::fixed_bytes::FixedBytes, size::BLOCK_BODY, vrf,
     };
 
     fn make_test_header(
@@ -1135,7 +1135,7 @@ mod cmp_tip_unit_tests {
         op_cert_seq: u64,
         vrf: &[u8],
     ) -> Header {
-        let block_hash = Hasher::<{ BLOCK_BODY * 8 }>::hash(&to_cbor(&vec![block_number, slot]));
+        let block_hash = Hasher::<{ BLOCK_BODY * 8 }>::hash(&vec![block_number, slot].encode_versioned_default());
         Header::new(
             HeaderBody {
                 block_number,

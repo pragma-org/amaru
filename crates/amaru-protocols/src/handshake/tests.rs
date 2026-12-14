@@ -14,7 +14,7 @@
 
 use std::{collections::BTreeMap, net::SocketAddr, sync::Arc, time::Duration};
 
-use amaru_kernel::{NetworkMagic, NonEmptyBytes, Peer, cbor};
+use amaru_kernel::{BytesExt, NetworkMagic, NonEmptyBytes, Peer};
 use amaru_network::connection::TokioConnections;
 use amaru_ouroboros::ConnectionsResource;
 use amaru_ouroboros_traits::ConnectionProvider;
@@ -273,7 +273,7 @@ async fn haskell_ping_handshake_negotiates_over_tcp() {
     let agreed = VersionData::new(magic, true, PeerSharing::Disabled, false);
     assert_eq!(stage_result, Some(handshake::HandshakeResult::Accepted(VersionNumber::V15, agreed.clone())));
 
-    let message: Message = cbor::from_cbor_no_leftovers(&payload).expect("accept message");
+    let message: Message = payload.decode_no_leftovers().expect("accept message");
     assert_eq!(message, Message::Accept(Accept(VersionNumber::V15, agreed)));
 }
 

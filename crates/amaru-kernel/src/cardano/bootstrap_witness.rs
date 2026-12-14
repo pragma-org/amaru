@@ -12,33 +12,38 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Bytes, ChainCode, Ed25519Signature, VerificationKey, cbor};
+use crate::{
+    Bytes, ChainCode, Ed25519Signature, ProtocolVersion, VerificationKey, cbor,
+    cbor::{DecoderExt, EncoderExt},
+};
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, cbor::Encode)]
-#[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BootstrapWitness {
-    #[n(0)]
     pub public_key: VerificationKey,
-
-    #[n(1)]
     pub signature: Ed25519Signature,
-
-    #[n(2)]
     pub chain_code: ChainCode,
-
-    #[n(3)]
     pub attributes: Bytes,
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for BootstrapWitness {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl cbor::Encode<ProtocolVersion> for BootstrapWitness {
+    fn encode<W: cbor::encode::Write>(
+        &self,
+        e: &mut cbor::Encoder<W>,
+        version: &mut ProtocolVersion,
+    ) -> Result<(), cbor::encode::Error<W::Error>> {
+        e.encode_versioned((&self.public_key, &self.signature, &self.chain_code, &self.attributes), version)?.ok()
+    }
+}
+
+impl<'b> cbor::Decode<'b, ProtocolVersion> for BootstrapWitness {
+    fn decode(d: &mut cbor::Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(4)?;
             Ok(Self {
-                public_key: d.decode_with(ctx)?,
-                signature: d.decode_with(ctx)?,
-                chain_code: d.decode_with(ctx)?,
-                attributes: d.decode_with(ctx)?,
+                public_key: d.decode_versioned(version)?,
+                signature: d.decode_versioned(version)?,
+                chain_code: d.decode_versioned(version)?,
+                attributes: d.decode_versioned(version)?,
             })
         })
     }
@@ -49,11 +54,11 @@ mod tests {
     use test_case::test_case;
 
     use super::*;
-    use crate::{ByronAddress, Hash, from_cbor_no_leftovers, hash, include_cbor, to_cbor};
+    use crate::{ByronAddress, BytesExt, Hash, ToVersionedCbor, hash, include_cbor};
 
     macro_rules! fixture {
         ($hash:literal) => {
-            (include_cbor!(concat!("bootstrap_witnesses/", $hash, ".cbor")), hash!($hash))
+            (include_cbor!(concat!("bootstrap_witnesses/", $hash, ".cbor"), crate::PROTOCOL_VERSION_11), hash!($hash))
         };
     }
 
@@ -71,11 +76,14 @@ mod tests {
         let (witness, _): (BootstrapWitness, Hash<28>) =
             fixture!("232b6238656c07529e08b152f669507e58e2cb7491d0b586d9dbe425");
 
-        let mut bytes = to_cbor(&witness);
+        let mut bytes = witness.encode_versioned_default();
         assert_eq!(bytes[0], 0x84, "the witness encodes as a four-element array");
         bytes[0] = 0x85;
         bytes.push(0x00);
 
-        assert!(from_cbor_no_leftovers::<BootstrapWitness>(&bytes).is_err(), "a fifth element must be rejected");
+        assert!(
+            bytes.decode_versioned_default_no_leftovers::<BootstrapWitness>().is_err(),
+            "a fifth element must be rejected"
+        );
     }
 }

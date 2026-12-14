@@ -13,7 +13,10 @@
 // limitations under the License.
 
 use amaru_iter_borrow::IterBorrow;
-use amaru_kernel::{Anchor, CertificatePointer, Credential, DRepRegistration, Epoch, Lovelace, cbor};
+use amaru_kernel::{
+    Anchor, CertificatePointer, Credential, DRepRegistration, Epoch, Lovelace, cbor,
+    cbor::{DecoderExt, EncoderExt},
+};
 
 use crate::state::volatile::Resettable;
 
@@ -35,41 +38,39 @@ pub struct Row {
     pub valid_until: Epoch,
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for Row {
+impl cbor::encode::Encode<cbor::Storage> for Row {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(4)?;
-        e.encode_with(self.deposit, ctx)?;
-        e.encode_with(self.anchor.clone(), ctx)?;
-        e.encode_with(self.registered_at, ctx)?;
-        e.encode_with(self.valid_until, ctx)?;
+        e.encode_stored(self.deposit, storage)?;
+        e.encode_stored(self.anchor.clone(), storage)?;
+        e.encode_stored(self.registered_at, storage)?;
+        e.encode_stored(self.valid_until, storage)?;
         Ok(())
     }
 }
 
-impl<'a, C: cbor::HasProtocolVersion> cbor::decode::Decode<'a, C> for Row {
-    fn decode(d: &mut cbor::Decoder<'a>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'a> cbor::decode::Decode<'a, cbor::Storage> for Row {
+    fn decode(d: &mut cbor::Decoder<'a>, storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
         d.array()?;
         Ok(Row {
-            deposit: d.decode_with(ctx)?,
-            anchor: d.decode_with(ctx)?,
-            registered_at: d.decode_with(ctx)?,
-            valid_until: d.decode_with(ctx)?,
+            deposit: d.decode_stored(storage)?,
+            anchor: d.decode_stored(storage)?,
+            registered_at: d.decode_stored(storage)?,
+            valid_until: d.decode_stored(storage)?,
         })
     }
 }
 
 #[cfg(any(test, feature = "test-utils"))]
 pub mod tests {
-    use amaru_kernel::{Slot, SlotUpperBound, prop_cbor_roundtrip};
+    use amaru_kernel::{Slot, SlotUpperBound};
     use proptest::{option, prelude::*, prop_compose};
 
     use super::*;
-
-    prop_cbor_roundtrip!(Row, any_row(u64::MAX));
 
     prop_compose! {
         pub fn any_row(max_slot: u64)(

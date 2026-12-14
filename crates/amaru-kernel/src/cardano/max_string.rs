@@ -14,7 +14,7 @@
 
 use std::{fmt::Display, ops::Deref, str::FromStr};
 
-use crate::{cbor, cbor::HasProtocolVersion, utils::cbor::decode_string_v12};
+use crate::{cbor, cbor::HasDecodingContext, utils::cbor::decode_string_v12};
 
 pub type MaxString128 = MaxString<128>;
 
@@ -65,7 +65,10 @@ impl<const MAX: usize> FromStr for MaxString<MAX> {
     }
 }
 
-impl<'b, C: HasProtocolVersion, const MAX: usize> cbor::Decode<'b, C> for MaxString<MAX> {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the anchor URL in a transaction's proposal.
+/// - To decode data stored in the database: as the anchor URL in a stored proposal.
+impl<'b, C: HasDecodingContext, const MAX: usize> cbor::Decode<'b, C> for MaxString<MAX> {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let text = decode_string_v12(d, ctx)?;
         if text.len() > MAX {

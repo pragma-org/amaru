@@ -16,7 +16,7 @@ use std::{fmt, str::FromStr};
 
 use minicbor::{Decode, Encode};
 
-use crate::{AsShelley, Credential, HasOwnership, Network, PROTOCOL_VERSION_9, cbor, hash, size};
+use crate::{AsShelley, Credential, HasOwnership, Network, cbor, hash, size};
 
 pub mod byron;
 pub use byron::ByronAddress;
@@ -33,7 +33,7 @@ pub use stake_reference::StakeReference;
 mod address_type;
 pub use address_type::AddressType;
 
-use crate::cbor::HasProtocolVersion;
+use crate::cbor::HasDecodingContext;
 
 #[derive(Debug, Clone, PartialEq, Eq, std::hash::Hash)]
 pub enum Address {
@@ -41,14 +41,17 @@ pub enum Address {
     Shelley(ShelleyAddress),
 }
 
-impl<'b, Ctx: HasProtocolVersion> Decode<'b, Ctx> for Address {
-    fn decode(d: &mut minicbor::Decoder<'_>, ctx: &mut Ctx) -> Result<Self, minicbor::decode::Error> {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the recipient address in a transaction output.
+/// - To decode data stored in the database: as the address in a UTxO entry.
+impl<'b, C: HasDecodingContext> Decode<'b, C> for Address {
+    fn decode(d: &mut minicbor::Decoder<'_>, ctx: &mut C) -> Result<Self, minicbor::decode::Error> {
         let bytes = cbor::decode_bytes_v12(d, ctx)?;
         let address = Self::from_bytes(&bytes).ok_or(minicbor::decode::Error::message("Invalid address"))?;
 
         // Conformance: from protocol version 9, the Haskell node reads the pointer of an address with `decodePtr`
         // and rejects any byte after it. Before, it accepted both, so `from_bytes` stays lenient for older data.
-        if ctx.protocol_version() >= PROTOCOL_VERSION_9
+        if ctx.requires_strict_address_pointer()
             && address.has_pointer()
             && AddressPointer::parse_strict(&bytes[1 + size::CREDENTIAL..]).is_none()
         {
@@ -59,7 +62,10 @@ impl<'b, Ctx: HasProtocolVersion> Decode<'b, Ctx> for Address {
     }
 }
 
-impl<C> Encode<C> for Address {
+/// This data type requires an [EncodingContext](crate::cbor::HasEncodingContext):
+/// - To encode data given a protocol version: as the address when measuring an output rebuilt from a snapshot.
+/// - To encode data stored in the database: as the address in a UTxO entry.
+impl<C: cbor::HasEncodingContext> Encode<C> for Address {
     fn encode<W: minicbor::encode::Write>(
         &self,
         e: &mut minicbor::Encoder<W>,
@@ -251,16 +257,38 @@ parse_shelley_fn!(parse_type_7, ScriptHash);
 // type 8 (1000) are Byron addresses
 fn parse_type_8(header: u8, payload: &[u8]) -> Option<Address> {
     let vec = [&[header], payload].concat();
-    let inner = cbor::from_cbor_no_leftovers(&vec).ok()?;
-    Some(Address::Byron(inner))
+    ByronAddress::from_bytes(&vec).map(Address::Byron)
 }
 
 #[cfg(test)]
 mod tests {
     use test_case::test_case;
 
-    use super::*;
-    use crate::{PROTOCOL_VERSION_8, PROTOCOL_VERSION_10, ProtocolVersion};
+    use super::{
+        byron::fixtures::{TEST_VECTORS, address_with_indefinite_payload},
+        *,
+    };
+    use crate::{BytesExt, PROTOCOL_VERSION_8, PROTOCOL_VERSION_10, ProtocolVersion, ToStoredCbor, protocol_version};
+
+    #[test]
+    fn roundtrip_byron_address() {
+        for vector in TEST_VECTORS {
+            let bytes = base58::FromBase58::from_base58(vector).unwrap();
+            let address = Address::Byron(ByronAddress::from_bytes(&bytes).unwrap());
+            let wrapped = <&cbor::bytes::ByteSlice>::from(bytes.as_slice()).encode_stored_default();
+            assert_eq!(address.encode_stored_default(), wrapped);
+            assert_eq!(wrapped.decode_stored_default_no_leftovers::<Address>().unwrap(), address);
+            assert_eq!(wrapped.decode_versioned_no_leftovers::<Address>(&protocol_version::DEFAULT).unwrap(), address);
+        }
+    }
+
+    #[test]
+    fn reject_byron_address_with_indefinite_payload() {
+        let lenient = address_with_indefinite_payload();
+        let wrapped = <&cbor::bytes::ByteSlice>::from(lenient.as_slice()).encode_stored_default();
+        assert!(wrapped.decode_versioned_no_leftovers::<Address>(&protocol_version::DEFAULT).is_err());
+        assert!(wrapped.decode_stored_default_no_leftovers::<Address>().is_err());
+    }
 
     /// A testnet pointer address, as the CBOR byte string of a transaction output.
     fn pointer_address(pointer: &[u8]) -> Vec<u8> {
@@ -280,7 +308,7 @@ mod tests {
     #[test_case(PROTOCOL_VERSION_10, &[0x90, 0x80, 0x80, 0x80, 0x00, 0x02, 0x03] => false ; "slot above 32 bits from v9")]
     #[test_case(PROTOCOL_VERSION_10, &[0x01, 0x84, 0x80, 0x00, 0x03] => false       ; "transaction index above 16 bits from v9")]
     #[test_case(PROTOCOL_VERSION_10, &[0x01, 0x02, 0x84, 0x80, 0x00] => false       ; "certificate index above 16 bits from v9")]
-    fn decode_pointer_address(mut version: ProtocolVersion, pointer: &[u8]) -> bool {
-        cbor::from_cbor_no_leftovers_with::<_, Address>(&pointer_address(pointer), &mut version).is_ok()
+    fn decode_pointer_address(version: ProtocolVersion, pointer: &[u8]) -> bool {
+        pointer_address(pointer).decode_versioned_no_leftovers::<Address>(&version).is_ok()
     }
 }

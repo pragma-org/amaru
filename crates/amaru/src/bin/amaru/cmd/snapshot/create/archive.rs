@@ -158,8 +158,8 @@ mod tests {
 
     use amaru::bootstrap::validate_publishable_snapshot_archive;
     use amaru_kernel::{
-        Epoch, Header, IsHeader, PREPROD_ERA_HISTORY, cardano::network_block::make_encoded_block,
-        extract_block_header_cbor, from_cbor, make_header,
+        BytesExt, Epoch, EraHistory, Header, IsHeader, cardano::network_block::make_encoded_block,
+        extract_block_header_cbor, make_header,
     };
     use tar::Archive;
     use tempfile::TempDir;
@@ -175,8 +175,8 @@ mod tests {
         fs::write(source.join("state"), b"state").unwrap();
         fs::write(source.join("tables"), b"utxo").unwrap();
         fs::write(source.join("meta"), b"meta").unwrap();
-        let block = make_encoded_block(&make_header(1, 42, None), &PREPROD_ERA_HISTORY).to_vec();
-        let header: Header = from_cbor(extract_block_header_cbor(&block).unwrap()).unwrap();
+        let block = make_encoded_block(&make_header(1, 42, None), &EraHistory::default()).to_vec();
+        let header: Header = extract_block_header_cbor(&block).unwrap().decode_stored_default().unwrap();
         let target =
             EpochTarget { epoch: Epoch::from(1), slot: header.slot(), hash: header.hash(), parent_point: None };
         let archive_path = temp_dir.path().join("snapshot.tar.zst");

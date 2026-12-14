@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 
 use amaru_kernel::{
-    Hash, Header, HeaderHash, IsHeader, NetworkPoint, NetworkTip, Point, PoolId, RawBlock, Slot, from_cbor, size,
+    BytesExt, Hash, Header, HeaderHash, IsHeader, NetworkPoint, NetworkTip, Point, PoolId, RawBlock, Slot, size,
     size::HEADER,
 };
 use amaru_ouroboros_traits::{BaseReadChainStore, Nonces, StoreError, block_addressed_by, header_addressed_by};
@@ -39,7 +39,7 @@ where
             .get_pinned(&prefix, ReadOptions::default())
             .ok()
             .flatten()
-            .and_then(|bytes| from_cbor(bytes.as_ref()))
+            .and_then(|bytes| bytes.decode_stored_no_leftovers(&self.storage).ok())
             .map(|header| header_addressed_by(header, hash))
     }
 
@@ -49,7 +49,7 @@ where
         let mut results = self.db.multi_get(&[&prefix[..head_len], &prefix], ReadOptions::default()).into_iter();
         let header = results
             .next()
-            .and_then(|bytes| from_cbor(bytes.ok()??.as_ref()))
+            .and_then(|bytes| bytes.ok()??.decode_stored_no_leftovers(&self.storage).ok())
             .map(|header| header_addressed_by(header, hash));
         let validity = results.next().and_then(|bytes| {
             let bytes = bytes.ok()??;
@@ -78,7 +78,7 @@ where
             .get_pinned(&ANCHOR_PREFIX, ReadOptions::default())
             .ok()
             .flatten()
-            .and_then(|bytes| from_cbor::<NetworkTip>(bytes.as_ref()).map(Point::from))
+            .and_then(|bytes| bytes.decode_stored_no_leftovers::<NetworkTip>(&self.storage).ok().map(Point::from))
             .unwrap_or(Point::Origin)
     }
 
@@ -87,7 +87,7 @@ where
             .get_pinned(&BEST_CHAIN_PREFIX, ReadOptions::default())
             .ok()
             .flatten()
-            .and_then(|bytes| from_cbor::<NetworkTip>(bytes.as_ref()).map(Point::from))
+            .and_then(|bytes| bytes.decode_stored_no_leftovers::<NetworkTip>(&self.storage).ok().map(Point::from))
             .unwrap_or(Point::Origin)
     }
 
@@ -100,7 +100,9 @@ where
                     .get_pinned(&[&CHAIN_PREFIX[..], &slot[..]].concat(), ReadOptions::default())
                     .ok()
                     .flatten()
-                    .and_then(|bytes| from_cbor::<NetworkTip>(bytes.as_ref()).map(Point::from))
+                    .and_then(|bytes| {
+                        bytes.decode_stored_no_leftovers::<NetworkTip>(&self.storage).ok().map(Point::from)
+                    })
                     .is_some_and(|stored| stored.hash() == hash)
             }
         }
@@ -115,7 +117,7 @@ where
                 let mut iter = self.db.iterator_opt(IteratorMode::From(&prefix, rocksdb::Direction::Forward), readopts);
                 iter.next()
                     .and_then(|kv| kv.ok())
-                    .and_then(|(_k, v)| from_cbor::<NetworkTip>(v.as_ref()).map(Point::from))
+                    .and_then(|(_k, v)| v.decode_stored_no_leftovers::<NetworkTip>(&self.storage).ok().map(Point::from))
             }
             Point::Specific(_, hash, _) => self.get_children(hash).into_iter().find_map(|child| {
                 let header = self.load_header(&child)?;
@@ -142,7 +144,7 @@ where
             .ok()
             .flatten()
             .as_deref()
-            .and_then(from_cbor)
+            .and_then(|bytes| bytes.decode_stored_no_leftovers(&self.storage).ok())
     }
 
     /// Return the latest opcert sequence number for the given pool id, and header we wish to validate.
@@ -173,7 +175,7 @@ where
                     break;
                 }
                 floor = floor.min(slot);
-                if let Some(sequence_number) = from_cbor(&value) {
+                if let Ok(sequence_number) = value.decode_stored_no_leftovers(&self.storage) {
                     candidates.insert(hash, sequence_number);
                 }
             }
@@ -211,7 +213,7 @@ where
             if let Some(header) = self.load_header(&hash)
                 && self.is_on_best_chain(header.point().into())
             {
-                return Ok(from_cbor(&value));
+                return Ok(value.decode_stored_no_leftovers(&self.storage).ok());
             }
         }
         Ok(None)
