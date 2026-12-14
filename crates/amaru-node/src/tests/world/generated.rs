@@ -222,6 +222,14 @@ impl SyncRun {
         spawn_node(config, self.connections(), &self.handle, false)
     }
 
+    pub(super) fn spawn_node_graph(&self, config: NodeTestConfig) -> SimulationRunning {
+        self.spawn_live(0, config)
+    }
+
+    pub(super) fn provider(&self) -> Arc<WorldConnectionProvider> {
+        self.provider.clone()
+    }
+
     pub(super) fn spawn_injector(
         &self,
         store: Arc<InMemoryChainStore>,

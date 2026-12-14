@@ -64,6 +64,8 @@ pub struct NodeTestConfig {
     pub connections: ConnectionsResource,
     pub chain_length: usize,
     pub upstream_peers: Vec<Peer>,
+    /// `--peer` entries that are host or SRV names rather than literal sockets.
+    pub upstream_names: Vec<String>,
     pub listen_address: String,
     pub mailbox_size: usize,
     pub trace_buffer: Arc<Mutex<TraceBuffer>>,
@@ -112,6 +114,7 @@ impl Debug for NodeTestConfig {
         f.debug_struct("NodeTestConfig")
             .field("chain_length", &self.chain_length)
             .field("upstream_peers", &self.upstream_peers)
+            .field("upstream_names", &self.upstream_names)
             .field("listen_address", &self.listen_address)
             .field("mailbox_size", &self.mailbox_size)
             .field("seed", &self.seed)
@@ -148,6 +151,7 @@ impl Default for NodeTestConfig {
             connections: Arc::new(InMemoryConnectionProvider::default()),
             chain_length: 10,
             upstream_peers: vec![Peer::for_test(3001)],
+            upstream_names: Vec::new(),
             listen_address: "127.0.0.1:3000".to_string(),
             mailbox_size: DEFAULT_MAILBOX_SIZE,
             trace_buffer: Arc::new(Mutex::new(TraceBuffer::default())),
@@ -312,6 +316,12 @@ impl NodeTestConfig {
         self
     }
 
+    /// Add a host (`name:port`) or SRV (`name`) static peer.
+    pub fn with_upstream_name(mut self, name: impl Into<String>) -> Self {
+        self.upstream_names.push(name.into());
+        self
+    }
+
     pub fn with_actions(mut self, actions: Vec<Action>) -> Self {
         self.actions = actions;
         self
@@ -422,7 +432,12 @@ impl NodeTestConfig {
         }
 
         let mut config = Config {
-            upstream_peers: self.upstream_peers.iter().map(ToString::to_string).collect(),
+            upstream_peers: self
+                .upstream_peers
+                .iter()
+                .map(ToString::to_string)
+                .chain(self.upstream_names.iter().cloned())
+                .collect(),
             network_magic: self.network_name.to_network_magic(),
             ..Default::default()
         };
