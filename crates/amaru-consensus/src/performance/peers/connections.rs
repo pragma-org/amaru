@@ -20,7 +20,7 @@
 
 use std::{collections::BTreeSet, net::SocketAddr, time::Duration};
 
-use amaru_kernel::Peer;
+use amaru_kernel::{Peer, PeerCandidate};
 use amaru_ouroboros::{CloseReason, ConnectionId, ConnectionRecord, MiniProtocolUse, ObservedAt, RemoteProtocol};
 use amaru_pure_stage::Instant;
 
@@ -92,11 +92,11 @@ fn roll_share_window(entry: &mut ShareRequests, at: ObservedAt) {
 
 impl PeerPerformance {
     pub fn record_connection_established(&mut self, conn: ConnectionRecord, at: ObservedAt) {
-        let peer = conn.peer;
+        let peer = PeerCandidate::from(conn.peer);
         let advertisable = conn.advertisable;
         self.connections.insert(conn.conn_id, LiveConnection { record: conn, use_applied_at: None });
-        self.record_advertisability(peer, advertisable, instant_of(at));
-        self.note_activity(peer, instant_of(at));
+        self.record_advertisability(&peer, advertisable, instant_of(at));
+        self.note_activity(&peer, instant_of(at));
         self.bump_generation();
     }
 
@@ -104,36 +104,42 @@ impl PeerPerformance {
     ///
     /// A close for an unknown id, or for a different peer than the one stored under that id,
     /// changes nothing. The last remaining bearer clears claims.
-    pub fn record_connection_closed(&mut self, peer: Peer, conn_id: ConnectionId, reason: CloseReason, at: ObservedAt) {
+    pub fn record_connection_closed(
+        &mut self,
+        peer: &PeerCandidate,
+        conn_id: ConnectionId,
+        reason: CloseReason,
+        at: ObservedAt,
+    ) {
         let Some(live) = self.connections.get(&conn_id) else {
             return;
         };
-        if live.record.peer != peer {
+        if &PeerCandidate::from(live.record.peer) != peer {
             return;
         }
         // Captured before the mark is dropped with the bearer. The next view would otherwise
         // look like an ordinary close, and selection would dial the peer again immediately.
-        let uninteresting = self.uninteresting.get(&peer).is_some_and(|mark| mark.conn_id == conn_id);
+        let uninteresting = self.uninteresting.get(peer).is_some_and(|mark| mark.conn_id == conn_id);
         self.connections.remove(&conn_id);
-        self.last_close.insert(peer, CloseRecord { conn_id, reason, at, uninteresting });
+        self.last_close.insert(peer.clone(), CloseRecord { conn_id, reason, at, uninteresting });
         self.note_activity(peer, instant_of(at));
-        let still_live = self.connections.values().any(|live| live.record.peer == peer);
+        let still_live = self.connections.values().any(|live| &PeerCandidate::from(live.record.peer) == peer);
         if !still_live {
-            self.clear_availability(&peer);
+            self.clear_availability(peer);
         }
         self.drop_uninteresting_if_bearer_gone(peer);
         self.bump_generation();
     }
 
-    pub fn record_connect_failed(&mut self, peer: Peer, at: ObservedAt) {
-        self.last_connect_failure.insert(peer, at);
+    pub fn record_connect_failed(&mut self, peer: &PeerCandidate, at: ObservedAt) {
+        self.last_connect_failure.insert(peer.clone(), at);
         // `record_connection_failure` bumps the generation.
         self.record_connection_failure(peer, instant_of(at));
     }
 
     pub fn record_local_use_applied(
         &mut self,
-        peer: Peer,
+        peer: &PeerCandidate,
         conn_id: ConnectionId,
         local_use: MiniProtocolUse,
         at: ObservedAt,
@@ -141,7 +147,7 @@ impl PeerPerformance {
         let Some(live) = self.connections.get_mut(&conn_id) else {
             return;
         };
-        if live.record.peer != peer {
+        if &PeerCandidate::from(live.record.peer) != peer {
             return;
         }
         live.record.local_use = local_use;
@@ -173,14 +179,14 @@ impl PeerPerformance {
     /// the generation.
     pub fn record_remote_use(
         &mut self,
-        peer: Peer,
+        peer: &PeerCandidate,
         conn_id: ConnectionId,
         protocol: RemoteProtocol,
         active: bool,
         at: ObservedAt,
     ) -> Option<MiniProtocolUse> {
         let live = self.connections.get_mut(&conn_id)?;
-        if live.record.peer != peer {
+        if &PeerCandidate::from(live.record.peer) != peer {
             return None;
         }
         let prev = live.record.remote_initiators.derived();
@@ -195,31 +201,34 @@ impl PeerPerformance {
         (prev != next).then_some(next)
     }
 
-    pub fn record_keepalive_sample(&mut self, peer: Peer, rtt: Duration, at: ObservedAt) {
+    pub fn record_keepalive_sample(&mut self, peer: &PeerCandidate, rtt: Duration, at: ObservedAt) {
         self.record_keepalive_rtt(peer, rtt, instant_of(at));
     }
 
     pub fn record_shared_peers(
         &mut self,
-        from: &Peer,
+        from: &PeerCandidate,
         addrs: &[SocketAddr],
         at: ObservedAt,
     ) -> super::SharedIngestResult {
-        self.last_shared_at.insert(*from, at);
-        self.note_activity(*from, instant_of(at));
+        self.last_shared_at.insert(from.clone(), at);
+        self.note_activity(from, instant_of(at));
         self.ingest_shared_peers(from, addrs, instant_of(at))
     }
 
     /// Keep one mark per peer, at the generation this write just advanced.
     ///
     /// A mark whose bearer is already gone is not stored and does not move the generation.
-    pub fn record_uninteresting(&mut self, peer: Peer, conn_id: ConnectionId, at: ObservedAt) {
-        let live = self.connections.values().any(|live| live.record.peer == peer && live.record.conn_id == conn_id);
+    pub fn record_uninteresting(&mut self, peer: &PeerCandidate, conn_id: ConnectionId, at: ObservedAt) {
+        let live = self
+            .connections
+            .values()
+            .any(|live| &PeerCandidate::from(live.record.peer) == peer && live.record.conn_id == conn_id);
         if !live {
             return;
         }
         self.bump_generation();
-        self.uninteresting.insert(peer, UninterestingRecord { conn_id, generation: self.generation });
+        self.uninteresting.insert(peer.clone(), UninterestingRecord { conn_id, generation: self.generation });
         self.note_activity(peer, instant_of(at));
         self.charge_uninteresting(peer, instant_of(at));
     }
@@ -228,29 +237,32 @@ impl PeerPerformance {
     ///
     /// Unlike an intersection mark, this stays when the connection record is removed. Peer
     /// selection reads it once and holds the peer out of the next outbound picks.
-    pub fn record_idle_close(&mut self, peer: Peer, at: ObservedAt) {
+    pub fn record_idle_close(&mut self, peer: &PeerCandidate, at: ObservedAt) {
         self.bump_generation();
-        self.idle_closes.insert(peer, self.generation);
+        self.idle_closes.insert(peer.clone(), self.generation);
         self.note_activity(peer, instant_of(at));
     }
 
-    fn drop_uninteresting_if_bearer_gone(&mut self, peer: Peer) {
-        let Some(mark) = self.uninteresting.get(&peer) else {
+    fn drop_uninteresting_if_bearer_gone(&mut self, peer: &PeerCandidate) {
+        let Some(mark) = self.uninteresting.get(peer) else {
             return;
         };
-        let live =
-            self.connections.values().any(|live| live.record.peer == peer && live.record.conn_id == mark.conn_id);
+        let conn_id = mark.conn_id;
+        let live = self
+            .connections
+            .values()
+            .any(|live| &PeerCandidate::from(live.record.peer) == peer && live.record.conn_id == conn_id);
         if !live {
-            self.uninteresting.remove(&peer);
+            self.uninteresting.remove(peer);
         }
     }
 
-    pub fn record_share_request_served(&mut self, requester: Peer, amount: u8, at: ObservedAt) {
-        if !self.activity.contains_key(&requester) && self.activity.len() >= PEER_RECORD_CAP {
+    pub fn record_share_request_served(&mut self, requester: &PeerCandidate, amount: u8, at: ObservedAt) {
+        if !self.activity.contains_key(requester) && self.activity.len() >= PEER_RECORD_CAP {
             return;
         }
         self.note_activity(requester, instant_of(at));
-        let entry = self.share_requests.entry(requester).or_insert(ShareRequests {
+        let entry = self.share_requests.entry(requester.clone()).or_insert(ShareRequests {
             count: 0,
             last_amount: amount,
             last_at: at,
@@ -272,19 +284,19 @@ impl PeerPerformance {
         self.connections.get(&conn_id).and_then(|live| live.use_applied_at)
     }
 
-    pub fn last_close(&self, peer: &Peer) -> Option<(ConnectionId, CloseReason, ObservedAt)> {
+    pub fn last_close(&self, peer: &PeerCandidate) -> Option<(ConnectionId, CloseReason, ObservedAt)> {
         self.last_close.get(peer).map(|close| (close.conn_id, close.reason, close.at))
     }
 
-    pub fn last_connect_failure(&self, peer: &Peer) -> Option<ObservedAt> {
+    pub fn last_connect_failure(&self, peer: &PeerCandidate) -> Option<ObservedAt> {
         self.last_connect_failure.get(peer).copied()
     }
 
-    pub fn last_shared_at(&self, peer: &Peer) -> Option<ObservedAt> {
+    pub fn last_shared_at(&self, peer: &PeerCandidate) -> Option<ObservedAt> {
         self.last_shared_at.get(peer).copied()
     }
 
-    pub fn share_requests(&self, peer: &Peer) -> Option<ShareRequestRecord> {
+    pub fn share_requests(&self, peer: &PeerCandidate) -> Option<ShareRequestRecord> {
         self.share_requests.get(peer).map(|row| ShareRequestRecord {
             count: row.count,
             last_amount: row.last_amount,

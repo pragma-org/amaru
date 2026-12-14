@@ -56,45 +56,52 @@ pub(crate) use select_share::{ShareCandidate, sample_share_peers, share_reply_se
 pub use sources::{SharedIngestResult, SourceCounts};
 pub use view::{DialOutcome, PeerView, UninterestingMark, ViewConnection};
 
+/// Socket stored in a performance row.
+///
+/// Rows are [`PeerCandidate::Socket`] values, which order as [`Peer`].
+pub(super) fn row_peer(key: &PeerCandidate) -> Peer {
+    key.as_peer().unwrap_or_else(|| unreachable!("performance row is a socket"))
+}
+
 /// Peer performance map (availability + scores + source pools). Owned by the performance worker.
 #[derive(Debug, Default)]
 pub struct PeerPerformance {
     /// header tree link edges
     parents: BTreeMap<HeaderHash, ParentInfo>,
     /// announcements and deliveries by peer, per hash
-    direct: BTreeMap<HeaderHash, BTreeMap<Peer, ClaimMeta>>,
+    direct: BTreeMap<HeaderHash, BTreeMap<PeerCandidate, ClaimMeta>>,
     /// announcements by peer, with EWMA scores and tip claims
-    peers: BTreeMap<Peer, PeerState>,
+    peers: BTreeMap<PeerCandidate, PeerState>,
     /// Admin mix formula (floors, weights, per-source malus half-lives).
     peer_mix: PeerMix,
     static_peers: BTreeSet<PeerCandidate>,
     shared_peers: BTreeSet<PeerCandidate>,
     snapshot_candidates: BTreeSet<PeerCandidate>,
     ledger_candidates: BTreeSet<PeerCandidate>,
-    /// Origin of a dialed [`Peer`], for malus half-life after Host/SRV resolution.
-    peer_origin: BTreeMap<Peer, PeerSource>,
+    /// Origin of a dialed socket, for malus half-life after Host/SRV resolution.
+    peer_origin: BTreeMap<PeerCandidate, PeerSource>,
     /// Last address obtained for a candidate; used only to score Host/SRV on later picks.
     last_peer: BTreeMap<PeerCandidate, Peer>,
     /// Established bearers. Absent after close.
     connections: BTreeMap<ConnectionId, connections::LiveConnection>,
     /// Only the latest close for each peer is kept; an earlier close is replaced.
-    last_close: BTreeMap<Peer, connections::CloseRecord>,
+    last_close: BTreeMap<PeerCandidate, connections::CloseRecord>,
     /// Latest outbound dial that failed before handshake.
-    last_connect_failure: BTreeMap<Peer, amaru_ouroboros::ObservedAt>,
+    last_connect_failure: BTreeMap<PeerCandidate, amaru_ouroboros::ObservedAt>,
     /// Latest share-reply ingest, including a repeat that added nothing.
-    last_shared_at: BTreeMap<Peer, amaru_ouroboros::ObservedAt>,
+    last_shared_at: BTreeMap<PeerCandidate, amaru_ouroboros::ObservedAt>,
     /// Share requests this node has answered. One bounded row per peer.
-    share_requests: BTreeMap<Peer, connections::ShareRequests>,
+    share_requests: BTreeMap<PeerCandidate, connections::ShareRequests>,
     /// Latest intersection-not-found mark per peer. Dropped when that bearer is gone.
-    uninteresting: BTreeMap<Peer, connections::UninterestingRecord>,
+    uninteresting: BTreeMap<PeerCandidate, connections::UninterestingRecord>,
     /// Inbound idle closes. Kept after the bearer is gone so selection can hold the next dial.
-    idle_closes: BTreeMap<Peer, u64>,
+    idle_closes: BTreeMap<PeerCandidate, u64>,
     /// Latest observation instant. It only moves forward. See `retention`.
-    activity: BTreeMap<Peer, Instant>,
+    activity: BTreeMap<PeerCandidate, Instant>,
     /// Oldest activity first. Eviction reads a bounded prefix.
-    activity_order: BTreeSet<(Instant, Peer)>,
+    activity_order: BTreeSet<(Instant, PeerCandidate)>,
     /// Exclusive lower bound of the next record scan. `None` starts at the oldest entry.
-    activity_cursor: Option<(Instant, Peer)>,
+    activity_cursor: Option<(Instant, PeerCandidate)>,
     /// When a shared address was first learned. A repeat ingest does not move it.
     shared_learned: BTreeMap<PeerCandidate, Instant>,
     /// Oldest learned instant first.
@@ -102,9 +109,9 @@ pub struct PeerPerformance {
     /// Exclusive lower bound of the next shared-candidate scan.
     shared_cursor: Option<(Instant, PeerCandidate)>,
     /// Hashes each peer claims, so dropping one peer does not scan every hash.
-    claim_index: BTreeMap<Peer, BTreeSet<HeaderHash>>,
-    /// Candidates whose last resolved address is this peer.
-    last_peer_by_peer: BTreeMap<Peer, BTreeSet<PeerCandidate>>,
+    claim_index: BTreeMap<PeerCandidate, BTreeSet<HeaderHash>>,
+    /// Candidates whose last resolved address is this socket.
+    last_peer_by_peer: BTreeMap<PeerCandidate, BTreeSet<PeerCandidate>>,
     /// Advances when a lifecycle write, a ledger-candidate replacement, a share ingest that adds
     /// candidates, or an intersection-not-found mark changes what selection reads.
     generation: u64,

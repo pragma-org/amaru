@@ -507,7 +507,7 @@ fn connect_and_close_between_ticks_resolves_on_the_next_round() {
         },
         at,
     );
-    peers.record_connection_closed(gone, conn_id, CloseReason::BearerEnded, at);
+    peers.record_connection_closed(&PeerCandidate::from(gone), conn_id, CloseReason::BearerEnded, at);
     let view = peers.query_peer_view(0).expect("establish and close move the generation");
     assert!(view.connections.is_empty(), "the bearer is already gone");
     assert_eq!(

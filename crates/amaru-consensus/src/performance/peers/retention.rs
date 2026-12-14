@@ -27,7 +27,9 @@
 use std::net::SocketAddr;
 use std::{collections::BTreeSet, time::Duration};
 
-use amaru_kernel::{Peer, PeerCandidate};
+#[cfg(test)]
+use amaru_kernel::Peer;
+use amaru_kernel::PeerCandidate;
 use amaru_pure_stage::Instant;
 
 use super::{PeerPerformance, record::PeerState};
@@ -77,10 +79,11 @@ impl PeerPerformance {
     pub fn evict_batch(
         &mut self,
         now: Instant,
-        protected_peers: &BTreeSet<Peer>,
+        protected_peers: &BTreeSet<PeerCandidate>,
         protected_candidates: &BTreeSet<PeerCandidate>,
     ) -> EvictBatch {
-        let live: BTreeSet<Peer> = self.connections.values().map(|live| live.record.peer).collect();
+        let live: BTreeSet<PeerCandidate> =
+            self.connections.values().map(|live| PeerCandidate::from(live.record.peer)).collect();
         let (record_budget, shared_budget) = self.eviction_budgets();
         let (record_examined, removed_records) =
             self.evict_peer_records(now, record_budget, &live, protected_peers, protected_candidates);
@@ -89,15 +92,15 @@ impl PeerPerformance {
         EvictBatch { examined: record_examined + shared_examined, removed_records, removed_shared }
     }
 
-    pub(super) fn note_activity(&mut self, peer: Peer, at: Instant) {
-        if let Some(prev) = self.activity.get(&peer).copied() {
+    pub(super) fn note_activity(&mut self, peer: &PeerCandidate, at: Instant) {
+        if let Some(prev) = self.activity.get(peer).copied() {
             if at <= prev {
                 return;
             }
-            self.activity_order.remove(&(prev, peer));
+            self.activity_order.remove(&(prev, peer.clone()));
         }
-        self.activity.insert(peer, at);
-        self.activity_order.insert((at, peer));
+        self.activity.insert(peer.clone(), at);
+        self.activity_order.insert((at, peer.clone()));
     }
 
     /// Remember a learned address. A repeat does not move the learned instant.
@@ -110,7 +113,7 @@ impl PeerPerformance {
         self.shared_order.insert((at, candidate));
     }
 
-    pub(super) fn clear_peer_claims(&mut self, peer: &Peer) {
+    pub(super) fn clear_peer_claims(&mut self, peer: &PeerCandidate) {
         if let Some(state) = self.peers.get_mut(peer) {
             state.tips.clear();
         }
@@ -146,11 +149,11 @@ impl PeerPerformance {
         &mut self,
         now: Instant,
         budget: usize,
-        live: &BTreeSet<Peer>,
-        protected_peers: &BTreeSet<Peer>,
+        live: &BTreeSet<PeerCandidate>,
+        protected_peers: &BTreeSet<PeerCandidate>,
         protected_candidates: &BTreeSet<PeerCandidate>,
     ) -> (usize, usize) {
-        let keys = collect_from(&self.activity_order, self.activity_cursor, budget);
+        let keys = collect_from(&self.activity_order, self.activity_cursor.clone(), budget);
         let mut examined = 0usize;
         let mut removed = 0usize;
         let mut stopped = false;
@@ -159,14 +162,14 @@ impl PeerPerformance {
                 continue;
             }
             examined += 1;
-            match self.decide_peer(*peer, *at, now, live, protected_peers, protected_candidates) {
+            match self.decide_peer(peer, *at, now, live, protected_peers, protected_candidates) {
                 Decide::Stop => {
                     stopped = true;
                     break;
                 }
                 Decide::Keep => {}
                 Decide::Drop => {
-                    self.forget_peer(*peer);
+                    self.forget_peer(peer);
                     removed += 1;
                 }
             }
@@ -179,8 +182,8 @@ impl PeerPerformance {
         &mut self,
         now: Instant,
         budget: usize,
-        live: &BTreeSet<Peer>,
-        protected_peers: &BTreeSet<Peer>,
+        live: &BTreeSet<PeerCandidate>,
+        protected_peers: &BTreeSet<PeerCandidate>,
         protected_candidates: &BTreeSet<PeerCandidate>,
     ) -> (usize, usize) {
         let keys = collect_from(&self.shared_order, self.shared_cursor.clone(), budget);
@@ -201,11 +204,11 @@ impl PeerPerformance {
 
     fn decide_peer(
         &mut self,
-        peer: Peer,
+        peer: &PeerCandidate,
         at: Instant,
         now: Instant,
-        live: &BTreeSet<Peer>,
-        protected_peers: &BTreeSet<Peer>,
+        live: &BTreeSet<PeerCandidate>,
+        protected_peers: &BTreeSet<PeerCandidate>,
         protected_candidates: &BTreeSet<PeerCandidate>,
     ) -> Decide {
         let stale = now.saturating_since(at) >= PEER_RECORD_RETENTION;
@@ -228,8 +231,8 @@ impl PeerPerformance {
         candidate: &PeerCandidate,
         learned: Instant,
         now: Instant,
-        live: &BTreeSet<Peer>,
-        protected_peers: &BTreeSet<Peer>,
+        live: &BTreeSet<PeerCandidate>,
+        protected_peers: &BTreeSet<PeerCandidate>,
         protected_candidates: &BTreeSet<PeerCandidate>,
     ) -> bool {
         let useful = self.shared_useful_at(candidate, learned);
@@ -238,11 +241,13 @@ impl PeerPerformance {
         if protected_candidates.contains(candidate) {
             return false;
         }
-        if let Some(peer) = candidate.as_peer()
-            && (self.externally_protected(peer, live, protected_peers, protected_candidates)
-                || self.stub_active(peer, now))
-        {
-            return false;
+        if let Some(peer) = candidate.as_peer() {
+            let key = PeerCandidate::from(peer);
+            if self.externally_protected(&key, live, protected_peers, protected_candidates)
+                || self.stub_active(&key, now)
+            {
+                return false;
+            }
         }
         if !stale && !over_cap {
             return false;
@@ -258,7 +263,7 @@ impl PeerPerformance {
         let Some(peer) = candidate.as_peer() else {
             return learned;
         };
-        match self.activity.get(&peer).copied() {
+        match self.activity.get(&PeerCandidate::from(peer)).copied() {
             Some(at) if at > learned => at,
             _ => learned,
         }
@@ -266,39 +271,38 @@ impl PeerPerformance {
 
     fn externally_protected(
         &self,
-        peer: Peer,
-        live: &BTreeSet<Peer>,
-        protected_peers: &BTreeSet<Peer>,
+        peer: &PeerCandidate,
+        live: &BTreeSet<PeerCandidate>,
+        protected_peers: &BTreeSet<PeerCandidate>,
         protected_candidates: &BTreeSet<PeerCandidate>,
     ) -> bool {
-        if live.contains(&peer) || protected_peers.contains(&peer) {
+        if live.contains(peer) || protected_peers.contains(peer) {
             return true;
         }
-        let socket = PeerCandidate::from(peer);
-        protected_candidates.contains(&socket)
-            || self.static_peers.contains(&socket)
-            || self.snapshot_candidates.contains(&socket)
-            || self.ledger_candidates.contains(&socket)
+        protected_candidates.contains(peer)
+            || self.static_peers.contains(peer)
+            || self.snapshot_candidates.contains(peer)
+            || self.ledger_candidates.contains(peer)
     }
 
-    fn stub_active(&self, peer: Peer, now: Instant) -> bool {
-        self.peers.get(&peer).and_then(|state| state.stub_until).is_some_and(|until| until > now)
+    fn stub_active(&self, peer: &PeerCandidate, now: Instant) -> bool {
+        self.peers.get(peer).and_then(|state| state.stub_until).is_some_and(|until| until > now)
     }
 
     /// Handshake, a score change, a keep-alive sample, or a fetch success or timeout.
-    fn is_established_peer(&self, peer: Peer) -> bool {
-        let Some(state) = self.peers.get(&peer) else {
+    fn is_established_peer(&self, peer: &PeerCandidate) -> bool {
+        let Some(state) = self.peers.get(peer) else {
             return false;
         };
         peer_is_established(state)
     }
 
     fn candidate_is_established(&self, candidate: &PeerCandidate) -> bool {
-        candidate.as_peer().is_some_and(|peer| self.is_established_peer(peer))
+        candidate.as_peer().is_some_and(|peer| self.is_established_peer(&PeerCandidate::from(peer)))
     }
 
-    fn refresh_ban_stub(&mut self, peer: Peer, now: Instant) {
-        let Some(state) = self.peers.get_mut(&peer) else {
+    fn refresh_ban_stub(&mut self, peer: &PeerCandidate, now: Instant) {
+        let Some(state) = self.peers.get_mut(peer) else {
             return;
         };
         if !state.adversarial {
@@ -310,25 +314,25 @@ impl PeerPerformance {
         }
     }
 
-    fn forget_peer(&mut self, peer: Peer) {
-        self.clear_peer_claims(&peer);
-        self.peers.remove(&peer);
-        self.share_requests.remove(&peer);
-        self.last_close.remove(&peer);
-        self.last_connect_failure.remove(&peer);
-        self.last_shared_at.remove(&peer);
-        self.uninteresting.remove(&peer);
-        self.idle_closes.remove(&peer);
-        self.peer_origin.remove(&peer);
-        if let Some(candidates) = self.last_peer_by_peer.remove(&peer) {
+    fn forget_peer(&mut self, peer: &PeerCandidate) {
+        self.clear_peer_claims(peer);
+        self.peers.remove(peer);
+        self.share_requests.remove(peer);
+        self.last_close.remove(peer);
+        self.last_connect_failure.remove(peer);
+        self.last_shared_at.remove(peer);
+        self.uninteresting.remove(peer);
+        self.idle_closes.remove(peer);
+        self.peer_origin.remove(peer);
+        if let Some(candidates) = self.last_peer_by_peer.remove(peer) {
             for candidate in candidates {
-                if self.last_peer.get(&candidate).copied() == Some(peer) {
+                if self.last_peer.get(&candidate).is_some_and(|resolved| &PeerCandidate::from(*resolved) == peer) {
                     self.last_peer.remove(&candidate);
                 }
             }
         }
-        if let Some(at) = self.activity.remove(&peer) {
-            self.activity_order.remove(&(at, peer));
+        if let Some(at) = self.activity.remove(peer) {
+            self.activity_order.remove(&(at, peer.clone()));
         }
     }
 
@@ -359,13 +363,15 @@ impl PeerPerformance {
 
     #[cfg(test)]
     pub fn testing_insert_idle_peer(&mut self, peer: Peer, at: Instant) {
-        self.note_activity(peer, at);
+        let peer = PeerCandidate::from(peer);
+        self.note_activity(&peer, at);
     }
 
     #[cfg(test)]
     pub fn testing_set_activity(&mut self, peer: Peer, at: Instant) {
-        if let Some(prev) = self.activity.insert(peer, at) {
-            self.activity_order.remove(&(prev, peer));
+        let peer = PeerCandidate::from(peer);
+        if let Some(prev) = self.activity.insert(peer.clone(), at) {
+            self.activity_order.remove(&(prev, peer.clone()));
         }
         self.activity_order.insert((at, peer));
     }
@@ -385,7 +391,7 @@ impl PeerPerformance {
 
     #[cfg(test)]
     pub fn testing_stub_until(&self, peer: &Peer) -> Option<Instant> {
-        self.peers.get(peer).and_then(|state| state.stub_until)
+        self.peers.get(&PeerCandidate::from(*peer)).and_then(|state| state.stub_until)
     }
 }
 
@@ -458,7 +464,7 @@ mod tests {
         SocketAddr::from(Peer::for_test(port))
     }
 
-    fn empty() -> (BTreeSet<Peer>, BTreeSet<PeerCandidate>) {
+    fn empty() -> (BTreeSet<PeerCandidate>, BTreeSet<PeerCandidate>) {
         (BTreeSet::new(), BTreeSet::new())
     }
 
@@ -484,21 +490,21 @@ mod tests {
         let mut peers = PeerPerformance::new();
         let who = Peer::for_test(1);
         let (protected_peers, protected_candidates) = empty();
-        peers.record_header_announcement(who, tip(1, 1), None, t(1_000));
-        peers.record_share_request_served(who, 4, observed(1_000));
+        peers.record_header_announcement(&PeerCandidate::from(who), tip(1, 1), None, t(1_000));
+        peers.record_share_request_served(&PeerCandidate::from(who), 4, observed(1_000));
         let generation = peers.generation();
 
         let before = t(1_000) + PEER_RECORD_RETENTION - Duration::from_secs(1);
         let kept = peers.evict_batch(before, &protected_peers, &protected_candidates);
         assert_eq!(kept.removed_records, 0);
-        assert!(peers.share_flags(&who).is_some());
+        assert!(peers.share_flags(&PeerCandidate::from(who)).is_some());
         assert_eq!(peers.direct_claimants(&hash(1)).len(), 1);
 
         let due = t(1_000) + PEER_RECORD_RETENTION;
         let gone = peers.evict_batch(due, &protected_peers, &protected_candidates);
         assert_eq!(gone.removed_records, 1);
-        assert!(peers.share_flags(&who).is_none());
-        assert!(peers.share_requests(&who).is_none());
+        assert!(peers.share_flags(&PeerCandidate::from(who)).is_none());
+        assert!(peers.share_requests(&PeerCandidate::from(who)).is_none());
         assert!(peers.direct_claimants(&hash(1)).is_empty());
         assert_eq!(peers.peer_record_count(), 0);
         assert_eq!(peers.generation(), generation);
@@ -526,14 +532,14 @@ mod tests {
         }
         connect(&mut peers, live_peer, ancient);
         peers.testing_set_activity(live_peer, ancient);
-        peers.mark_adversarial(&banned, ancient);
+        peers.mark_adversarial(&PeerCandidate::from(banned), ancient);
         peers.testing_set_activity(banned, ancient - Duration::from_secs(48 * 60 * 60));
-        let protected_peers = BTreeSet::from([banned]);
+        let protected_peers = BTreeSet::from([PeerCandidate::from(banned)]);
         let protected_candidates = BTreeSet::from([PeerCandidate::from(dialing)]);
 
         let batch = peers.evict_batch(now, &protected_peers, &protected_candidates);
         assert_eq!(batch.removed_records, 1);
-        assert!(peers.share_flags(&static_peer).is_none());
+        assert!(peers.share_flags(&PeerCandidate::from(static_peer)).is_none());
         assert_eq!(peers.peer_record_count(), 6);
         for who in [static_peer, snapshot_peer, ledger_peer, live_peer, banned, dialing] {
             assert!(peers.activity_contains_for_test(who), "{who}");
@@ -549,21 +555,21 @@ mod tests {
         let who = Peer::for_test(8);
         let (protected_peers, protected_candidates) = empty();
         let marked = t(50_000);
-        peers.mark_adversarial(&who, marked);
+        peers.mark_adversarial(&PeerCandidate::from(who), marked);
         peers.testing_set_activity(who, marked - Duration::from_secs(48 * 60 * 60));
 
         let during_ban = marked + Duration::from_secs(10 * 60);
         peers.evict_batch(during_ban, &protected_peers, &protected_candidates);
-        assert!(peers.share_flags(&who).is_some_and(|flags| flags.adversarial));
+        assert!(peers.share_flags(&PeerCandidate::from(who)).is_some_and(|flags| flags.adversarial));
 
         let almost = marked + BAN_STUB_GRACE - Duration::from_secs(1);
         peers.evict_batch(almost, &protected_peers, &protected_candidates);
-        assert!(peers.share_flags(&who).is_some_and(|flags| flags.adversarial));
+        assert!(peers.share_flags(&PeerCandidate::from(who)).is_some_and(|flags| flags.adversarial));
         assert_eq!(peers.testing_stub_until(&who), Some(marked + BAN_STUB_GRACE));
 
         let ended = marked + BAN_STUB_GRACE;
         peers.evict_batch(ended, &protected_peers, &protected_candidates);
-        assert!(peers.share_flags(&who).is_none());
+        assert!(peers.share_flags(&PeerCandidate::from(who)).is_none());
     }
 
     #[test]
@@ -575,11 +581,12 @@ mod tests {
             peers.testing_insert_shared(addr(port), learned + Duration::from_secs(u64::from(port)));
         }
         let flood: Vec<SocketAddr> = (30_000..30_100).map(addr).collect();
-        let ingested = peers.ingest_shared_peers(&donor, &flood, learned + Duration::from_secs(10_000));
+        let ingested =
+            peers.ingest_shared_peers(&PeerCandidate::from(donor), &flood, learned + Duration::from_secs(10_000));
         assert_eq!(ingested.added, 0);
         assert_eq!(ingested.dropped, flood.len());
         assert_eq!(peers.source_counts().shared_peers, SHARED_PEERS_CAP);
-        assert!(!peers.shared_contains(&Peer::for_test(30_000)));
+        assert!(!peers.shared_contains(&PeerCandidate::from(Peer::for_test(30_000))));
 
         for port in 1..101 {
             peers.testing_insert_shared(addr(40_000 + port), learned);
@@ -600,8 +607,8 @@ mod tests {
         }
         assert!(removed >= 100);
         assert_eq!(peers.source_counts().shared_peers, SHARED_PEERS_CAP);
-        assert!(peers.shared_contains(&Peer::for_test(SHARED_PEERS_CAP as u16)));
-        assert!(!peers.shared_contains(&Peer::for_test(40_001)));
+        assert!(peers.shared_contains(&PeerCandidate::from(Peer::for_test(SHARED_PEERS_CAP as u16))));
+        assert!(!peers.shared_contains(&PeerCandidate::from(Peer::for_test(40_001))));
     }
 
     #[test]
@@ -612,18 +619,18 @@ mod tests {
             peers.testing_insert_idle_peer(Peer::for_test(port), stale);
         }
         let newcomer = Peer::for_test(60_000);
-        peers.record_share_request_served(newcomer, 2, observed(3_000));
-        assert!(peers.share_requests(&newcomer).is_none());
+        peers.record_share_request_served(&PeerCandidate::from(newcomer), 2, observed(3_000));
+        assert!(peers.share_requests(&PeerCandidate::from(newcomer)).is_none());
         assert_eq!(peers.peer_record_count(), PEER_RECORD_CAP);
 
         let known = Peer::for_test(1);
-        peers.record_share_request_served(known, 2, observed(3_000));
-        assert!(peers.share_requests(&known).is_some());
+        peers.record_share_request_served(&PeerCandidate::from(known), 2, observed(3_000));
+        assert!(peers.share_requests(&PeerCandidate::from(known)).is_some());
         assert_eq!(peers.peer_record_count(), PEER_RECORD_CAP);
 
         let scored = Peer::for_test(60_001);
         let fresh = stale + Duration::from_secs(10);
-        peers.record_advertisability(scored, true, fresh);
+        peers.record_advertisability(&PeerCandidate::from(scored), true, fresh);
         peers.record_connection_established(
             ConnectionRecord {
                 peer: Peer::for_test(60_002),
@@ -649,7 +656,7 @@ mod tests {
             steps += 1;
             assert!(steps < 8);
         }
-        assert!(peers.share_flags(&scored).is_some_and(|flags| flags.ever_connected));
+        assert!(peers.share_flags(&PeerCandidate::from(scored)).is_some_and(|flags| flags.ever_connected));
         assert!(peers.connection(ConnectionId::initial()).is_some());
         assert!(peers.peer_record_count() <= PEER_RECORD_CAP);
     }
@@ -661,7 +668,7 @@ mod tests {
         let donor = Peer::for_test(7_001);
         let learned = t(4_000);
         let fresh = learned + Duration::from_secs(60);
-        peers.record_keepalive_rtt(scored, Duration::from_millis(20), fresh);
+        peers.record_keepalive_rtt(&PeerCandidate::from(scored), Duration::from_millis(20), fresh);
         peers.testing_insert_shared(addr(7_000), learned);
         for port in 1..SHARED_PEERS_CAP as u16 {
             peers.testing_insert_shared(addr(port), learned + Duration::from_secs(1));
@@ -669,10 +676,14 @@ mod tests {
         assert_eq!(peers.source_counts().shared_peers, SHARED_PEERS_CAP);
 
         let flood: Vec<SocketAddr> = (50_000..51_000).map(addr).collect();
-        let first = peers.ingest_shared_peers(&donor, &flood, fresh);
+        let first = peers.ingest_shared_peers(&PeerCandidate::from(donor), &flood, fresh);
         assert_eq!(first.added, 0);
         assert_eq!(first.dropped, flood.len());
-        let repeated = peers.ingest_shared_peers(&donor, &[addr(1)], fresh + Duration::from_secs(48 * 60 * 60));
+        let repeated = peers.ingest_shared_peers(
+            &PeerCandidate::from(donor),
+            &[addr(1)],
+            fresh + Duration::from_secs(48 * 60 * 60),
+        );
         assert_eq!(repeated.added, 0);
         assert_eq!(repeated.dropped, 0);
 
@@ -688,20 +699,20 @@ mod tests {
             steps += 1;
             assert!(steps < 8);
         }
-        assert!(peers.shared_contains(&scored));
-        assert!(peers.scores(&scored).keepalive_rtt_latest.is_some());
-        assert!(!peers.shared_contains(&Peer::for_test(50_000)));
-        assert!(!peers.shared_contains(&Peer::for_test(52_001)));
+        assert!(peers.shared_contains(&PeerCandidate::from(scored)));
+        assert!(peers.scores(&PeerCandidate::from(scored)).keepalive_rtt_latest.is_some());
+        assert!(!peers.shared_contains(&PeerCandidate::from(Peer::for_test(50_000))));
+        assert!(!peers.shared_contains(&PeerCandidate::from(Peer::for_test(52_001))));
 
         let due = learned + Duration::from_secs(1) + PEER_RECORD_RETENTION;
         let mut steps = 0usize;
-        while peers.shared_contains(&Peer::for_test(1)) {
+        while peers.shared_contains(&PeerCandidate::from(Peer::for_test(1))) {
             peers.evict_batch(due, &protected_peers, &protected_candidates);
             steps += 1;
             assert!(steps < 40, "a repeat ingest must not refresh the learned instant");
         }
-        assert!(peers.shared_contains(&scored));
-        assert!(peers.scores(&scored).keepalive_rtt_latest.is_some());
+        assert!(peers.shared_contains(&PeerCandidate::from(scored)));
+        assert!(peers.scores(&PeerCandidate::from(scored)).keepalive_rtt_latest.is_some());
     }
 
     #[test]
@@ -733,7 +744,7 @@ mod tests {
         for port in 1..=EVICTION_BATCH as u16 {
             let who = Peer::for_test(port);
             peers.testing_insert_idle_peer(who, ancient);
-            protected_peers.insert(who);
+            protected_peers.insert(PeerCandidate::from(who));
         }
         for port in 1..=10u16 {
             peers.testing_insert_idle_peer(Peer::for_test(8_000 + port), ancient + Duration::from_secs(1));
@@ -751,7 +762,7 @@ mod tests {
 
     impl PeerPerformance {
         fn activity_contains_for_test(&self, peer: Peer) -> bool {
-            self.activity.contains_key(&peer)
+            self.activity.contains_key(&PeerCandidate::from(peer))
         }
     }
 
@@ -759,8 +770,9 @@ mod tests {
     fn activity_does_not_move_backward() {
         let mut peers = PeerPerformance::new();
         let who = Peer::for_test(11);
-        peers.note_activity(who, t(20));
-        peers.note_activity(who, t(10));
+        let key = PeerCandidate::from(who);
+        peers.note_activity(&key, t(20));
+        peers.note_activity(&key, t(10));
         let (protected_peers, protected_candidates) = empty();
         peers.evict_batch(
             t(20) + PEER_RECORD_RETENTION - Duration::from_secs(1),

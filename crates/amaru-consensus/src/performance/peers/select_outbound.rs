@@ -208,10 +208,15 @@ impl PeerPerformance {
     }
 
     fn score_input(&self, candidate: &PeerCandidate) -> OutboundScoreInput {
-        let Some(peer) = candidate.as_peer().or_else(|| self.last_peer.get(candidate).copied()) else {
-            return OutboundScoreInput::Unresolved;
+        let key = if candidate.as_peer().is_some() {
+            candidate.clone()
+        } else {
+            match self.last_peer.get(candidate).copied() {
+                Some(peer) => PeerCandidate::from(peer),
+                None => return OutboundScoreInput::Unresolved,
+            }
         };
-        let Some(state) = self.peers.get(&peer) else {
+        let Some(state) = self.peers.get(&key) else {
             return OutboundScoreInput::NoRow;
         };
         // Fresh / unknown to Performance: no successful handshake yet and no scores
@@ -222,7 +227,7 @@ impl PeerPerformance {
             scores: state.scores.clone(),
             malus: state.malus,
             malus_as_of: state.malus_as_of,
-            half_life: self.half_life_for(&peer),
+            half_life: self.half_life_for(&key),
             never_connected,
         }
     }

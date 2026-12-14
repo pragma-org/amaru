@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 
-use amaru_kernel::{BlockHeight, HeaderHash, Peer, Point};
+use amaru_kernel::{BlockHeight, HeaderHash, Peer, PeerCandidate, Point};
 use amaru_pure_stage::Instant;
 
 use super::{
@@ -112,7 +112,7 @@ pub(super) struct ClaimMeta {
 ///
 /// `target` must appear in `parents` (every claim inserts itself and stubs its parent with
 /// height). If it does not, no recorded claim can cover it, so this returns false.
-fn peer_covers_hash(inner: &PeerPerformance, peer: &Peer, target: HeaderHash) -> bool {
+fn peer_covers_hash(inner: &PeerPerformance, peer: &PeerCandidate, target: HeaderHash) -> bool {
     let Some(state) = inner.peers.get(peer) else {
         return false;
     };
@@ -217,24 +217,36 @@ fn is_ancestor_of(
 }
 
 impl PeerPerformance {
-    pub fn record_intersection(&mut self, peer: Peer, current: Point, parent: Option<HeaderHash>, at: Instant) {
+    pub fn record_intersection(
+        &mut self,
+        peer: &PeerCandidate,
+        current: Point,
+        parent: Option<HeaderHash>,
+        at: Instant,
+    ) {
         self.insert_claim(peer, current.hash(), current.block_height(), parent, ClaimKind::Intersection, at);
     }
 
-    pub fn record_header_announcement(&mut self, peer: Peer, header: Point, parent: Option<HeaderHash>, at: Instant) {
+    pub fn record_header_announcement(
+        &mut self,
+        peer: &PeerCandidate,
+        header: Point,
+        parent: Option<HeaderHash>,
+        at: Instant,
+    ) {
         // First announcer records zero lag (bonus); later peers record delay vs first.
         let lag = self
             .first_announced_at(&header.hash())
             .map(|(_, first_at)| at.saturating_since(first_at))
             .unwrap_or(Duration::ZERO);
-        self.update_header_lag(&peer, lag, at);
+        self.update_header_lag(peer, lag, at);
         self.insert_claim(peer, header.hash(), header.block_height(), parent, ClaimKind::HeaderAnnouncement, at);
     }
 
     #[expect(clippy::too_many_arguments)]
     pub fn record_block_delivery(
         &mut self,
-        peer: Peer,
+        peer: &PeerCandidate,
         hash: HeaderHash,
         height: BlockHeight,
         parent: Option<HeaderHash>,
@@ -243,16 +255,16 @@ impl PeerPerformance {
         bytes: u64,
     ) {
         self.insert_claim(peer, hash, height, parent, ClaimKind::BlockDelivery, at);
-        self.update_block_delivery(&peer, response, bytes, at);
+        self.update_block_delivery(peer, response, bytes, at);
     }
 
-    pub fn clear_availability(&mut self, peer: &Peer) {
+    pub fn clear_availability(&mut self, peer: &PeerCandidate) {
         self.clear_peer_claims(peer);
     }
 
     fn insert_claim(
         &mut self,
-        peer: Peer,
+        peer: &PeerCandidate,
         hash: HeaderHash,
         height: BlockHeight,
         parent: Option<HeaderHash>,
@@ -274,7 +286,7 @@ impl PeerPerformance {
 
         let meta = ClaimMeta { height, parent, kind, at };
         let claimants = self.direct.entry(hash).or_default();
-        match claimants.get_mut(&peer) {
+        match claimants.get_mut(peer) {
             Some(existing) => {
                 if kind.strength() > existing.kind.strength() {
                     existing.kind = kind;
@@ -286,24 +298,26 @@ impl PeerPerformance {
                 existing.parent = parent;
             }
             None => {
-                claimants.insert(peer, meta.clone());
+                claimants.insert(peer.clone(), meta.clone());
             }
         }
 
-        self.claim_index.entry(peer).or_default().insert(hash);
+        self.claim_index.entry(peer.clone()).or_default().insert(hash);
         self.note_activity(peer, at);
-        let state = self.peers.entry(peer).or_default();
+        let state = self.peers.entry(peer.clone()).or_default();
         self::dominate_tips(&self.parents, &mut state.tips, hash, meta);
     }
 
     pub fn first_announced_at(&self, hash: &HeaderHash) -> Option<(Peer, Instant)> {
         let claimants = self.direct.get(hash)?;
-        claimants.iter().map(|(p, m)| (*p, m.at)).min_by_key(|(_, at)| *at)
+        claimants.iter().map(|(peer, meta)| (super::row_peer(peer), meta.at)).min_by_key(|(_, at)| *at)
     }
 
     pub fn direct_claimants(&self, hash: &HeaderHash) -> Vec<(Peer, Instant, ClaimKind)> {
         match self.direct.get(hash) {
-            Some(claimants) => claimants.iter().map(|(p, m)| (*p, m.at, m.kind)).collect(),
+            Some(claimants) => {
+                claimants.iter().map(|(peer, meta)| (super::row_peer(peer), meta.at, meta.kind)).collect()
+            }
             None => Vec::new(),
         }
     }
@@ -313,7 +327,7 @@ impl PeerPerformance {
     /// Equivalently: can serve the **last** hash of the fragment. A claim on (or above) that
     /// point implies all ancestors, so partial-prefix peers are not treated as range-capable —
     /// selecting them would leave blockfetch short of the requested range until timeout.
-    pub fn peer_covers_fragment(&self, peer: &Peer, need: &[HeaderHash]) -> bool {
+    pub fn peer_covers_fragment(&self, peer: &PeerCandidate, need: &[HeaderHash]) -> bool {
         let Some(last) = need.last() else {
             return true;
         };
@@ -325,15 +339,15 @@ impl PeerPerformance {
         if need.is_empty() || max_peers == 0 {
             return FetchPeerSet { peers: Vec::new(), weak: true };
         }
-        let excluded: BTreeSet<Peer> = exclude.into_iter().collect();
+        let excluded: BTreeSet<PeerCandidate> = exclude.into_iter().map(PeerCandidate::from).collect();
 
-        let mut ranked: Vec<(f64, Peer)> = Vec::new();
-        for &peer in self.peers.keys() {
-            if excluded.contains(&peer) || !self.peer_covers_fragment(&peer, &need) {
+        let mut ranked: Vec<(f64, PeerCandidate)> = Vec::new();
+        for peer in self.peers.keys() {
+            if excluded.contains(peer) || !self.peer_covers_fragment(peer, &need) {
                 continue;
             }
-            let score = rank_score(self.peers.get(&peer).map(|s| &s.scores), need.len());
-            ranked.push((score, peer));
+            let score = rank_score(self.peers.get(peer).map(|s| &s.scores), need.len());
+            ranked.push((score, peer.clone()));
         }
 
         ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cmp(&b.1)));
@@ -342,11 +356,11 @@ impl PeerPerformance {
             return FetchPeerSet { peers: Vec::new(), weak: true };
         }
 
-        let peers: Vec<Peer> = ranked.into_iter().take(max_peers).map(|(_, p)| p).collect();
+        let peers: Vec<Peer> = ranked.into_iter().take(max_peers).map(|(_, peer)| super::row_peer(&peer)).collect();
         FetchPeerSet { peers, weak: false }
     }
 
-    pub fn snapshot(&self, peer: &Peer) -> Option<PeerSnapshot> {
+    pub fn snapshot(&self, peer: &PeerCandidate) -> Option<PeerSnapshot> {
         let state = self.peers.get(peer)?;
         let tips = state
             .tips
@@ -359,15 +373,20 @@ impl PeerPerformance {
                 at: meta.at,
             })
             .collect();
-        Some(PeerSnapshot { peer: *peer, scores: state.scores.clone(), tips, share: state.share_flags() })
+        Some(PeerSnapshot {
+            peer: super::row_peer(peer),
+            scores: state.scores.clone(),
+            tips,
+            share: state.share_flags(),
+        })
     }
 
-    pub fn record_rollback(&mut self, peer: Peer, point: Point, parent: Option<HeaderHash>, at: Instant) {
+    pub fn record_rollback(&mut self, peer: &PeerCandidate, point: Point, parent: Option<HeaderHash>, at: Instant) {
         let hash = point.hash();
         let height = point.block_height();
         self.parents.entry(hash).or_insert(ParentInfo { parent, height });
 
-        if let Some(state) = self.peers.get_mut(&peer) {
+        if let Some(state) = self.peers.get_mut(peer) {
             state.tips.clear();
         }
         self.insert_claim(peer, hash, height, parent, ClaimKind::HeaderAnnouncement, at);

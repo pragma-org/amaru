@@ -16,7 +16,7 @@
 
 use std::time::Duration;
 
-use amaru_kernel::Peer;
+use amaru_kernel::PeerCandidate;
 use amaru_pure_stage::Instant;
 
 use super::{
@@ -107,28 +107,28 @@ impl PeerPerformance {
     ///
     /// This is not a generic “forget”: a future erase-without-adversarial path would be a
     /// separate operation.
-    pub fn mark_adversarial(&mut self, peer: &Peer, at: Instant) {
+    pub fn mark_adversarial(&mut self, peer: &PeerCandidate, at: Instant) {
         self.clear_peer_claims(peer);
         self.share_requests.remove(peer);
         let half_life = self.half_life_for(peer);
         {
-            let state = self.peers.entry(*peer).or_default();
+            let state = self.peers.entry(peer.clone()).or_default();
             state.tips.clear();
             state.scores = PeerScores::default();
             state.adversarial = true;
             state.stub_until = Some(at + BAN_STUB_GRACE);
             add_malus_impulse(state, ADVERSARIAL_IMPULSE, at, half_life);
         }
-        self.note_activity(*peer, at);
+        self.note_activity(peer, at);
     }
 
     /// Record latest handshake peer-sharing willingness (overwrites prior value).
     ///
     /// Marks the peer as ever-connected (successful handshake). Connection-failure upserts do
     /// not set that flag.
-    pub fn record_advertisability(&mut self, peer: Peer, advertisable: bool, at: Instant) {
+    pub fn record_advertisability(&mut self, peer: &PeerCandidate, advertisable: bool, at: Instant) {
         {
-            let state = self.peers.entry(peer).or_default();
+            let state = self.peers.entry(peer.clone()).or_default();
             state.ever_connected = true;
             state.advertisable = advertisable;
             state.scores.last_change = Some(at);
@@ -140,10 +140,10 @@ impl PeerPerformance {
     ///
     /// Upserts a reputation stub when needed, but does **not** set `ever_connected`.
     /// The write bumps the peer-view generation, so the next selection query is not skipped.
-    pub fn record_connection_failure(&mut self, peer: Peer, at: Instant) {
-        let half_life = self.half_life_for(&peer);
+    pub fn record_connection_failure(&mut self, peer: &PeerCandidate, at: Instant) {
+        let half_life = self.half_life_for(peer);
         {
-            let state = self.peers.entry(peer).or_default();
+            let state = self.peers.entry(peer.clone()).or_default();
             state.failure_count = state.failure_count.saturating_add(1);
             state.scores.last_change = Some(at);
             add_malus_impulse(state, CONNECT_FAIL_IMPULSE, at, half_life);
@@ -153,13 +153,13 @@ impl PeerPerformance {
     }
 
     /// Add [`UNINTERESTING_IMPULSE`] for a peer that reported no chain intersection.
-    pub(super) fn charge_uninteresting(&mut self, peer: Peer, at: Instant) {
-        let half_life = self.half_life_for(&peer);
-        let state = self.peers.entry(peer).or_default();
+    pub(super) fn charge_uninteresting(&mut self, peer: &PeerCandidate, at: Instant) {
+        let half_life = self.half_life_for(peer);
+        let state = self.peers.entry(peer.clone()).or_default();
         add_malus_impulse(state, UNINTERESTING_IMPULSE, at, half_life);
     }
 
-    pub fn share_flags(&self, peer: &Peer) -> Option<PeerShareFlags> {
+    pub fn share_flags(&self, peer: &PeerCandidate) -> Option<PeerShareFlags> {
         self.peers.get(peer).map(|s| s.share_flags())
     }
 
@@ -169,7 +169,7 @@ impl PeerPerformance {
     /// sticky-adversarial, and connection malus below [`SHARE_MALUS_THRESHOLD`] after decay with
     /// the peer’s source half-life. The share pool excludes ledger and snapshot origins, and peers
     /// that are neither static nor shared.
-    pub fn ok_for_sharing(&self, peer: &Peer, now: Instant) -> bool {
+    pub fn ok_for_sharing(&self, peer: &PeerCandidate, now: Instant) -> bool {
         let Some(state) = self.peers.get(peer) else {
             return false;
         };
