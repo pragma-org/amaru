@@ -14,17 +14,19 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    sync::Arc,
     time::Duration,
 };
 
 use amaru_kernel::{Peer, PeerCandidate, Point};
 use amaru_ouroboros::{
-    ConnectionDirection, ConnectionId, ConnectionRecord, ObservedAt, PeerTracking, RemoteInitiators,
+    ConnectionDirection, ConnectionId, ConnectionRecord, FakeResolver, NON_SRV_PRIORITY, ObservedAt, PeerTracking,
+    RemoteInitiators, ResolverResource,
 };
 use amaru_protocols::{connection::MiniProtocolUse, manager::ManagerMessage};
 use amaru_pure_stage::{
     DeserializerGuards, Instant, ScheduleId, StageGraph, StageRef,
-    simulation::{SimulationRunning, running::OverrideResult},
+    simulation::{Blocked, Run, SimulationRunning, running::OverrideResult},
 };
 use tokio::runtime::Runtime;
 
@@ -53,7 +55,8 @@ pub struct TestPrep {
     pub snapshot_candidates: BTreeSet<Peer>,
     pub ledger_candidates: BTreeSet<PeerCandidate>,
     pub peer_mix: crate::performance::PeerMix,
-    /// Mock DNS: `ResolvePeerCandidate` returns the first peer in the set (or `None` if absent/empty).
+    /// Mock DNS. The installed [`FakeResolver`] returns these peers in set order
+    /// at [`NON_SRV_PRIORITY`]. The resolve effect keeps the first.
     pub resolve: BTreeMap<PeerCandidate, BTreeSet<Peer>>,
     /// When set, `QueryPeerView` returns this view instead of reading the resource.
     pub scripted_view: Option<crate::performance::PeerView>,
@@ -159,7 +162,7 @@ fn setup_preload_with_mode(
 ) -> (SimulationRunning, DeserializerGuards, Logs) {
     let guards = register_guards();
 
-    run_simulation_with(
+    let (mut running, guards, logs) = run_simulation_with(
         prep.rt.handle(),
         guards,
         |mut network| {
@@ -217,7 +220,15 @@ fn setup_preload_with_mode(
             if let Some(candidates) = prep.ledger_write.clone() {
                 performance.testing_replace_ledger_candidates(candidates);
             }
-            resources.put::<crate::performance::ResourcePerformance>(std::sync::Arc::new(performance));
+            resources.put::<crate::performance::ResourcePerformance>(Arc::new(performance));
+            let alternatives = prep
+                .resolve
+                .iter()
+                .map(|(candidate, peers)| {
+                    (candidate.clone(), peers.iter().copied().map(|peer| (NON_SRV_PRIORITY, peer)).collect())
+                })
+                .collect();
+            resources.put::<ResolverResource>(Arc::new(FakeResolver::new(alternatives)));
         },
         |running| {
             running.use_virtual_child_stages(true);
@@ -237,20 +248,47 @@ fn setup_preload_with_mode(
                     OverrideResult::handled(Some(view.clone()))
                 });
             }
-            let resolve = prep.resolve.clone();
-            running.override_external_effect::<crate::effects::ResolvePeerCandidate>(usize::MAX, move |eff| {
-                let peer = resolve.get(&eff.candidate).and_then(|peers| peers.iter().next().copied());
-                OverrideResult::handled(crate::effects::ResolvePeerCandidateResult {
-                    candidate: eff.candidate.clone(),
-                    origin: eff.origin,
-                    peer,
-                })
-            });
             // Peer-sharing filters: treat all candidates as shareable unless a test overrides.
             running.override_external_effect::<crate::performance::OkForSharingEffect>(usize::MAX, |_| {
                 OverrideResult::handled(true)
             });
         },
         mode,
-    )
+    );
+    // Name lookup is UntilResolved, so the simulation does not force it at issue
+    // time. The stage also arms a timer in that transition, and UntilStageTimer
+    // stops there without polling a detach that is already ready. Apply those
+    // answers before the test reads state.
+    if mode == SimulationRunMode::UntilStageTimer {
+        deliver_ready_resolves(prep.rt.handle(), &mut running);
+    }
+    (running, guards, logs)
+}
+
+/// Poll resolve futures that are already ready, then stop at the next stage timer.
+fn deliver_ready_resolves(rt: &tokio::runtime::Handle, running: &mut SimulationRunning) {
+    loop {
+        if rt.block_on(running.await_external_effect()).is_none() {
+            return;
+        }
+        loop {
+            match running.run(Run::default()) {
+                Blocked::Busy { external_effects, .. } if external_effects > 0 => {
+                    if rt.block_on(running.await_external_effect()).is_none() && !running.elapse_effect_wakeups() {
+                        return;
+                    }
+                }
+                Blocked::Sleeping { .. } => {
+                    if !running.elapse_effect_wakeups() {
+                        break;
+                    }
+                }
+                Blocked::Idle
+                | Blocked::Deadlock(_)
+                | Blocked::Breakpoint(_)
+                | Blocked::Busy { .. }
+                | Blocked::Terminated(_) => return,
+            }
+        }
+    }
 }

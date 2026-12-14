@@ -35,10 +35,11 @@ use amaru_ledger::{
 };
 use amaru_mempool::{InMemoryMempool, MempoolConfig};
 use amaru_metrics::Meter;
-use amaru_network::{connection::TokioConnections, resolve::init_resolver};
+use amaru_network::{connection::TokioConnections, resolve::SystemResolver};
 use amaru_observability::warn;
 use amaru_ouroboros::{
-    BaseReadChainStore, ChainStore, ConnectionsResource, ResourceMempool, StoreError as ChainStoreError,
+    BaseReadChainStore, ChainStore, ConnectionsResource, ResolverResource, ResourceMempool,
+    StoreError as ChainStoreError,
 };
 use amaru_ouroboros_traits::Mempool;
 use amaru_protocols::{
@@ -248,12 +249,13 @@ fn launch_node(config: Config, runtime: &Handle) -> Result<NodeRunning, NodeStar
     let listen_address = config
         .listen_address()
         .map_err(|error| NodeStartError::InvalidConfiguration { reason: format!("{error:#}") })?;
-    init_resolver().map_err(NodeStartError::other)?;
+    let resolver = Arc::new(SystemResolver::from_system().map_err(NodeStartError::other)?);
     let meter = config.meter.clone().unwrap_or_else(|| Arc::new(Meter::default()));
     let trace_buffer = TraceBuffer::new_shared(config.trace_buffer_min_entries, config.trace_buffer_max_size);
     let mut stage_builder = TokioBuilder::default()
         .with_trace_buffer(trace_buffer)
         .with_global_epoch_offset(config.compute_global_clock_offset());
+    stage_builder.resources().put::<ResolverResource>(resolver);
 
     let (node_stages, pool) = build_node(&config, config.global_parameters(), meter, &mut stage_builder)?;
     let lifecycle = stage_builder.resources().take::<NodeLifecycle>()?;

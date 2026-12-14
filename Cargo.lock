@@ -154,7 +154,6 @@ dependencies = [
  "amaru-ledger",
  "amaru-mempool",
  "amaru-metrics",
- "amaru-network",
  "amaru-observability",
  "amaru-ouroboros",
  "amaru-ouroboros-traits",

@@ -27,6 +27,9 @@ pub use validators::*;
 pub mod connections;
 pub use connections::*;
 
+pub mod resolve;
+pub use resolve::*;
+
 pub mod peers;
 pub use peers::*;
 

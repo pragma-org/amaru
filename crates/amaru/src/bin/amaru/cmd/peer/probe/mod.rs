@@ -35,7 +35,8 @@ use amaru::{
     observability::Color,
 };
 use amaru_kernel::{NetworkName, Peer, PeerCandidate, utils::duration};
-use amaru_network::resolve::{init_resolver, resolve_all_peers};
+use amaru_network::resolve::SystemResolver;
+use amaru_ouroboros::Resolver;
 use amaru_protocols::protocol_messages::version_number::VersionNumber;
 use anyhow::{Context, bail};
 use clap::Parser;
@@ -456,8 +457,7 @@ fn parse_targets(raw: &[String]) -> anyhow::Result<Vec<PeerCandidate>> {
 
 async fn run(args: Args) -> anyhow::Result<()> {
     let candidates = parse_targets(&args.targets)?;
-    // Needed for CIP-0155 SRV lookups; host A/AAAA uses tokio lookup and is unaffected.
-    init_resolver().context("failed to initialise DNS resolver for peer probe")?;
+    let resolver = SystemResolver::from_system().context("failed to initialise DNS resolver for peer probe")?;
 
     let actions = Actions::from_args(&args);
     let max_n2n_version = resolve_requested_version(args.requested_version)?;
@@ -467,7 +467,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
 
     let mut reports = Vec::with_capacity(candidates.len());
     for candidate in &candidates {
-        let peers = resolve_all_peers(candidate).await;
+        let peers: Vec<Peer> = resolver.resolve(candidate.clone()).await.into_iter().map(|(_, peer)| peer).collect();
         if peers.is_empty() {
             reports.push(probe_resolve_failed(candidate, &args, stream, color));
             continue;
