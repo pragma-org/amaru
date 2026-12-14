@@ -13,8 +13,8 @@
 // limitations under the License.
 
 //! A [`Peer`] is a viable network address, not a node identity and not a promise that dialing
-//! succeeds. A [`PeerCandidate`] is a bootstrap name that may already be a [`Peer`], a
-//! hostname+port (A/AAAA), or a DNS name for SRV lookup.
+//! succeeds. A [`PeerCandidate`] is that address, or a DNS name. Resolution of the name is
+//! defined by `Resolver` in `amaru-ouroboros-traits`.
 
 use std::{
     cmp::Ordering,
@@ -404,13 +404,12 @@ pub enum DnsNameError {
     Invalid(String),
 }
 
-/// A bootstrap name that may already be a [`Peer`] or may need DNS.
+/// A socket, or a DNS name for the `Resolver` trait in `amaru-ouroboros-traits`.
 ///
-/// The variant selects the resolution path (always to **one** [`Peer`] at dial time):
-/// - [`Socket`](Self::Socket): already a viable address; no lookup.
-/// - [`Host`](Self::Host): A/AAAA lookup of `host`; first address that is a viable [`Peer`], using `port`.
-/// - [`Srv`](Self::Srv): DNS SRV lookup of `name`; records are tried in RFC 2782 priority order
-///   (lower first) and lookup stops at the first viable target address (that target's SRV port).
+/// The variant is syntax:
+/// - [`Socket`](Self::Socket) is already a viable address.
+/// - [`Host`](Self::Host) is a hostname plus a port.
+/// - [`Srv`](Self::Srv) is a DNS name with no port, for CIP-0155 SRV.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind")]
 pub enum PeerCandidate {
@@ -420,10 +419,7 @@ pub enum PeerCandidate {
     /// Hostname (not a literal IP) plus port.
     #[serde(rename = "host")]
     Host { host: DnsName, port: u16 },
-    /// DNS name for CIP-0155 SRV lookup (no port in the name).
-    ///
-    /// Resolution queries `_cardano._tcp.<name>` (see [`Self::cardano_srv_name`]), tries SRV
-    /// records in priority order, and yields the first viable [`Peer`].
+    /// DNS name with no port. CIP-0155 SRV resolution is defined on `Resolver`.
     #[serde(rename = "srv")]
     Srv { name: DnsName },
 }
@@ -447,6 +443,16 @@ impl PeerCandidate {
         Self::Srv { name }
     }
 
+    /// Hostname or CIP-0155 SRV name.
+    ///
+    /// `Some(port)` is an A/AAAA host. `None` is SRV.
+    pub fn named(name: DnsName, port: Option<u16>) -> Self {
+        match port {
+            Some(port) => Self::host(name, port),
+            None => Self::srv(name),
+        }
+    }
+
     /// `Some` iff this candidate needs no DNS.
     pub fn as_peer(&self) -> Option<Peer> {
         match self {
@@ -465,21 +471,6 @@ impl PeerCandidate {
     /// Whether this candidate requires name resolution.
     pub fn needs_resolution(&self) -> bool {
         !matches!(self, Self::Socket(_))
-    }
-
-    /// DNS name to query for a CIP-0155 Cardano SRV record (`_cardano._tcp.<name>`).
-    ///
-    /// The ledger / snapshot stores the domain only; the `_cardano._tcp` prefix is added here
-    /// (the registry prefix for the Cardano node, which is TCP-only). If `name` is already a
-    /// `_cardano._tcp.` query (matched case-insensitively), it is returned unchanged.
-    pub fn cardano_srv_name(name: &DnsName) -> String {
-        const PREFIX: &str = "_cardano._tcp.";
-        let name = name.as_str();
-        if name.len() >= PREFIX.len() && name[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
-            name.to_string()
-        } else {
-            format!("{PREFIX}{name}")
-        }
     }
 }
 
@@ -509,9 +500,9 @@ impl FromStr for PeerCandidate {
         if let Some((host, port)) = s.rsplit_once(':')
             && let Ok(port) = port.parse::<u16>()
         {
-            return Ok(Self::Host { host: DnsName::new(host)?, port });
+            return Ok(Self::named(DnsName::new(host)?, Some(port)));
         }
-        Ok(Self::Srv { name: DnsName::new(s)? })
+        Ok(Self::named(DnsName::new(s)?, None))
     }
 }
 
@@ -576,17 +567,25 @@ mod tests {
         assert_eq!(host.as_peer(), None);
         let srv: PeerCandidate = "example.com".parse().unwrap();
         assert_eq!(srv, PeerCandidate::srv("example.com".parse().unwrap()));
-        assert_eq!(srv.as_srv().map(PeerCandidate::cardano_srv_name).as_deref(), Some("_cardano._tcp.example.com"));
         let prefixed: PeerCandidate = "_cardano._tcp.example.com".parse().unwrap();
-        assert_eq!(
-            prefixed.as_srv().map(PeerCandidate::cardano_srv_name).as_deref(),
-            Some("_cardano._tcp.example.com")
-        );
+        assert_eq!(prefixed, PeerCandidate::srv("_cardano._tcp.example.com".parse().unwrap()));
         let upper: PeerCandidate = "_CARDANO._TCP.example.com".parse().unwrap();
-        assert_eq!(upper.as_srv().map(PeerCandidate::cardano_srv_name).as_deref(), Some("_CARDANO._TCP.example.com"));
+        assert_eq!(upper, PeerCandidate::srv("_CARDANO._TCP.example.com".parse().unwrap()));
         assert!(srv.needs_resolution());
         let err = PeerCandidate::from_str("10.0.0.1").unwrap_err();
         assert!(matches!(err, PeerCandidateParseError::LiteralIpMissingPort(_)));
+    }
+
+    #[test]
+    fn named_with_a_port_is_a_host() {
+        let name = DnsName::new("relay.example").unwrap();
+        assert_eq!(PeerCandidate::named(name.clone(), Some(3001)), PeerCandidate::host(name, 3001));
+    }
+
+    #[test]
+    fn named_without_a_port_is_srv() {
+        let name = DnsName::new("relay.example").unwrap();
+        assert_eq!(PeerCandidate::named(name.clone(), None), PeerCandidate::srv(name));
     }
 
     #[test]

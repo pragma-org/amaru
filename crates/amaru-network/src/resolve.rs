@@ -14,16 +14,15 @@
 
 //! System [`Resolver`] for [`PeerCandidate`].
 //!
-//! A socket is returned as itself. A host name yields the first viable A/AAAA
-//! from `tokio::net::lookup_host`, at [`NON_SRV_PRIORITY`]. A CIP-0155 SRV name
-//! yields every usable `_cardano._tcp` target that resolves, in RFC 2782
-//! priority order (lower first), without weighted sampling. Duplicate addresses
-//! are dropped. The peer-selection effect keeps the first alternative; probe
-//! uses the whole list.
+//! What each candidate resolves to, and in what order, is defined on
+//! [`Resolver`]. This client loads the system DNS
+//! configuration. A host name yields the first viable A/AAAA from
+//! `tokio::net::lookup_host`. SRV lookup uses the hickory client and returns
+//! every usable target. Duplicate addresses are dropped. The peer-selection
+//! effect keeps the first alternative; probe uses the whole list.
 //!
-//! Each [`SystemResolver`] loads the system DNS configuration itself. A missing
-//! or unreadable config fails construction. Lookup failures stay per-candidate:
-//! the list is empty and the reason is logged.
+//! A missing or unreadable config fails construction. Lookup failures stay
+//! per-candidate: the list is empty and the reason is logged.
 
 use std::{
     collections::BTreeSet,
@@ -125,12 +124,13 @@ fn ordered_usable_srv(records: impl IntoIterator<Item = SrvChoice>) -> Vec<SrvCh
     records
 }
 
-/// Look up CIP-0155 `_cardano._tcp.<name>` SRV records.
+/// Look up CIP-0155 SRV records for `name`.
 ///
-/// Returns every usable SRV target that resolves to a peer, preserving priority
-/// order and dropping duplicate addresses.
+/// The query name is the one specified on [`Resolver`](amaru_ouroboros::Resolver).
+/// Every usable target that resolves to a peer is returned, in that priority
+/// order, with duplicate addresses dropped.
 async fn resolve_srv(dns: &TokioResolver, name: &DnsName) -> Vec<(u16, Peer)> {
-    let query = PeerCandidate::cardano_srv_name(name);
+    let query = cardano_srv_name(name);
     let lookup = match dns.srv_lookup(query.as_str()).await {
         Ok(lookup) => lookup,
         Err(error) => {
@@ -187,6 +187,17 @@ async fn resolve_host(host: &str, port: u16) -> Option<Peer> {
         );
     }
     peer
+}
+
+/// CIP-0155 query name from [`Resolver`](amaru_ouroboros::Resolver).
+fn cardano_srv_name(name: &DnsName) -> String {
+    const PREFIX: &str = "_cardano._tcp.";
+    let name = name.as_str();
+    if name.len() >= PREFIX.len() && name[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
+        name.to_string()
+    } else {
+        format!("{PREFIX}{name}")
+    }
 }
 
 fn first_viable_peer(addrs: impl IntoIterator<Item = SocketAddr>) -> Option<Peer> {
@@ -248,6 +259,20 @@ mod tests {
         let _again = SystemResolver::from_system().expect("a second resolver loads the system config on its own");
         let peer = Peer::try_from(v4(1, 3001)).unwrap();
         assert_eq!(ready(resolver.resolve(PeerCandidate::socket(peer))), vec![(NON_SRV_PRIORITY, peer)]);
+    }
+
+    #[test]
+    fn srv_query_adds_the_cardano_prefix() {
+        let name = DnsName::new("example.com").unwrap();
+        assert_eq!(cardano_srv_name(&name), "_cardano._tcp.example.com");
+    }
+
+    #[test]
+    fn srv_query_keeps_a_name_that_already_has_the_prefix() {
+        let prefixed = DnsName::new("_cardano._tcp.example.com").unwrap();
+        assert_eq!(cardano_srv_name(&prefixed), "_cardano._tcp.example.com");
+        let upper = DnsName::new("_CARDANO._TCP.example.com").unwrap();
+        assert_eq!(cardano_srv_name(&upper), "_CARDANO._TCP.example.com");
     }
 
     #[test]
