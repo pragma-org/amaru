@@ -140,8 +140,8 @@ pub trait ReadChainStore: BaseReadChainStore {
     /// for how the range is read.
     fn get_block_points_in_range_and_anchor<'a>(
         &'a self,
-        from: &Point,
-        to: &Point,
+        from: NetworkPoint,
+        to: NetworkPoint,
     ) -> (Point, Box<dyn Iterator<Item = Result<Point, StoreError>> + 'a>) {
         let snapshot = self.snapshot();
         let anchor = snapshot.get_anchor_point();
@@ -173,8 +173,8 @@ pub trait ReadChainStore: BaseReadChainStore {
     /// A gap or read error during the forward walk is returned by the iterator.
     fn get_block_points_in_range_with_anchor<'a>(
         &'a self,
-        from: &Point,
-        to: &Point,
+        from: NetworkPoint,
+        to: NetworkPoint,
         anchor: &Point,
     ) -> Box<dyn Iterator<Item = Result<Point, StoreError>> + 'a> {
         block_points_in_range_on(self.snapshot(), from, to, anchor)
@@ -258,16 +258,7 @@ pub trait ReadChainStore: BaseReadChainStore {
         let snapshot = self.snapshot();
         points.sort_unstable_by_key(|p| Reverse(*p));
         points.dedup();
-        points
-            .into_iter()
-            .find_map(|point| match point {
-                NetworkPoint::Origin => Some(Ok(Point::Origin)),
-                NetworkPoint::Specific(_, hash) if snapshot.is_on_best_chain(point) => {
-                    snapshot.load_point(&hash).map(Ok)
-                }
-                NetworkPoint::Specific(..) => snapshot.find_historical_intersect(point).transpose(),
-            })
-            .transpose()
+        points.into_iter().find_map(|point| resolve_point(&*snapshot, point, None).transpose()).transpose()
     }
 
     /// Return a sparse sample of points from the best chain, starting at the tip, with
@@ -438,48 +429,55 @@ fn ancestors_with_validity_on_snapshot<'a>(
 /// reading the chain from a single snapshot.
 fn block_points_in_range_on<'a>(
     snapshot: Box<dyn BaseReadChainStore + 'a>,
-    from: &Point,
-    to: &Point,
+    from: NetworkPoint,
+    to: NetworkPoint,
     anchor: &Point,
 ) -> Box<dyn Iterator<Item = Result<Point, StoreError>> + 'a> {
-    match valid_block_range(snapshot.as_ref(), from, to, anchor) {
-        Ok(true) => {}
-        Ok(false) => return Box::new(std::iter::empty()),
+    let (from, to) = match resolve_block_range(snapshot.as_ref(), from, to, anchor) {
+        Ok(Some(bounds)) => bounds,
+        Ok(None) => return Box::new(std::iter::empty()),
         Err(error) => return Box::new(std::iter::once(Err(error))),
-    }
-    let Some(parents) = parent_points_in_range(snapshot.as_ref(), from, to, anchor) else {
+    };
+    let Some(parents) = parent_points_in_range(snapshot.as_ref(), &from, &to, anchor) else {
         return Box::new(std::iter::empty());
     };
-    Box::new(best_chain_points_in_range(snapshot, from, to, *anchor).chain(parents.map(Ok)))
+    Box::new(best_chain_points_in_range(snapshot, &from, &to, *anchor).chain(parents.map(Ok)))
 }
 
-fn valid_block_range(
+/// ChainSync intersects only the adopted chain and history. BlockFetch can also follow
+/// a volatile fork after the anchor used for the first page.
+fn resolve_point(
     snapshot: &dyn BaseReadChainStore,
-    from: &Point,
-    to: &Point,
+    point: NetworkPoint,
+    allow_forks_after: Option<&Point>,
+) -> Result<Option<Point>, StoreError> {
+    if allow_forks_after.is_some_and(|anchor| point > anchor.to_network_point()) || snapshot.is_on_best_chain(point) {
+        Ok(snapshot.load_point(&point.hash()).filter(|stored| stored.to_network_point() == point))
+    } else {
+        snapshot.find_historical_intersect(point)
+    }
+}
+
+fn resolve_block_range(
+    snapshot: &dyn BaseReadChainStore,
+    from: NetworkPoint,
+    to: NetworkPoint,
     anchor: &Point,
-) -> Result<bool, StoreError> {
-    if *from == Point::Origin || *to == Point::Origin || from.slot() > to.slot() {
-        return Ok(false);
+) -> Result<Option<(Point, Point)>, StoreError> {
+    if from == NetworkPoint::Origin || to == NetworkPoint::Origin || from.slot_or_default() > to.slot_or_default() {
+        return Ok(None);
     }
 
-    // At a Byron epoch boundary, the regular block can immediately follow the boundary block in the same slot.
-    if from != to
-        && from.slot() == to.slot()
-        && !snapshot.next_historical_header(*from)?.is_some_and(|(next, _)| next == *to)
-    {
-        return Ok(false);
-    }
-
-    // Any point below the anchor must be on the best chain or in imported history.
-    for bound in [from, to] {
-        let point = bound.to_network_point();
-        if bound <= anchor && !snapshot.is_on_best_chain(point) && snapshot.find_historical_intersect(point)?.is_none()
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    let Some(start) = resolve_point(snapshot, from, Some(anchor))? else { return Ok(None) };
+    let end = if from == to {
+        Some(start)
+    } else if start.slot() == to.slot_or_default() {
+        // Only a Byron boundary block and its immediate successor can share a slot.
+        snapshot.next_historical_header(start)?.map(|(point, _)| point).filter(|point| point.to_network_point() == to)
+    } else {
+        resolve_point(snapshot, to, Some(anchor))?
+    };
+    Ok(end.map(|end| (start, end)))
 }
 
 /// Return the points between `from` and `to` (both inclusive) up to the anchor point, following imported history

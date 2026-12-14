@@ -107,25 +107,16 @@ pub fn block_addressed_by(block: RawBlock, hash: &HeaderHash) -> RawBlock {
 /// Panics on store corruption, like [`block_addressed_by`].
 #[expect(clippy::panic)]
 pub fn decode_block_addressed_by(block: &RawBlock, hash: &HeaderHash) -> Block {
-    let header = match block.decode_header() {
-        Ok(header) => header,
-        Err(error) => panic!(
-            "chain-store integrity failure: block stored at key {hash} has an undecodable header ({error}); the database is corrupt and Amaru cannot continue"
-        ),
-    };
-    let actual = header.hash();
+    let block = block
+        .decode()
+        .unwrap_or_else(|error| panic!("chain-store integrity failure: undecodable block at key {hash} ({error})"));
+    let actual = block.header_hash();
     if actual != *hash {
         panic!(
             "chain-store integrity failure: block stored at key {hash} has header hash {actual}; the database is corrupt and Amaru cannot continue"
         );
     }
-    let expected_body = header.body().block_body_hash;
-    let block = match block.decode() {
-        Ok(block) => block,
-        Err(error) => panic!(
-            "chain-store integrity failure: block stored at key {hash} has an undecodable body ({error}); the database is corrupt and Amaru cannot continue"
-        ),
-    };
+    let expected_body = block.header.body().block_body_hash;
     let actual_body = block.body_hash();
     if expected_body != actual_body {
         panic!(

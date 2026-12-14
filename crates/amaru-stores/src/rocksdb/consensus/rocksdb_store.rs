@@ -161,19 +161,15 @@ impl RocksDBStore<DB> {
         &self,
         blocks: &[(NetworkPoint, Option<HeaderHash>, RawBlock)],
     ) -> Result<(), StoreError> {
-        let Some(first_slot) = blocks.iter().map(|(point, _, _)| point.slot_or_default()).min() else {
-            return Ok(());
-        };
-        // A batch beyond the index cannot replace an already indexed same-slot successor.
-        let may_overlap_history =
-            matches!(self.historical_import_progress()?, Some(NetworkPoint::Specific(slot, _)) if slot >= first_slot);
+        let tip = self.historical_import_progress()?;
         self.with_batch(|batch| {
             for (point, parent, block) in blocks {
                 let hash = point.hash();
                 let slot = point.slot_or_default();
                 batch.put([&BLOCK_PREFIX[..], &hash[..]].concat(), block.as_ref());
                 batch.put(block_metadata_key(&hash), to_cbor(&(slot, parent)));
-                if may_overlap_history
+                // Replaying a boundary block must preserve its already indexed same-slot successor.
+                if matches!(tip, Some(NetworkPoint::Specific(last, _)) if slot <= last)
                     && let Some(current) = self.read_historical_block(slot)?
                     && self.read_block_metadata(&current.hash())?.is_some_and(|(_, parent)| parent == Some(hash))
                 {
@@ -213,14 +209,9 @@ impl RocksDBStore<DB> {
     }
 
     fn delete_block(&self, batch: &mut WriteBatch, hash: &HeaderHash) -> Result<(), StoreError> {
-        self.remove_historical_block_index(batch, hash)?;
         batch.delete([&BLOCK_PREFIX[..], &hash[..]].concat());
         batch.delete(block_metadata_key(hash));
         batch.delete([&HEADER_PREFIX[..], &hash[..], &[0]].concat());
-        Ok(())
-    }
-
-    fn remove_historical_block_index(&self, batch: &mut WriteBatch, hash: &HeaderHash) -> Result<(), StoreError> {
         if let Some((slot, parent)) = self.read_block_metadata(hash)?
             && self.read_historical_block(slot)? == Some(NetworkPoint::Specific(slot, *hash))
         {

@@ -758,8 +758,9 @@ fn chainsync_traverses_byron_blocks_and_the_live_chain() {
     }
     assert_eq!(store.next_best_chain_header(&from).unwrap(), NextBestChainHeader::AtTip);
 
-    let range =
-        |from, to| store.get_block_points_in_range_and_anchor(&from, &to).1.collect::<Result<Vec<_>, _>>().unwrap();
+    let range = |from: Point, to: Point| {
+        store.get_block_points_in_range_and_anchor(from.into(), to.into()).1.collect::<Result<Vec<_>, _>>().unwrap()
+    };
     assert_eq!(range(boundary, tip.header.point()), points);
     assert_eq!(range(boundary, regular), [boundary, regular]);
     assert!(range(regular, boundary).is_empty());
@@ -779,7 +780,7 @@ fn chainsync_rejects_a_gap_in_imported_history() {
 
     assert_eq!(store.next_best_chain(&from), None);
     assert!(store.next_best_chain_header(&from).is_err());
-    assert!(store.get_block_points_in_range_and_anchor(&from, &anchor).1.any(|point| point.is_err()));
+    assert!(store.get_block_points_in_range_and_anchor(from.into(), anchor.into()).1.any(|point| point.is_err()));
 
     store.store_block(&missing.header.hash(), &missing.raw).unwrap();
     assert_eq!(store.find_intersect_point(vec![missing.header.point().into()]).unwrap(), None);
@@ -1175,30 +1176,13 @@ fn read_snapshot_supports_find_intersect_point_queries() {
             move |store, _snapshot| {
                 let unknown = NetworkPoint::Specific(Slot::from(999), Hash::new([0xff; HEADER]));
 
-                // intersect one point
-                assert_eq!(
-                    store.find_intersect_point(vec![chain[5].point().to_network_point()]).unwrap(),
-                    Some(chain[5].point())
-                );
-                // intersect the most recent point
-                assert_eq!(
-                    store
-                        .find_intersect_point(vec![
-                            chain[3].point().to_network_point(),
-                            chain[7].point().to_network_point(),
-                        ])
-                        .unwrap(),
-                    Some(chain[7].point())
-                );
-                // intersect the most recent point
-                assert_eq!(
-                    store.find_intersect_point(vec![chain[2].point().to_network_point()]).unwrap(),
-                    Some(chain[2].point())
-                );
-                // intersect with no points
-                assert_eq!(store.find_intersect_point(vec![]).unwrap(), None);
-                // intersect with an unknown point
-                assert_eq!(store.find_intersect_point(vec![unknown]).unwrap(), None);
+                let intersect = |points| store.find_intersect_point(points).unwrap();
+                let point = |index: usize| chain[index].point();
+                assert_eq!(intersect(vec![point(5).into()]), Some(point(5)));
+                assert_eq!(intersect(vec![point(3).into(), point(7).into()]), Some(point(7)));
+                assert_eq!(intersect(vec![point(2).into()]), Some(point(2)));
+                assert_eq!(intersect(vec![]), None);
+                assert_eq!(intersect(vec![unknown]), None);
             }
         },
     );
@@ -2207,9 +2191,6 @@ pub fn copy_recursively(source: impl AsRef<Path>, destination: impl AsRef<Path>)
 }
 
 fn points_in_range(store: &Arc<dyn FullChainStore>, from: &Header, through: &Header) -> Vec<Point> {
-    store
-        .get_block_points_in_range_and_anchor(&from.point(), &through.point())
-        .1
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap()
+    let (_, points) = store.get_block_points_in_range_and_anchor(from.point().into(), through.point().into());
+    points.collect::<Result<_, _>>().unwrap()
 }

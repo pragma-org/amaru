@@ -30,7 +30,7 @@ use amaru_ledger::store::{EpochTransitionProgress, ReadStore, Store, Transaction
 use amaru_observability::{Instrument, debug_span, error, info};
 use amaru_ouroboros::{BaseReadChainStore, ChainStore, Nonces, OpcertSequenceNumbers, WriteChainStore};
 use amaru_stores::rocksdb::{ReadOnlyRocksDB, RocksDB, RocksDbConfig, consensus::RocksDBStore};
-use anyhow::anyhow;
+use anyhow::{Context, anyhow, ensure};
 use pallas_network::{
     facades::PeerClient,
     miniprotocols::{Point as PallasPoint, chainsync::NextResponse},
@@ -43,7 +43,6 @@ use tokio::{
 pub use tokio_util::sync::CancellationToken as BootstrapCancellation;
 use zstd::Decoder as ZstdDecoder;
 
-pub use crate::progress::DownloadProgress;
 use crate::{
     aws::{ARCHIVE_EXTENSION, AnonymousS3Client, S3Config},
     cardano_node::tvar::{import_state_from_tvar, import_utxo_from_tvar},
@@ -119,14 +118,14 @@ pub struct BootstrapReport {
 }
 
 /// Choose whether to prepare the chain database for a historical import.
-pub enum BootstrapChain {
-    Snapshot(PathBuf),
-    WithHistory(PathBuf),
+pub struct BootstrapChain {
+    pub path: PathBuf,
+    pub with_history: bool,
 }
 
 impl From<PathBuf> for BootstrapChain {
     fn from(path: PathBuf) -> Self {
-        Self::Snapshot(path)
+        Self { path, with_history: false }
     }
 }
 
@@ -575,10 +574,7 @@ pub async fn bootstrap_with_observer(
     cancellation: BootstrapCancellation,
     observer: &dyn BootstrapObserver,
 ) -> Result<BootstrapReport, BootstrapError> {
-    let (chain_dir, with_history) = match chain_dir.into() {
-        BootstrapChain::Snapshot(path) => (path, false),
-        BootstrapChain::WithHistory(path) => (path, true),
-    };
+    let BootstrapChain { path: chain_dir, with_history } = chain_dir.into();
     let cancel_on_drop = cancellation.clone().drop_guard();
     let result = async {
         let started_at = Instant::now();
@@ -658,20 +654,36 @@ pub async fn bootstrap_with_observer(
     result
 }
 
+/// Open a bootstrapped store for an initial import or retry before the node has started.
+/// Mark the import as pending so the node can detect an interruption before the first batch.
+pub fn open_history_store(chain_dir: PathBuf, ledger_dir: PathBuf) -> anyhow::Result<(RocksDBStore, Point)> {
+    let store = RocksDBStore::open(&RocksDbConfig::new(chain_dir)).context("open bootstrapped chain database")?;
+    ensure!(
+        store.get_anchor_point() == Point::Origin && store.get_best_chain_tip() == Point::Origin,
+        "the chain database has already been initialized by the node"
+    );
+    let ledger = ReadOnlyRocksDB::new(&RocksDbConfig::new(ledger_dir)).context("open bootstrapped ledger database")?;
+    let ledger_tip = ledger.tip().context("read the stored bootstrap point")?;
+    let header = store
+        .load_header(&ledger_tip.hash())
+        .filter(|header| header.slot() == ledger_tip.slot())
+        .with_context(|| format!("the chain database is missing the bootstrap header at {ledger_tip}"))?;
+    let through = header.point();
+    ensure!(store.has_block(&through.hash())?, "the chain database is missing the bootstrap block at {through}");
+    store.prepare_historical_import(&header)?;
+    Ok((store, through))
+}
+
 /// Import opaque historical blocks through `through`, inclusive, from a verified archive.
 ///
-/// [`BootstrapObserver::on_historical_block`] receives the indexed hash and borrowed raw block
-/// after each database batch commits, in archive order. Callbacks run synchronously; clone the raw
-/// block if it is needed after the callback returns. Reimporting emits the callbacks again.
-///
-/// This only stores blocks: it does not decode them, apply them to the ledger, or emit ledger
-/// adoption events or UTxO deltas. Blocks in a failed or uncommitted batch emit no callbacks.
-/// The iterator must start at the beginning of the archive, so its order supplies parent links.
+/// The iterator must start at genesis so its order supplies parent links. After each batch
+/// commits, `on_block` receives its blocks in archive order without ledger replay. Retrying
+/// an import reports committed blocks again.
 pub fn import_historical_blocks(
     store: &RocksDBStore,
     blocks: impl IntoIterator<Item = anyhow::Result<(NetworkPoint, Vec<u8>)>>,
     through: Point,
-    observer: &dyn BootstrapObserver,
+    mut on_block: impl FnMut(HeaderHash, &RawBlock),
 ) -> anyhow::Result<()> {
     const BATCH_BYTES: usize = 8 * 1024 * 1024;
 
@@ -686,7 +698,7 @@ pub fn import_historical_blocks(
         if batch_bytes >= BATCH_BYTES || finished {
             store.store_historical_blocks(&batch)?;
             for (point, _, raw_block) in batch.drain(..) {
-                observer.on_historical_block(point.hash(), &raw_block);
+                on_block(point.hash(), &raw_block);
             }
             batch_bytes = 0;
         }

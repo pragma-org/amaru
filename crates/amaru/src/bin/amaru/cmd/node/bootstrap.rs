@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{fs, io, path::Path};
 #[cfg(feature = "mithril")]
-use std::{io::IsTerminal, path::PathBuf, time::Duration};
+use std::path::PathBuf;
+use std::{fs, io, path::Path};
 
 use amaru::{
     aws::S3Config,
@@ -22,22 +22,8 @@ use amaru::{
     default_snapshots_dir,
     lifecycle::{Runnable, RuntimeKind},
 };
-#[cfg(feature = "mithril")]
-use amaru_bootstrap::bootstrap::{DownloadProgress, import_historical_blocks};
 use amaru_kernel::{Epoch, GlobalParameters, NetworkName, utils::path::relative_path};
-#[cfg(feature = "mithril")]
-use amaru_kernel::{IsHeader, Point};
-#[cfg(feature = "mithril")]
-use amaru_ledger::store::ReadStore;
-#[cfg(feature = "mithril")]
-use amaru_mithril::HistoricalSnapshot;
 use amaru_observability::{info, warn};
-#[cfg(feature = "mithril")]
-use amaru_ouroboros::BaseReadChainStore;
-#[cfg(feature = "mithril")]
-use amaru_stores::rocksdb::{ReadOnlyRocksDB, RocksDbConfig, consensus::RocksDBStore};
-#[cfg(feature = "mithril")]
-use anyhow::{Context, ensure};
 use clap::Parser;
 
 #[derive(Debug, Parser)]
@@ -133,13 +119,11 @@ async fn run(args: Args) -> anyhow::Result<()> {
         anyhow::bail!("{}", messages.join("; "));
     }
 
-    let chain = db_chain.clone();
     #[cfg(feature = "mithril")]
-    let chain = if args.historical_blocks {
-        amaru_bootstrap::bootstrap::BootstrapChain::WithHistory(chain)
-    } else {
-        chain.into()
-    };
+    let chain =
+        amaru_bootstrap::bootstrap::BootstrapChain { path: db_chain.clone(), with_history: args.historical_blocks };
+    #[cfg(not(feature = "mithril"))]
+    let chain = db_chain;
 
     bootstrap(
         network,
@@ -181,48 +165,44 @@ fn is_populated(dir: &Path) -> Result<bool, io::Error> {
 
 #[cfg(feature = "mithril")]
 async fn import_history(network: NetworkName, chain_dir: PathBuf, ledger_dir: PathBuf) -> anyhow::Result<()> {
+    use std::{
+        io::IsTerminal,
+        time::{Duration, Instant},
+    };
+
+    use amaru_bootstrap::bootstrap::{import_historical_blocks, open_history_store};
+    use amaru_mithril::HistoricalSnapshot;
+    use amaru_progress_bar::{ProgressBar, TerminalProgressBar};
+
     let (store, through) = tokio::task::spawn_blocking(move || open_history_store(chain_dir, ledger_dir)).await??;
     let snapshot = HistoricalSnapshot::fetch(network, through).await?;
-    let total_chunks = snapshot.chunk_count();
-    let terminal = io::stdout().is_terminal() && io::stderr().is_terminal();
-    let mut progress = DownloadProgress::new(
-        terminal,
-        total_chunks,
-        "{spinner:.green} Downloading historical blocks {bar:40.green} [{human_pos}/{human_len} chunks] ({eta} remaining)",
-        Duration::from_secs(30),
-    );
     tokio::task::spawn_blocking(move || {
+        let total_chunks = snapshot.chunk_count();
+        let bar = (io::stdout().is_terminal() && io::stderr().is_terminal()).then(|| TerminalProgressBar::new(
+            total_chunks,
+            "{spinner:.green} Downloading historical blocks {bar:40.green} [{human_pos}/{human_len} chunks] ({eta} remaining)",
+        ));
         let report = |downloaded_chunks, completed| {
             info!(bootstrap::progress::HISTORICAL_BLOCKS, downloaded_chunks, total_chunks, completed);
         };
+        let mut last_log = None;
+        let mut downloaded_chunks = 0;
         let blocks = snapshot.into_blocks_with_progress(|| {
-            progress.advance(1, false, |downloaded_chunks| report(downloaded_chunks, false));
+            downloaded_chunks += 1;
+            if let Some(bar) = &bar {
+                bar.increment();
+            } else if last_log.is_none_or(|last: Instant| last.elapsed() >= Duration::from_secs(30)) {
+                last_log = Some(Instant::now());
+                report(downloaded_chunks, false);
+            }
         });
-        let result = blocks.and_then(|blocks| import_historical_blocks(&store, blocks, through, &()));
-        let downloaded_chunks = progress.clear();
-        if !terminal && result.is_ok() {
+        let result = blocks.and_then(|blocks| import_historical_blocks(&store, blocks, through, |_, _| {}));
+        if let Some(bar) = bar {
+            bar.clear_shared();
+        } else if result.is_ok() {
             report(downloaded_chunks, true);
         }
         result
     })
     .await?
-}
-
-#[cfg(feature = "mithril")]
-fn open_history_store(chain_dir: PathBuf, ledger_dir: PathBuf) -> anyhow::Result<(RocksDBStore, Point)> {
-    let store = RocksDBStore::open(&RocksDbConfig::new(chain_dir)).context("open bootstrapped chain database")?;
-    ensure!(
-        store.get_anchor_point() == Point::Origin && store.get_best_chain_tip() == Point::Origin,
-        "the chain database has already been initialized by the node"
-    );
-    let ledger = ReadOnlyRocksDB::new(&RocksDbConfig::new(ledger_dir)).context("open bootstrapped ledger database")?;
-    let ledger_tip = ledger.tip().context("read the stored bootstrap point")?;
-    let header = store
-        .load_header(&ledger_tip.hash())
-        .filter(|header| header.slot() == ledger_tip.slot())
-        .with_context(|| format!("the chain database is missing the bootstrap header at {ledger_tip}"))?;
-    let through = header.point();
-    ensure!(store.has_block(&through.hash())?, "the chain database is missing the bootstrap block at {through}");
-    store.prepare_historical_import(&header)?;
-    Ok((store, through))
 }

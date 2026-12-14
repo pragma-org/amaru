@@ -15,7 +15,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{self, Cursor, Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom},
     mem::size_of,
     num::NonZeroU64,
     path::{Path, PathBuf},
@@ -23,13 +23,11 @@ use std::{
 
 use amaru_kernel::{
     EraName, HeaderHash, NetworkName, NetworkPoint, Point, Slot,
-    cardano::raw_block::{
-        decode_header_prefix, decode_shelley_header_block_height, extract_block_tag_and_header, hash_header,
-    },
+    cardano::raw_block::{decode_shelley_header_block_height, extract_block_tag_and_header, hash_header},
     cbor, extract_block_header_cbor, size,
 };
-use anyhow::{Context, Result as ImmutableResult};
-use mithril_cardano_node_internal_database::immutable_trio_names;
+use anyhow::{Context, Result as ImmutableResult, ensure};
+use itertools::Itertools;
 
 const BYRON_EBB_TAG: u8 = 0;
 const IMMUTABLE_EXTENSIONS: [&str; 3] = ["chunk", "primary", "secondary"];
@@ -45,18 +43,13 @@ pub(crate) struct ImmutableChunkSize(NonZeroU64);
 
 impl ImmutableChunkSize {
     /// The built-in network's chunk size, equal to its Byron epoch length.
-    pub fn for_network(network: NetworkName) -> io::Result<Self> {
+    pub fn for_network(network: NetworkName) -> ImmutableResult<Self> {
         network
             .as_global_parameters()
             .and_then(|parameters| parameters.consensus_security_param.checked_mul(10))
             .and_then(NonZeroU64::new)
             .map(Self)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("immutable chunk size not known for network {network}"),
-                )
-            })
+            .with_context(|| format!("immutable chunk size not known for network {network}"))
     }
 
     /// The chunk containing an absolute slot, in any era.
@@ -64,11 +57,8 @@ impl ImmutableChunkSize {
         slot.as_u64() / self.0
     }
 
-    fn first_slot(self, chunk: u64) -> io::Result<Slot> {
-        chunk
-            .checked_mul(self.0.get())
-            .map(Slot::from)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "chunk slot overflow"))
+    fn first_slot(self, chunk: u64) -> ImmutableResult<Slot> {
+        chunk.checked_mul(self.0.get()).map(Slot::from).context("chunk slot overflow")
     }
 }
 
@@ -107,33 +97,33 @@ impl IndexedBlock {
         let (tag, header) = extract_block_tag_and_header(&self.bytes)?;
         let era = EraName::from_header_variant(tag.saturating_sub(1)).context("unsupported historical block era")?;
         let byron_tag = (era == EraName::Byron).then_some(tag);
-        let mut decoder = cbor::Decoder::new(header);
-        let (position, parent) = decode_header_prefix(&mut decoder, byron_tag.is_some())?;
-        let hash = self.index.hash;
+        let SecondaryEntry { hash, slot_or_epoch, .. } = self.index;
         let actual_hash = hash_header(header, byron_tag);
-        anyhow::ensure!(actual_hash == hash, "historical header hash mismatch: indexed {hash}, actual {actual_hash}");
-        if let Some(previous) = previous {
-            anyhow::ensure!(parent == Some(previous), "broken historical chain: expected parent {previous}");
-        }
+        ensure!(actual_hash == hash, "historical header hash mismatch: indexed {hash}, actual {actual_hash}");
 
         let chunk = self.chunk;
-        let indexed = self.index.slot_or_epoch;
         let boundary = tag == BYRON_EBB_TAG;
-        let slot = if boundary { chunk_size.first_slot(indexed)? } else { indexed.into() };
-        anyhow::ensure!(
-            chunk_size.chunk_for_slot(slot) == chunk,
-            "indexed slot {slot} does not belong to chunk {chunk} with layout {chunk_size:?}"
-        );
-        if let Some((_, header_slot)) = position {
-            anyhow::ensure!(slot == header_slot, "historical slot mismatch: indexed {slot}, header {header_slot}");
+        let slot = if boundary { chunk_size.first_slot(slot_or_epoch)? } else { slot_or_epoch.into() };
+        ensure!(chunk_size.chunk_for_slot(slot) == chunk, "indexed slot {slot} does not belong to chunk {chunk}");
+
+        let mut decoder = cbor::Decoder::new(header);
+        let parent: Option<HeaderHash> = if era == EraName::Byron {
+            decoder.array()?;
+            decoder.u32()?; // Protocol magic.
+            let parent = decoder.decode()?;
+            decoder.skip()?; // Body proof.
+            decoder.array()?;
+            let position = if boundary { (decoder.u64()?, 0) } else { decoder.decode()? };
+            ensure!(position == (chunk, slot.as_u64() % chunk_size.0), "historical Byron slot mismatch at {slot}");
+            parent
         } else {
-            // The index has already fixed the chunk and absolute slot.
-            let (epoch, relative_slot) = decode_byron_position(&mut decoder, boundary)?;
-            let indexed_offset = slot.as_u64() % chunk_size.0;
-            anyhow::ensure!(
-                (epoch, relative_slot) == (chunk, indexed_offset),
-                "historical Byron slot mismatch: indexed epoch {chunk} slot {indexed_offset}, header epoch {epoch} slot {relative_slot}"
-            );
+            decode_shelley_header_block_height(&mut decoder)?;
+            let header_slot = decoder.decode::<Slot>()?;
+            ensure!(slot == header_slot, "historical slot mismatch: indexed {slot}, header {header_slot}");
+            decoder.decode()?
+        };
+        if let Some(previous) = previous {
+            ensure!(parent == Some(previous), "broken historical chain: expected parent {previous}");
         }
         Ok(NetworkPoint::Specific(slot, hash))
     }
@@ -144,36 +134,26 @@ fn read_chunk(
     chunk: u64,
 ) -> ImmutableResult<impl DoubleEndedIterator<Item = ImmutableResult<IndexedBlock>> + use<>> {
     let file = fs::File::open(immutable_file_path(immutable_dir, chunk, "chunk"))?;
-    let chunk_len = file.metadata()?.len();
-    let entries = read_secondary_entries(&immutable_file_path(immutable_dir, chunk, "secondary"), chunk_len)?;
-    Ok(read_chunk_blocks(chunk, file, chunk_len, entries))
+    let secondary = immutable_file_path(immutable_dir, chunk, "secondary");
+    read_chunk_blocks(chunk, file, &fs::read(&secondary)?)
+        .with_context(|| format!("invalid secondary index {}", secondary.display()))
 }
 
-pub(crate) fn read_buffered_chunk(
+pub(crate) fn read_chunk_blocks<R: Read + Seek>(
     chunk: u64,
-    blocks: Vec<u8>,
+    mut file: R,
     secondary: &[u8],
-) -> ImmutableResult<impl Iterator<Item = ImmutableResult<IndexedBlock>> + use<>> {
-    let chunk_len = blocks.len() as u64;
-    let entries = parse_secondary_entries(secondary, chunk_len)
-        .with_context(|| format!("invalid secondary index for Mithril chunk {chunk}"))?;
-    Ok(read_chunk_blocks(chunk, Cursor::new(blocks), chunk_len, entries))
-}
-
-fn read_chunk_blocks(
-    chunk: u64,
-    mut file: impl Read + Seek,
-    chunk_len: u64,
-    entries: Vec<SecondaryEntry>,
-) -> impl DoubleEndedIterator<Item = ImmutableResult<IndexedBlock>> {
-    (0..entries.len()).map(move |position| {
+) -> ImmutableResult<impl DoubleEndedIterator<Item = ImmutableResult<IndexedBlock>> + use<R>> {
+    let chunk_len = file.seek(SeekFrom::End(0))?;
+    let entries = parse_secondary_entries(secondary, chunk_len)?;
+    Ok((0..entries.len()).map(move |position| {
         let index = entries[position];
         let end = entries.get(position + 1).map_or(chunk_len, |next| next.offset);
         let mut bytes = vec![0; usize::try_from(end - index.offset)?];
         file.seek(SeekFrom::Start(index.offset))?;
         file.read_exact(&mut bytes)?;
         Ok(IndexedBlock { chunk, index, bytes })
-    })
+    }))
 }
 
 /// Check header hashes, parent links, and indexed slots for a certified stream starting at genesis.
@@ -181,25 +161,15 @@ pub(crate) fn verify_indexed_blocks(
     blocks: impl Iterator<Item = ImmutableResult<IndexedBlock>>,
     chunk_size: ImmutableChunkSize,
 ) -> impl Iterator<Item = ImmutableResult<(NetworkPoint, Vec<u8>)>> {
-    blocks.scan(None, move |previous, block| {
-        Some(block.and_then(|block| {
-            let point = block.verified_point(chunk_size, *previous).with_context(|| {
-                format!("historical block in chunk {} at offset {}", block.chunk, block.index.offset)
-            })?;
-            *previous = Some(point.hash());
-            Ok((point, block.bytes))
-        }))
+    let mut previous = None;
+    blocks.map(move |block| {
+        let block = block?;
+        let point = block
+            .verified_point(chunk_size, previous)
+            .with_context(|| format!("historical block in chunk {} at offset {}", block.chunk, block.index.offset))?;
+        previous = Some(point.hash());
+        Ok((point, block.bytes))
     })
-}
-
-/// Read the Byron epoch and slot-in-epoch from the header after the parent hash.
-fn decode_byron_position(
-    decoder: &mut cbor::Decoder<'_>,
-    is_epoch_boundary: bool,
-) -> Result<(u64, u64), cbor::decode::Error> {
-    decoder.skip()?; // Body proof.
-    decoder.array()?;
-    if is_epoch_boundary { Ok((decoder.u64()?, 0)) } else { decoder.decode() }
 }
 
 /// Iterates over every decodable block in immutable chunk order.
@@ -209,14 +179,12 @@ fn decode_byron_position(
 pub fn iter_immutable_blocks(
     immutable_dir: &Path,
 ) -> io::Result<impl Iterator<Item = ImmutableResult<ImmutableBlock>> + use<>> {
-    Ok(immutable_raw_blocks_iter(immutable_dir, list_immutable_chunks(immutable_dir)?).map(|block| {
-        let block = block?;
-        let header_cbor = extract_block_header_cbor(&block.bytes)
-            .with_context(|| {
-                format!("failed to decode immutable block in chunk {} at offset {}", block.chunk, block.index.offset)
-            })?
+    Ok(immutable_raw_blocks_iter(immutable_dir, 0)?.map(|block| {
+        let IndexedBlock { chunk, index, bytes } = block?;
+        let header_cbor = extract_block_header_cbor(&bytes)
+            .with_context(|| format!("failed to decode immutable block in chunk {chunk} at offset {}", index.offset))?
             .to_vec();
-        Ok(ImmutableBlock { hash: hash_header(&header_cbor, None), header_cbor, raw_block: block.bytes })
+        Ok(ImmutableBlock { hash: hash_header(&header_cbor, None), header_cbor, raw_block: bytes })
     }))
 }
 
@@ -229,16 +197,13 @@ pub fn read_blocks_after_point(
     network: NetworkName,
     point: Point,
 ) -> ImmutableResult<impl Iterator<Item = ImmutableResult<Vec<u8>>>> {
-    let chunks = list_immutable_chunks(immutable_dir)?;
     let first_chunk = match point {
-        Point::Origin => None,
-        Point::Specific(slot, _, _) => Some(ImmutableChunkSize::for_network(network)?.chunk_for_slot(slot)),
+        Point::Origin => 0,
+        Point::Specific(slot, _, _) => chunk_for_slot(network, slot)?,
     };
-    let chunks =
-        chunks.into_iter().skip_while(|chunk| first_chunk.is_some_and(|first_chunk| *chunk < first_chunk)).collect();
-    let mut blocks = immutable_raw_blocks_iter(immutable_dir, chunks).map(|block| block.map(|block| block.bytes));
-    if let Point::Specific(..) = point {
-        consume_through_point(&mut blocks, point)?;
+    let mut blocks = immutable_raw_blocks_iter(immutable_dir, first_chunk)?.map_ok(|block| block.bytes);
+    if let Point::Specific(slot, _, _) = point {
+        consume_through_point(&mut blocks, point, slot.as_u64())?;
     }
     Ok(blocks)
 }
@@ -248,57 +213,31 @@ pub fn read_blocks_after_point(
 /// Without a slot limit, only the final block is decoded. With a limit, chunks are scanned
 /// backwards until the last eligible block is found.
 pub fn last_immutable_point(immutable_dir: &Path, until_slot: Option<Slot>) -> ImmutableResult<Option<Point>> {
-    list_immutable_chunks(immutable_dir)?
-        .into_iter()
+    immutable_raw_blocks_iter(immutable_dir, 0)?
         .rev()
-        .map(|chunk| last_point_in_chunk(immutable_dir, chunk, until_slot))
-        .find_map(Result::transpose)
-        .transpose()
-}
-
-fn last_point_in_chunk(immutable_dir: &Path, chunk: u64, until_slot: Option<Slot>) -> ImmutableResult<Option<Point>> {
-    read_chunk(immutable_dir, chunk)?
-        .rev()
-        .map(|block| {
-            let point = parse_block_point(&block?.bytes)?;
-            Ok(until_slot.is_none_or(|limit| point.slot_or_default() <= limit).then_some(point))
-        })
-        .find_map(Result::transpose)
+        .map(|block| parse_block_point(&block?.bytes).map_err(anyhow::Error::from))
+        .filter_ok(|point| until_slot.is_none_or(|limit| point.slot() <= limit))
+        .next()
         .transpose()
 }
 
 fn immutable_raw_blocks_iter(
     immutable_dir: &Path,
-    chunks: Vec<u64>,
-) -> impl Iterator<Item = ImmutableResult<IndexedBlock>> + use<> {
+    first_chunk: u64,
+) -> io::Result<impl DoubleEndedIterator<Item = ImmutableResult<IndexedBlock>> + use<>> {
+    let chunks = fs::read_dir(immutable_dir)?
+        .filter_map_ok(|entry| immutable_file_parts(&entry.path()))
+        .filter_map_ok(|(chunk, extension)| (extension == "chunk" && chunk >= first_chunk).then_some(chunk))
+        .collect::<io::Result<BTreeSet<_>>>()?;
     let immutable_dir = immutable_dir.to_path_buf();
-    iter_indexed_chunks(chunks.into_iter(), move |chunk| read_chunk(&immutable_dir, chunk))
+    Ok(iter_indexed_chunks(chunks.into_iter(), move |chunk| read_chunk(&immutable_dir, chunk)))
 }
 
-pub(crate) fn iter_indexed_chunks<I: Iterator<Item = ImmutableResult<IndexedBlock>>>(
-    chunks: impl Iterator<Item = u64>,
-    mut read_chunk: impl FnMut(u64) -> ImmutableResult<I>,
-) -> impl Iterator<Item = ImmutableResult<IndexedBlock>> {
-    chunks.flat_map(move |chunk| {
-        let (blocks, error) = match read_chunk(chunk) {
-            Ok(blocks) => (Some(blocks), None),
-            Err(error) => (None, Some(Err(error))),
-        };
-        blocks.into_iter().flatten().chain(error)
-    })
-}
-
-fn list_immutable_chunks(immutable_dir: &Path) -> Result<Vec<u64>, io::Error> {
-    fs::read_dir(immutable_dir)?
-        .map(|entry| {
-            entry.map(|entry| {
-                immutable_file_parts(&entry.path())
-                    .and_then(|(chunk, extension)| (extension == "chunk").then_some(chunk))
-            })
-        })
-        .filter_map(Result::transpose)
-        .collect::<Result<BTreeSet<_>, _>>()
-        .map(|chunks| chunks.into_iter().collect())
+pub(crate) fn iter_indexed_chunks<I: DoubleEndedIterator<Item = ImmutableResult<IndexedBlock>>>(
+    chunks: impl DoubleEndedIterator<Item = u64>,
+    read_chunk: impl FnMut(u64) -> ImmutableResult<I>,
+) -> impl DoubleEndedIterator<Item = ImmutableResult<IndexedBlock>> {
+    chunks.map(read_chunk).flatten_ok().map(Result::flatten)
 }
 
 fn immutable_file_parts(path: &Path) -> Option<(u64, &'static str)> {
@@ -310,13 +249,14 @@ fn immutable_file_parts(path: &Path) -> Option<(u64, &'static str)> {
 fn consume_through_point(
     blocks: &mut impl Iterator<Item = ImmutableResult<Vec<u8>>>,
     point: Point,
+    target_slot: u64,
 ) -> ImmutableResult<()> {
     for block in blocks {
         let block_point = parse_block_point(&block?)?;
         if block_point == point {
             return Ok(());
         }
-        if block_point.slot_or_default() > point.slot_or_default() {
+        if block_point.slot_or_default().as_u64() > target_slot {
             break;
         }
     }
@@ -371,10 +311,11 @@ pub(crate) fn validate_immutable_files(immutable_dir: &Path) -> ImmutableResult<
         files_by_chunk.entry(chunk).or_default().insert(extension);
     }
 
-    for (previous, next) in files_by_chunk.keys().zip(files_by_chunk.keys().skip(1)) {
-        if previous.checked_add(1) != Some(*next) {
-            return Err(anyhow::anyhow!("immutable chunk sequence is not continuous between {previous} and {next}"));
-        }
+    for (previous, next) in files_by_chunk.keys().tuple_windows() {
+        ensure!(
+            previous.checked_add(1) == Some(*next),
+            "immutable chunk sequence is not continuous between {previous} and {next}"
+        );
     }
 
     for (chunk, extensions) in &files_by_chunk {
@@ -386,9 +327,7 @@ pub(crate) fn validate_immutable_files(immutable_dir: &Path) -> ImmutableResult<
                 ));
             }
         }
-        let chunk_path = immutable_file_path(immutable_dir, *chunk, "chunk");
-        let chunk_len = fs::metadata(chunk_path)?.len();
-        read_secondary_entries(&immutable_file_path(immutable_dir, *chunk, "secondary"), chunk_len)?;
+        drop(read_chunk(immutable_dir, *chunk)?);
     }
 
     Ok(files_by_chunk.last_key_value().map(|(chunk, _)| *chunk))
@@ -407,48 +346,49 @@ pub fn first_missing_immutable_chunk(immutable_dir: &Path) -> Result<u64, io::Er
 }
 
 pub(crate) fn immutable_chunk_is_complete(immutable_dir: &Path, chunk: u64) -> io::Result<bool> {
-    for name in immutable_trio_names(chunk) {
-        let path = immutable_dir.join(name);
-        match fs::metadata(&path) {
-            Ok(metadata) if metadata.is_file() => {}
-            Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("expected a regular file at {}", path.display()),
-                ));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error),
+    IMMUTABLE_EXTENSIONS.into_iter().try_fold(true, |complete, extension| {
+        if !complete {
+            return Ok(false);
         }
-    }
-    Ok(true)
+        let path = immutable_file_path(immutable_dir, chunk, extension);
+        match fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => Ok(true),
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("expected a regular file at {}", path.display()),
+            )),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    })
+}
+
+pub(crate) fn immutable_trio_names(chunk: u64) -> [String; 3] {
+    IMMUTABLE_EXTENSIONS.map(|extension| immutable_file_name(chunk, extension))
 }
 
 fn immutable_file_path(immutable_dir: &Path, chunk: u64, extension: &str) -> PathBuf {
-    immutable_dir.join(format!("{chunk:05}.{extension}"))
+    immutable_dir.join(immutable_file_name(chunk, extension))
+}
+
+fn immutable_file_name(chunk: u64, extension: &str) -> String {
+    format!("{chunk:05}.{extension}")
 }
 
 const SECONDARY_HASH_OFFSET: usize = 16;
 const SECONDARY_SLOT_OFFSET: usize = SECONDARY_HASH_OFFSET + size::HEADER;
 const SECONDARY_ENTRY_SIZE: usize = SECONDARY_SLOT_OFFSET + size_of::<u64>();
 
-fn read_secondary_entries(secondary_path: &Path, chunk_len: u64) -> io::Result<Vec<SecondaryEntry>> {
-    let secondary = fs::read(secondary_path)?;
-    parse_secondary_entries(&secondary, chunk_len)
-        .map_err(|error| io::Error::new(error.kind(), format!("{error} in {}", secondary_path.display())))
-}
-
 fn parse_secondary_entries(secondary: &[u8], chunk_len: u64) -> io::Result<Vec<SecondaryEntry>> {
-    if !secondary.len().is_multiple_of(SECONDARY_ENTRY_SIZE) {
+    let (entries, remainder) = secondary.as_chunks::<SECONDARY_ENTRY_SIZE>();
+    if !remainder.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("invalid immutable secondary index size: {} bytes", secondary.len()),
         ));
     }
 
-    let entries = secondary
-        .as_chunks::<SECONDARY_ENTRY_SIZE>()
-        .0
+    let entries = entries
         .iter()
         .map(|entry| SecondaryEntry {
             offset: u64::from_be_bytes(std::array::from_fn(|i| entry[i])),

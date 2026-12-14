@@ -17,7 +17,7 @@ use std::{fmt, ops::Deref, sync::Arc};
 use minicbor::decode;
 
 use crate::{
-    Block, BlockHeight, EraName, Hasher, Header, HeaderHash, Slot, cardano::network_block::NetworkBlock, cbor, to_cbor,
+    Block, BlockHeight, EraName, Hasher, Header, HeaderHash, cardano::network_block::NetworkBlock, cbor, to_cbor,
     utils::debug_bytes,
 };
 
@@ -179,22 +179,6 @@ pub fn decode_shelley_header_block_height(decoder: &mut cbor::Decoder<'_>) -> Re
     decoder.array()?;
     decoder.array()?;
     decoder.u64().map(BlockHeight::from)
-}
-
-/// Read the height and absolute slot when present, then the parent hash.
-/// For Byron, the epoch and slot-in-epoch follow the parent and body proof.
-pub fn decode_header_prefix(
-    decoder: &mut cbor::Decoder<'_>,
-    byron: bool,
-) -> Result<(Option<(BlockHeight, Slot)>, Option<HeaderHash>), cbor::decode::Error> {
-    let position = if byron {
-        decoder.array()?;
-        decoder.u32()?;
-        None
-    } else {
-        Some((decode_shelley_header_block_height(decoder)?, decoder.decode()?))
-    };
-    Ok((position, decoder.decode()?))
 }
 
 /// Hash the original header CBOR. Byron hashes the pair of its block tag and header.

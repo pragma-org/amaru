@@ -15,7 +15,7 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Read},
+    io::{self, Cursor, Read},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
@@ -26,7 +26,7 @@ use amaru_observability::{info, warn};
 use amaru_progress_bar::{ProgressBar, ProgressBarExt};
 use anyhow::{Context, anyhow, ensure};
 use async_trait::async_trait;
-use mithril_cardano_node_internal_database::immutable_trio_names;
+use itertools::Itertools;
 use mithril_client::{
     CardanoDatabaseSnapshot, Client, ClientBuilder, MessageBuilder, MithrilCertificate,
     cardano_database_client::{CardanoDatabaseClient, DownloadUnpackOptions, ImmutableFileRange, VerifiedDigests},
@@ -40,8 +40,9 @@ use tar::Archive;
 use thiserror::Error;
 
 use crate::immutable::{
-    ImmutableChunkSize, chunk_for_slot, immutable_chunk_is_complete, iter_indexed_chunks, read_buffered_chunk,
-    validate_immutable_files, validate_immutable_resume_point, validated_download_boundary, verify_indexed_blocks,
+    ImmutableChunkSize, chunk_for_slot, immutable_chunk_is_complete, immutable_trio_names, iter_indexed_chunks,
+    read_chunk_blocks, validate_immutable_files, validate_immutable_resume_point, validated_download_boundary,
+    verify_indexed_blocks,
 };
 
 type ProgressFactory = Arc<dyn Fn(usize, &str) -> Box<dyn ProgressBar + Send + Sync> + Send + Sync>;
@@ -372,41 +373,41 @@ async fn build_client(
         .map_err(|source| MithrilDownloadError::Unavailable { source })
 }
 
-async fn latest_snapshot(
-    database_client: &CardanoDatabaseClient,
+async fn certified_snapshot(
+    client: &Client,
     from_chunk: u64,
     required_chunk: u64,
-) -> Result<(String, CardanoDatabaseSnapshot), MithrilDownloadError> {
-    let snapshots = database_client.list().await.map_err(|source| MithrilDownloadError::Unavailable { source })?;
+    observer: Option<&dyn MithrilDownloadObserver>,
+) -> Result<(String, CardanoDatabaseSnapshot, MithrilCertificate), MithrilDownloadError> {
+    let database_client = client.cardano_database_v2();
+    let unavailable = |source| MithrilDownloadError::Unavailable { source };
+    let snapshots = database_client.list().await.map_err(unavailable)?;
     let selected = snapshots
         .into_iter()
         .max_by(|left, right| left.beacon.cmp(&right.beacon))
-        .ok_or_else(|| MithrilDownloadError::Unavailable { source: anyhow!("no Mithril cardano-db snapshot found") })?;
+        .ok_or_else(|| unavailable(anyhow!("no Mithril cardano-db snapshot found")))?;
     info!(mithril::snapshot::FETCH, hash = selected.hash, from_chunk);
     let snapshot = database_client
         .get(&selected.hash)
         .await
-        .map_err(|source| MithrilDownloadError::Unavailable { source })?
-        .ok_or_else(|| MithrilDownloadError::Unavailable {
-            source: anyhow!("Mithril snapshot not found: {}", selected.hash),
-        })?;
+        .map_err(unavailable)?
+        .ok_or_else(|| unavailable(anyhow!("Mithril snapshot not found: {}", selected.hash)))?;
     let through_chunk = snapshot.beacon.immutable_file_number;
     if required_chunk > through_chunk {
         return Err(MithrilDownloadError::Inapplicable { through_chunk, required_chunk });
     }
-    Ok((selected.hash, snapshot))
-}
-
-async fn verify_snapshot_certificate(
-    client: &Client,
-    snapshot: &CardanoDatabaseSnapshot,
-) -> Result<MithrilCertificate, MithrilDownloadError> {
-    client
+    if let Some(observer) = observer {
+        observer.on_progress(MithrilDownloadProgress::SnapshotSelected { hash: selected.hash.clone(), through_chunk });
+        observer
+            .on_progress(MithrilDownloadProgress::StageChanged { stage: MithrilDownloadStage::ValidatingCertificate });
+    }
+    let certificate = client
         .certificate()
         .verify_chain(&snapshot.certificate_hash)
         .await
         .context("verify the Mithril certificate chain")
-        .map_err(|source| MithrilDownloadError::Validation { source })
+        .map_err(|source| MithrilDownloadError::Validation { source })?;
+    Ok((selected.hash, snapshot, certificate))
 }
 
 async fn verify_snapshot_digests(
@@ -447,15 +448,9 @@ async fn download_from_mithril_with_chunk_range(
     let client = build_client(network, Some(feedback)).await?;
     let database_client = client.cardano_database_v2();
     let required_chunk = resume_chunk.into_iter().chain(requested_through_chunk).fold(from_chunk, u64::max);
-    let (snapshot_hash, snapshot) = latest_snapshot(&database_client, from_chunk, required_chunk).await?;
-    let snapshot_through_chunk = snapshot.beacon.immutable_file_number;
-    let through_chunk = requested_through_chunk.unwrap_or(snapshot_through_chunk);
-    observer.on_progress(MithrilDownloadProgress::SnapshotSelected {
-        hash: snapshot_hash.clone(),
-        through_chunk: snapshot_through_chunk,
-    });
-    observer.on_progress(MithrilDownloadProgress::StageChanged { stage: MithrilDownloadStage::ValidatingCertificate });
-    let certificate = verify_snapshot_certificate(&client, &snapshot).await?;
+    let (snapshot_hash, snapshot, certificate) =
+        certified_snapshot(&client, from_chunk, required_chunk, Some(observer.as_ref())).await?;
+    let through_chunk = requested_through_chunk.unwrap_or(snapshot.beacon.immutable_file_number);
 
     let immutable_file_range = requested_through_chunk.map_or(ImmutableFileRange::From(from_chunk), |through_chunk| {
         ImmutableFileRange::Range(from_chunk, through_chunk)
@@ -686,9 +681,8 @@ impl HistoricalSnapshot {
         let through_chunk = chunk_size.chunk_for_slot(through.slot_or_default());
         let client = build_client(network, None).await?;
         let database_client = client.cardano_database_v2();
-        let (_, snapshot) = latest_snapshot(&database_client, 0, through_chunk).await?;
+        let (_, snapshot, certificate) = certified_snapshot(&client, 0, through_chunk, None).await?;
         let snapshot_through = snapshot.beacon.immutable_file_number;
-        let certificate = verify_snapshot_certificate(&client, &snapshot).await?;
         let digests = verify_snapshot_digests(&database_client, &certificate, &snapshot).await?.digests;
         // The signed Merkle root commits to the digest values in filename order.
         // Require the canonical filenames so each position identifies exactly one file.
@@ -697,7 +691,7 @@ impl HistoricalSnapshot {
                 && (0..=snapshot_through).flat_map(immutable_trio_names).all(|name| digests.contains_key(&name)),
             "Mithril digest manifest does not cover the canonical immutable file range"
         );
-        let mut locations = snapshot
+        let locations = snapshot
             .immutables
             .locations
             .into_iter()
@@ -706,13 +700,11 @@ impl HistoricalSnapshot {
                     uri,
                     compression_algorithm: Some(CompressionAlgorithm::Zstandard),
                 } => Some(uri),
-                ImmutablesLocation::CloudStorage { .. }
-                | ImmutablesLocation::Ipfs { .. }
-                | ImmutablesLocation::Unknown => None,
+                ImmutablesLocation::CloudStorage { .. } | ImmutablesLocation::Unknown => None,
             })
-            .collect::<Vec<_>>();
+            .sorted()
+            .collect_vec();
         ensure!(!locations.is_empty(), "Mithril snapshot has no Zstandard immutable download locations");
-        locations.sort();
         Ok(Self { chunk_size, through, locations, digests })
     }
 
@@ -735,15 +727,14 @@ impl HistoricalSnapshot {
         let chunk_count = self.chunk_count();
         let read_chunk = move |chunk| {
             let (blocks, secondary) = self.download_chunk(&http, chunk)?;
-            read_buffered_chunk(chunk, blocks, &secondary)
+            read_chunk_blocks(chunk, Cursor::new(blocks), &secondary)
+                .with_context(|| format!("invalid secondary index for Mithril chunk {chunk}"))
         };
-        let target = verify_indexed_blocks(read_chunk(chunk_count - 1)?, chunk_size)
-            .find(|block| match block {
-                Ok((point, _)) => *point == through.to_network_point(),
-                Err(_) => true,
-            })
-            .transpose()?;
-        ensure!(target.is_some(), "bootstrap point {through} was not found in the Mithril snapshot");
+        verify_indexed_blocks(read_chunk(chunk_count - 1)?, chunk_size)
+            .filter_ok(|(point, _)| *point == through.to_network_point())
+            .next()
+            .transpose()?
+            .with_context(|| format!("bootstrap point {through} was not found in the Mithril snapshot"))?;
         let chunks =
             iter_indexed_chunks(0..chunk_count, move |chunk| read_chunk(chunk).inspect(|_| on_chunk_downloaded()));
         Ok(verify_indexed_blocks(chunks, chunk_size))
@@ -779,8 +770,7 @@ fn read_verified_archive(
     chunk: u64,
     digests: &BTreeMap<String, String>,
 ) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
-    let names: [String; 3] = immutable_trio_names(chunk).try_into().ok().context("expected three immutable files")?;
-    let mut files = names.map(|name| (name, None));
+    let mut files = immutable_trio_names(chunk).map(|name| (name, None));
     let mut bytes_remaining = MAX_CHUNK_BYTES;
     let mut archive = Archive::new(reader.take(MAX_CHUNK_BYTES + MAX_TAR_OVERHEAD));
     for entry in archive.entries()?.raw(true) {

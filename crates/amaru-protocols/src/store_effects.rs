@@ -1217,33 +1217,21 @@ impl ExternalEffectAPI for GetBlockPointsRangeEffect {
 
     #[expect(clippy::expect_used)]
     fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
-        self.wrap_sync_f(|| {
+        self.wrap_sync({
             let store = resources
                 .get::<ResourceHeaderStore>()
                 .expect("GetBlockPointsRangeEffect requires a chain store")
                 .clone();
-            // The range bounds are only known by slot and hash: a bound missing from the store gives an empty page.
-            let snapshot = store.snapshot();
-            let resolve = |point: NetworkPoint| match snapshot
-                .load_point(&point.hash())
-                .filter(|stored| stored.to_network_point() == point)
-            {
-                Some(stored) => Ok(Some(stored)),
-                None => snapshot.find_historical_intersect(point),
-            };
-            match (resolve(self.from)?, resolve(self.to)?) {
-                (Some(from), Some(to)) => block_points_page(&store, &from, &to, self.request),
-                _ => Ok(BlockPointsPage::empty()),
-            }
+            try_block_points_page(&store, self.from, self.to, self.request)
         })
     }
 }
 
 /// Read one page of the range from `from` to `to`, both inclusive.
-fn block_points_page(
+fn try_block_points_page(
     store: &(impl ReadChainStore + ?Sized),
-    from: &Point,
-    to: &Point,
+    from: NetworkPoint,
+    to: NetworkPoint,
     request: RangeRequest,
 ) -> Result<BlockPointsPage, StoreError> {
     match request {
@@ -1255,8 +1243,9 @@ fn block_points_page(
             let read =
                 |end| collect_page(store.get_block_points_in_range_with_anchor(from, end, &anchor), page_size, anchor);
             // A full immutable page needs no walk along the volatile chain.
-            if *from <= anchor && anchor < *to {
-                let page = read(&anchor)?;
+            let end = anchor.to_network_point();
+            if from <= end && end < to {
+                let page = read(end)?;
                 if page.next.is_some() {
                     return Ok(page);
                 }
@@ -1287,6 +1276,15 @@ mod tests {
     use amaru_ouroboros_traits::{WriteChainStore, in_memory_chain_store::InMemoryChainStore};
 
     use super::*;
+
+    fn block_points_page(
+        store: &InMemoryChainStore,
+        from: &Point,
+        to: &Point,
+        request: RangeRequest,
+    ) -> BlockPointsPage {
+        try_block_points_page(store, from.into(), to.into(), request).unwrap()
+    }
 
     fn make_chain(len: usize, root: Point) -> Vec<EncodedTestBlock> {
         make_encoded_chain(run_strategy(any_headers_chain_with_root(len, root)), &EraHistory::default())
@@ -1324,8 +1322,7 @@ mod tests {
         let (store, chain) = store_with_missing_blocks_after_anchor();
 
         let page =
-            block_points_page(&store, &chain[0].header.point(), &chain[9].header.point(), RangeRequest::First(2))
-                .unwrap();
+            block_points_page(&store, &chain[0].header.point(), &chain[9].header.point(), RangeRequest::First(2));
 
         assert_eq!((page.points, page.next), (vec![], None));
     }
@@ -1335,8 +1332,7 @@ mod tests {
         let (store, chain) = store_with_missing_blocks_after_anchor();
 
         let page =
-            block_points_page(&store, &chain[0].header.point(), &chain[3].header.point(), RangeRequest::First(2))
-                .unwrap();
+            block_points_page(&store, &chain[0].header.point(), &chain[3].header.point(), RangeRequest::First(2));
 
         assert_eq!(
             page,
@@ -1354,7 +1350,7 @@ mod tests {
         let anchor = chain[3].header.point();
 
         let request = RangeRequest::Next { page_size: 2, anchor };
-        let page = block_points_page(&store, &chain[0].header.point(), &chain[9].header.point(), request).unwrap();
+        let page = block_points_page(&store, &chain[0].header.point(), &chain[9].header.point(), request);
 
         assert_eq!(page, BlockPointsPage { points: points(&chain, 0..2), next: Some(chain[2].header.point()), anchor });
     }
@@ -1364,7 +1360,7 @@ mod tests {
         let (store, chain) = store_with_missing_blocks_after_anchor();
 
         let request = RangeRequest::Next { page_size: 10, anchor: chain[3].header.point() };
-        let page = block_points_page(&store, &chain[0].header.point(), &chain[9].header.point(), request).unwrap();
+        let page = block_points_page(&store, &chain[0].header.point(), &chain[9].header.point(), request);
 
         assert_eq!((page.points, page.next), (vec![], None));
     }
@@ -1375,12 +1371,12 @@ mod tests {
         store_headers_and_blocks(&store, &chain[4..]);
         let (first, last) = (chain[0].header.point(), chain[9].header.point());
 
-        let mut page = block_points_page(&store, &first, &last, RangeRequest::First(3)).unwrap();
+        let mut page = block_points_page(&store, &first, &last, RangeRequest::First(3));
         let mut pages = page.points.clone();
         store.set_anchor_point(&chain[8].header.point()).unwrap();
         while let Some(next) = page.next {
             let request = RangeRequest::Next { page_size: 3, anchor: page.anchor };
-            page = block_points_page(&store, &next, &last, request).unwrap();
+            page = block_points_page(&store, &next, &last, request);
             assert_eq!(page.anchor, chain[3].header.point());
             pages.extend(page.points.clone());
         }
@@ -1404,12 +1400,12 @@ mod tests {
         store_headers_and_blocks(&store, &branch);
         let (first, last) = (main[2].header.point(), branch[2].header.point());
 
-        let mut page = block_points_page(&store, &first, &last, RangeRequest::First(2)).unwrap();
+        let mut page = block_points_page(&store, &first, &last, RangeRequest::First(2));
         let mut pages = page.points.clone();
         store.set_anchor_point(&main[5].header.point()).unwrap();
         while let Some(next) = page.next {
             let request = RangeRequest::Next { page_size: 2, anchor: page.anchor };
-            page = block_points_page(&store, &next, &last, request).unwrap();
+            page = block_points_page(&store, &next, &last, request);
             pages.extend(page.points.clone());
         }
 
