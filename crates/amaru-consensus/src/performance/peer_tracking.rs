@@ -37,12 +37,15 @@ use crate::performance::{
 impl Performance {
     /// Install this worker under both resource names. They share one allocation and one queue.
     ///
+    /// Also installs the peer-resolutions table.
+    ///
     /// The returned callback joins the worker. Drop every [`Performance`] handle first.
     pub fn install(self, resources: &Resources) -> impl FnOnce() -> std::thread::Result<()> + Send + Sync + 'static {
         let performance = Arc::new(self);
         let join = performance.shutdown_callback();
         resources.put::<ResourcePerformance>(Arc::clone(&performance));
         resources.put::<PeerTrackingResource>(performance);
+        super::resolve::install_peer_resolutions(resources);
         join
     }
 }

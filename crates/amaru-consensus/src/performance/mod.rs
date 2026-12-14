@@ -95,6 +95,7 @@ mod header;
 mod ops;
 mod peer_tracking;
 mod peers;
+mod resolve;
 mod spans;
 
 use std::{
@@ -123,6 +124,10 @@ pub use peers::{
     PeerSource, PeerView, SHARE_MALUS_THRESHOLD, SHARE_POLICY_MAX, SHARE_REQUEST_WINDOW, SHARED_PEERS_CAP,
     STATIC_MALUS_HALF_LIFE, SelectOutboundParams, SelectPeersParams, SelectUsing, ShareRequestRecord,
     SharedIngestResult, SourceCounts, UNINTERESTING_IMPULSE, UninterestingMark, ViewConnection, malus_at,
+};
+pub use resolve::{
+    AlternativesSnapshot, CandidateNamesSnapshot, QueryAlternativesEffect, QueryCandidateNamesEffect,
+    ResolutionsWriterResource, ResolvePeerCandidate, ResolvePeerCandidateResult, install_peer_resolutions,
 };
 use spans::HeaderSpanBook;
 #[doc(hidden)]
