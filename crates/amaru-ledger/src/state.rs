@@ -231,7 +231,6 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             global_parameters.clone(),
             era_history.clone(),
             snapshots.clone(),
-            protocol_parameters.clone(),
             initial_stake_distribution,
             epoch,
             observers.snapshot_observer(),
@@ -253,7 +252,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             // (2) Re-applying GlobalParameters::consensus_security_param (already synchronized) blocks is _fast-enough_ that it can be
             //     done on restart easily. To be measured; if this turns out to be too slow, we
             //     views of the volatile DB on-disk to be able to restore them quickly.
-            volatile: VolatileDB::new(epoch, protocol_parameters, governance_activity, guardrail_script),
+            volatile: VolatileDB::new(epoch, protocol_parameters.clone(), governance_activity, guardrail_script),
 
             global_parameters,
 
@@ -268,7 +267,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             tip_update_emitter: TipUpdateEmitter::default(),
         };
 
-        state.latest_snapshot.start_computations(state.volatile.epoch())?;
+        state.latest_snapshot.start_computations(state.volatile.epoch(), protocol_parameters)?;
 
         Ok(state)
     }
@@ -336,7 +335,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                 // See also the scenario: `a_failed_switch_from_the_immutable_tip_across_an_epoch_boundary_does_not_flush_and_restores_the_replaced_chain`
                 if immutable_epoch == self.volatile.epoch() && self.volatile.has_pending_epoch_transition() {
                     self.flush_epoch_transition()?;
-                    self.latest_snapshot.finalize(immutable_epoch - 1, self.volatile.protocol_parameters())?;
+                    self.latest_snapshot.finalize(immutable_epoch - 1, self.volatile.protocol_parameters().clone())?;
                 }
 
                 debug_assert!(
@@ -588,7 +587,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
 
         if !deferred_due_to_chain_switch && self.volatile.should_apply_epoch_transition(&self.era_history) {
             self.flush_epoch_transition()?;
-            self.latest_snapshot.finalize(self.volatile.epoch() - 1, self.volatile.protocol_parameters())?;
+            self.latest_snapshot.finalize(self.volatile.epoch() - 1, self.volatile.protocol_parameters().clone())?;
         }
 
         Ok(())

@@ -49,9 +49,6 @@ where
     snapshots: Arc<HS>,
     /// The epoch of the most recent snapshot.
     snapshot_epoch: Epoch,
-    /// The protocol parameters of the epoch after the most recent snapshot, used for rewards
-    /// computation.
-    protocol_parameters: ProtocolParameters,
     background_task: BackgroundTask<(Arc<StakeDistribution>, Option<Rewards<Computed>>)>,
     /// Callback invoked whenever a new stake distribution's pool summaries are available.
     on_stake_dist_updated: Arc<dyn Fn(PoolSummaries) + Send + Sync>,
@@ -84,7 +81,6 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
         global_parameters: Arc<GlobalParameters>,
         era_history: Arc<EraHistory>,
         snapshots: Arc<HS>,
-        protocol_parameters: ProtocolParameters,
         initial_stake_distribution: StakeDistribution,
         ledger_epoch: Epoch,
         observer: SnapshotObserver,
@@ -102,7 +98,6 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
 
         Self {
             snapshot_epoch,
-            protocol_parameters,
             background_task,
             network,
             global_parameters,
@@ -127,9 +122,13 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
     /// restart in the middle of an epoch transition where the snapshot exists, but the transition
     /// that gives the protocol parameters of the next epoch is not complete yet). In that case
     /// [`Self::finalize`] starts the computation when that transition flushes.
-    pub fn start_computations(&mut self, ledger_epoch: Epoch) -> Result<(), StateError> {
+    pub fn start_computations(
+        &mut self,
+        ledger_epoch: Epoch,
+        protocol_parameters: ProtocolParameters,
+    ) -> Result<(), StateError> {
         if ledger_epoch == self.computation_epoch() {
-            self.spawn_stake_distribution_and_rewards_task()?;
+            self.spawn_stake_distribution_and_rewards_task(protocol_parameters)?;
         }
         Ok(())
     }
@@ -140,7 +139,10 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
     ///
     /// Precondition: the background task must be idle (either at startup or right after
     /// [`Self::set_final`] cleared the previous epoch's task).
-    fn spawn_stake_distribution_and_rewards_task(&mut self) -> Result<(), StateError> {
+    fn spawn_stake_distribution_and_rewards_task(
+        &mut self,
+        protocol_parameters: ProtocolParameters,
+    ) -> Result<(), StateError> {
         debug_assert!(
             self.background_task.is_idle(),
             "invariant violation: starting a background computation while one is still active: {self:?}"
@@ -160,7 +162,7 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
             self.snapshots.for_epoch(self.snapshot_epoch - 2)?,
             self.network,
             (*self.global_parameters).clone(),
-            self.protocol_parameters.clone(),
+            protocol_parameters,
             (*self.era_history).clone(),
         );
         self.background_task.start(move |cancellable: Cancellable| {
@@ -195,15 +197,14 @@ impl<HS: HistoricalStores> LatestSnapshot<HS> {
     ///
     /// `protocol_parameters` are the parameters of the epoch after `epoch`, as the flushed
     /// transition left them.
-    pub fn finalize(&mut self, epoch: Epoch, protocol_parameters: &ProtocolParameters) -> Result<(), StateError> {
-        self.set_final(epoch, protocol_parameters)?;
-        self.spawn_stake_distribution_and_rewards_task()
+    pub fn finalize(&mut self, epoch: Epoch, protocol_parameters: ProtocolParameters) -> Result<(), StateError> {
+        self.set_final(epoch)?;
+        self.spawn_stake_distribution_and_rewards_task(protocol_parameters)
     }
 
     /// Make the snapshot of `epoch` the latest one, now that the epoch transition into `epoch`
     /// has become stable, and drop the previous epoch's cached transition inputs.
-    fn set_final(&mut self, epoch: Epoch, protocol_parameters: &ProtocolParameters) -> Result<(), StateError> {
-        self.protocol_parameters = protocol_parameters.clone();
+    fn set_final(&mut self, epoch: Epoch) -> Result<(), StateError> {
         self.background_task.clear();
         self.snapshot_epoch = epoch;
 
@@ -249,7 +250,7 @@ mod tests {
         assert!(latest.background_task.is_idle(), "initial distribution is not retained");
 
         // If we start the computations now, we should observe them as running.
-        latest.start_computations(E).unwrap();
+        latest.start_computations(E, PREPROD_DEFAULT_PROTOCOL_PARAMETERS.clone()).unwrap();
         assert!(latest.background_task.is_running(), "the computation of E reads the snapshot of E-1");
 
         latest.cancel_computations();
@@ -262,13 +263,13 @@ mod tests {
         let mut latest = latest_snapshot_with_ledger_epoch(E, E - 1);
 
         // In that case the node starts the computations in an epoch which is not yet E
-        latest.start_computations(E - 1).unwrap();
+        latest.start_computations(E - 1, PREPROD_DEFAULT_PROTOCOL_PARAMETERS.clone()).unwrap();
         // So the computation for epoch E should not start, and the initial distribution stays ready
         assert!(!latest.background_task.is_running(), "the protocol parameters of E are not known");
         assert!(latest.background_task.is_ready());
 
         // The first block of E computes the transition again, and its flush ends the epoch E - 1.
-        latest.finalize(E - 1, &PREPROD_DEFAULT_PROTOCOL_PARAMETERS).unwrap();
+        latest.finalize(E - 1, PREPROD_DEFAULT_PROTOCOL_PARAMETERS.clone()).unwrap();
 
         // The latest snapshot epoch is still E - 1
         assert_eq!(latest.snapshot_epoch(), E - 1);
@@ -288,7 +289,7 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &second), "repeated waits before finalize reuse the same Arc");
         assert!(first_rewards.is_none() && second_rewards.is_none());
 
-        latest.set_final(E - 1, &PREPROD_DEFAULT_PROTOCOL_PARAMETERS).unwrap();
+        latest.set_final(E - 1).unwrap();
         assert!(latest.background_task.is_idle(), "set_final drops previous inputs before spawning");
         assert!(latest.wait_for_computations().is_err());
     }
@@ -315,7 +316,6 @@ mod tests {
             Arc::new(PREPROD_GLOBAL_PARAMETERS.clone()),
             Arc::new(PREPROD_ERA_HISTORY.clone()),
             Arc::new(ConstSnapshots(Mutex::new(snapshots.to_vec()))),
-            PREPROD_DEFAULT_PROTOCOL_PARAMETERS.clone(),
             StakeDistribution { epoch: snapshot_next_epoch - 2, ..Default::default() },
             ledger_epoch,
             SnapshotObserver::default(),
