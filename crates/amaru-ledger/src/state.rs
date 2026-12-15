@@ -840,7 +840,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             )?;
 
             // 4. Record new volatile state
-            let fragment = self.notify_fragment(block, VolatileFragment::from(context).anchor(point, issuer));
+            let fragment = VolatileFragment::from(context).anchor(point, issuer);
             if let Some(now_stable) = BlockValidation::from(self.push_fragment(fragment))? {
                 // 5. Apply now-stable block
                 BlockValidation::from(self.apply_block(now_stable))?;
@@ -850,21 +850,26 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             // 7. Start the stake distribution and rewards calculation if possible
             BlockValidation::from(self.try_flush_epoch_transition_if_any(flush_policy))?;
 
+            self.notify_adopted(block, &point);
+
             self.tip_update_emitter.notify(Instant::now(), &point, &metrics, &self.era_history);
 
             BlockValidation::Valid(metrics)
         })
     }
 
-    /// Forward a fragment to an external observer, alongside the fragment's UTxO
-    fn notify_fragment(&self, block: &Block, anchored: AnchoredVolatileFragment) -> AnchoredVolatileFragment {
+    /// Notify observers that a block has been adopted. The utxo diff comes from the fragment that
+    /// was just added to the volatile state.
+    fn notify_adopted(&self, block: &Block, point: &Point) {
         if self.block_observer.wants_events() {
-            let epoch = self.era_history.unsafe_slot_to_epoch(anchored.point().slot());
+            #[expect(clippy::expect_used)]
+            let anchored =
+                self.volatile.view_back().expect("roll_forward pushed a fragment before notifying observers");
+            debug_assert_eq!(anchored.point(), *point);
+            let epoch = self.era_history.unsafe_slot_to_epoch(point.slot_or_default());
             let adopted = crate::observers::AdoptedBlock::from_block(epoch, block, &anchored.fragment.utxo);
             self.block_observer.notify_adopted(adopted);
         }
-
-        anchored
     }
 
     /// A function to roll forward a fragment supposedly produced from a block, while still
