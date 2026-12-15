@@ -571,12 +571,6 @@ impl EraHistory {
         Err(EraHistoryError::InvalidEraHistory)
     }
 
-    // NOTE: calculating current epoch from slot on block application.
-    //
-    // This is only safe provided the next_tip is within the foreseeable window. If this isn't
-    // the case, it's a clear signal of something going very wrong in the consensus/networking
-    // pipeline feeding blocks to the ledger since they'd be attempting to feed a block that is
-    // many day after the last applied block!
     pub fn unsafe_slot_to_epoch(&self, slot: Slot) -> Epoch {
         self.slot_to_epoch_unchecked_horizon(slot)
             .unwrap_or_else(|e| unreachable!("impossible; failed to compute epoch from tip ({slot:?}): {e:?}"))
