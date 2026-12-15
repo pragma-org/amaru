@@ -548,9 +548,10 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         })
     }
 
-    /// Take the snapshot of the closing epoch, when the ledger state allows it at `slot`: once the
-    /// closing epoch has no volatile block left, or once the epoch of the tip is stable at `slot`,
-    /// A rollback cannot change that snapshot.
+    /// Take the snapshot of the closing epoch when the ledger state allows it: once the closing
+    /// epoch has no volatile block left, or once the tip enters the final stability window
+    /// (`epoch_length - 3·k/f`, i.e. `7·k/f` slots into the epoch), which is the last safe
+    /// opportunity to snapshot before the next epoch boundary.
     ///
     /// This flushes the pending epoch transition to the stable store, and it starts the stake
     /// distribution and rewards computation that reads the snapshot. It does nothing without a
@@ -578,24 +579,14 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
     ///            │                       └ snapshot e−1: the blocks of each pool in epoch e−1, the pots,
     ///            │                         and the stake distribution of epoch e−1 for the headers of epoch e+1
     ///            └ snapshot e−3: the stake that the rewards are shared on
-    fn try_flush_epoch_transition_if_any(&mut self, slot: Slot, flush_policy: FlushPolicy) -> Result<(), StateError> {
-        let has_pending_transition = self.volatile.has_pending_epoch_transition();
-
-        let all_previous_fragments_are_stable = self.volatile.is_draining_empty();
-
+    fn try_flush_epoch_transition_if_any(&mut self, flush_policy: FlushPolicy) -> Result<(), StateError> {
         // NOTE: using a pattern-match to force exhaustiveness
         let deferred_due_to_chain_switch = match flush_policy {
             FlushPolicy::Normal => false,
             FlushPolicy::DeferDuringForkSwitch => true,
         };
 
-        // TODO: Change with "last snapshot opportunity" which is after epoch_length - 3k/f
-        let beyond_stability_window = self.era_history.is_stable(slot);
-
-        if has_pending_transition
-            && !deferred_due_to_chain_switch
-            && (all_previous_fragments_are_stable || beyond_stability_window)
-        {
+        if !deferred_due_to_chain_switch && self.volatile.should_apply_epoch_transition(&self.era_history) {
             self.flush_epoch_transition()?;
             self.latest_snapshot.finalize(self.volatile.epoch() - 1, self.volatile.protocol_parameters())?;
         }
@@ -639,24 +630,24 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
     /// epoch that are still volatile. This takes the final snapshot of that epoch.
     fn flush_epoch_transition(&mut self) -> Result<(), StateError> {
         if let Some((len, epoch_tail)) = self.volatile.epoch_tail() {
-            // NOTE: Forcing snapshot after 3*k/f slots
+            // NOTE: Forcing snapshot at the last snapshot opportunity (epoch_length - 3*k/f = 7*k/f)
             //
             // In a healthy chain that honors the Chain Growth property, we should never reach
-            // this line; because we would have seen `k` blocks before that point and there
+            // this line; because we would have seen `k` blocks well before 7*k/f slots and there
             // should be no trailing epoch tail in the volatile. However, Cardano does not
-            // necessarily honors Chain Growth; and we can detect this as such.
+            // necessarily honor Chain Growth; and we can detect this as such.
             //
-            // Yet, we must produce a new snapshot in order to produce a new stake distribution
-            // to keep validating upcoming block headers.
+            // Yet, we must produce a new snapshot before the epoch ends in order to produce a new
+            // stake distribution to keep validating upcoming block headers.
             warn!(
                 ledger::chain_growth::VIOLATE,
                 unstable_tail_length = len,
                 reason = format!(
-                    "chain growth violation: less than k={k} blocks seen in a window of \
-                     3*k/f={stability_window} slots; if this occurs during historical sync, it may \
-                     not be a big problem. However If this occurs at the tip, it can be more \
-                     serious. We will not be able to rollback through still-unstable blocks that \
-                     must now be persisted to disk.",
+                    "chain growth violation: less than k={k} blocks seen before the final \
+                     stability window (3*k/f={stability_window} slots before epoch end); if this \
+                     occurs during historical sync, it may not be a big problem. However if this \
+                     occurs at the tip, it can be more serious. We will not be able to rollback \
+                     through still-unstable blocks that must now be persisted to disk.",
                     k = self.global_parameters().consensus_security_param,
                     stability_window = self.global_parameters().stability_window()
                 )
@@ -803,11 +794,12 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
     /// 7. **Stake distribution / Rewards calculation, after this block**
     ///
     ///    Start the stake distribution and rewards computation if the ledger state after this block
-    ///    allows it: step 6 can take the snapshot of the previous epoch, and this block can be the
-    ///    first one 3·k/f slots into the epoch. The headers of the next epoch need the stake
-    ///    distribution that it computes. Consensus accepts no further block before it has this
-    ///    distribution, so the computation cannot wait for the next block. State construction
-    ///    starts the computation that the ledger needs before its first block.
+    ///    allows it: step 6 can take the snapshot of the previous epoch once the closing epoch has
+    ///    drained or once the tip enters the final stability window (7·k/f slots into the epoch).
+    ///    The headers of the next epoch need the stake distribution that it computes. Consensus
+    ///    accepts no further block before it has this distribution, so the computation cannot wait
+    ///    for the next block. State construction starts the computation that the ledger needs
+    ///    before its first block.
     pub fn roll_forward(
         &mut self,
         block: &Block,
@@ -857,7 +849,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
 
             // 6. Flush the epoch transition, and
             // 7. Start the stake distribution and rewards calculation if possible
-            BlockValidation::from(self.try_flush_epoch_transition_if_any(point.slot_or_default(), flush_policy))?;
+            BlockValidation::from(self.try_flush_epoch_transition_if_any(flush_policy))?;
 
             self.tip_update_emitter.notify(Instant::now(), &point, &metrics, &self.era_history);
 
@@ -975,7 +967,6 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         let mut deferred_blocks: Vec<(Block, UtxoDiff)> =
             Vec::with_capacity(if keep_blocks { blocks.size_hint().0 } else { 0 });
 
-        let mut applied_tip = *fork_point;
         let mut metrics = LedgerMetrics::default();
 
         // Try to apply each block in the fork, and stop at the first failure.
@@ -996,7 +987,6 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
                         let utxo = anchored.fragment.utxo.clone();
                         deferred_blocks.push((block, utxo));
                     }
-                    applied_tip = block_tip;
                     metrics = new_metrics;
                 }
                 BlockValidation::Invalid(tip, details) => {
@@ -1032,7 +1022,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
 
         // All blocks on the fork validated: now flush any deferred epoch transition.
         self.block_observer.put(real_on_block);
-        if let Err(error) = self.try_flush_epoch_transition_if_any(applied_tip.slot_or_default(), FlushPolicy::Normal) {
+        if let Err(error) = self.try_flush_epoch_transition_if_any(FlushPolicy::Normal) {
             error_record!(ledger::state::SWITCH_TO_FORK, outcome = "error", stable_modified = true);
             return Err(error.into());
         }

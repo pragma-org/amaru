@@ -18,8 +18,8 @@ use std::{
 };
 
 use amaru_kernel::{
-    Credential, Epoch, Hash, Lovelace, MemoizedTransactionOutput, PREPROD_DEFAULT_PROTOCOL_PARAMETERS, Point, PoolId,
-    Pots, ProposalId, ProposalsRoots, ProtocolParameters, TransactionInput, size::SCRIPT,
+    Credential, Epoch, EraHistory, Hash, Lovelace, MemoizedTransactionOutput, PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
+    Point, PoolId, Pots, ProposalId, ProposalsRoots, ProtocolParameters, TransactionInput, size::SCRIPT,
 };
 
 use crate::{
@@ -384,13 +384,19 @@ impl VolatileDB {
         self.overlay.transition(effective_rewards, pools_updates, governance_updates, donations, account_exists);
     }
 
-    pub fn is_draining_empty(&self) -> bool {
-        self.draining.is_empty()
-    }
-
     /// Whether an epoch transition has been computed but not yet flushed to the stable store.
     pub fn has_pending_epoch_transition(&self) -> bool {
         !self.overlay.is_empty()
+    }
+
+    /// Whether a pending epoch transition should be flushed to the stable store now:
+    /// either all volatile blocks from the closing epoch have already drained, or the tip has
+    /// reached the final stability window (`epoch_length - 3·k/f`, i.e. `7·k/f`) of the new epoch,
+    /// which is the last safe opportunity to take the snapshot before the next boundary.
+    pub fn should_apply_epoch_transition(&self, era_history: &EraHistory) -> bool {
+        self.has_pending_epoch_transition()
+            && (self.draining.is_empty()
+                || self.current.view_back().is_some_and(|tip| era_history.is_within_last_stability_window(tip.slot())))
     }
 
     /// Flush the pending epoch transition to the stable store, refreshing the cached globals from

@@ -503,7 +503,8 @@ fn a_switch_to_fork_across_an_epoch_transition_reuses_the_computed_rewards() {
 #[test]
 fn a_switch_to_fork_notifies_the_block_observer_when_a_snapshot_is_forced_during_the_replay() {
     let (_, boundary_slot) = epoch_and_boundary();
-    let stability_window = u64::from(PREPROD_GLOBAL_PARAMETERS.stability_window());
+    let last_snapshot_opportunity =
+        PREPROD_GLOBAL_PARAMETERS.epoch_length() - u64::from(PREPROD_GLOBAL_PARAMETERS.stability_window());
 
     let events = Arc::new(Mutex::new(Vec::new()));
     let recorded_events = events.clone();
@@ -523,20 +524,20 @@ fn a_switch_to_fork_notifies_the_block_observer_when_a_snapshot_is_forced_during
     roll_forward(&mut state, &block2);
     events.lock().unwrap().clear();
 
-    // Switch to a fork with one more block in epoch e, and a block a whole stability window
-    // (3·k/f slots) into epoch e+1. block4 forces the epoch transition to the stable store, with
-    // the blocks of epoch e that are still volatile: block1, and block3 of the fork.
+    // Switch to a fork with one more block in epoch e, and a block at the last snapshot
+    // opportunity (7·k/f slots) into epoch e+1. block4 forces the epoch transition to the stable
+    // store, with the blocks of epoch e that are still volatile: block1, and block3 of the fork.
     //
     //             epoch e            ╎        epoch e+1
     //     -------------------------- ╎ ---------------------------
     //     tip ─────── block1         ╎ block2          rolled back
     //                      │         ╎
     //                      └─ block3 ╎ ── ... ── block4   replayed
-    //                                   3·k/f ──┘
+    //                                   7·k/f ──┘
     //
     // block3 is no longer volatile at the end of the switch. The observer still sees it.
     let block3 = empty_block_at(boundary_slot - 1);
-    let block4 = empty_block_at(boundary_slot + stability_window);
+    let block4 = empty_block_at(boundary_slot + last_snapshot_opportunity);
     let (block3_tip, block4_tip) = (block3.point(), block4.point());
     let result = state.switch_to_fork(&block1.point(), vec![block3, block4], &ArenaPool::new(1024, 0));
 
@@ -563,22 +564,23 @@ fn a_switch_to_fork_notifies_the_block_observer_when_a_snapshot_is_forced_during
 fn a_failed_switch_past_the_stability_window_does_not_flush_a_snapshot_and_restores_the_replaced_chain() {
     let StateAcrossEpochBoundary { mut state, mock_store, boundary_slot, block_before, block_after } =
         make_state_across_epoch_boundary();
-    let stability_window = u64::from(PREPROD_GLOBAL_PARAMETERS.stability_window());
+    let last_snapshot_opportunity =
+        PREPROD_GLOBAL_PARAMETERS.epoch_length() - u64::from(PREPROD_GLOBAL_PARAMETERS.stability_window());
 
-    // Switch to a fork starting below the boundary, whose first block sits a whole stability
-    // window (3·k/f slots) into the new epoch, followed by an invalid block:
+    // Switch to a fork starting below the boundary, whose first block sits at the last snapshot
+    // opportunity (7·k/f slots) into the new epoch, followed by an invalid block:
     //
     //             epoch e            ╎        epoch e+1
     //     -------------------------- ╎ -------------------------------------------
     //     tip ─────── block1         ╎ block2                          rolled back
     //                      │         ╎
     //                      └─────────╎ ── ... ── block3 ── block4 (invalid)  replayed
-    //                                   3·k/f ──┘
+    //                                   7·k/f ──┘
     //
     // Epoch-transition flushes are deferred during fork replay, so block3 does not flush the
     // unstable tail or take a snapshot. When block4 fails, the pre-switch chain is fully restored.
-    let block3 = empty_block_at(boundary_slot + stability_window);
-    let block4 = invalid_block_at(boundary_slot + stability_window + 1);
+    let block3 = empty_block_at(boundary_slot + last_snapshot_opportunity);
+    let block4 = invalid_block_at(boundary_slot + last_snapshot_opportunity + 1);
     let block4_tip = block4.point();
 
     let result = state.switch_to_fork(&block_before.point(), vec![block3, block4], &ArenaPool::new(1024, 0));

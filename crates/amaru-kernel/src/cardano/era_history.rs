@@ -646,12 +646,18 @@ impl EraHistory {
         Ok(Slot::new(elapsed))
     }
 
-    /// Return true if the slot is at least a stability window (3·k/f slots) into its epoch.
+    /// Return true if `slot` lies within the final stability window (`3·k/f` slots) of its epoch,
+    /// i.e. at or past `epoch_length - 3·k/f` (`7·k/f` for standard `10·k/f` epochs).
     ///
-    /// Return false if the era history does not cover the slot.
-    pub fn is_stable(&self, slot: Slot) -> bool {
-        let Ok(relative_slot) = self.slot_in_epoch(slot, slot) else { return false };
-        relative_slot >= self.stability_window
+    /// Under the assumption that every `3·k/f`-slot window contains at least one block, this marks
+    /// the last safe opportunity in the epoch to flush the previous epoch's snapshot before the
+    /// upcoming epoch boundary.
+    ///
+    /// Returns `false` if the era history does not cover `slot`.
+    pub fn is_within_last_stability_window(&self, slot: Slot) -> bool {
+        let Ok(epoch) = self.slot_to_epoch(slot, slot) else { return false };
+        let Ok(next_epoch_start) = self.next_epoch_first_slot(epoch, &slot) else { return false };
+        slot.as_u64().saturating_add(self.stability_window.as_u64()) >= next_epoch_start.as_u64()
     }
 
     /// Returns the era index (0-based) for the given slot.
@@ -1084,19 +1090,21 @@ mod tests {
         two_eras().next_epoch_first_slot(Epoch::new(epoch), &Slot::new(tip)).map(|slot| slot.into())
     }
 
-    #[test_case(25919 => false; "before the stability window")]
-    #[test_case(25920 => true; "at the start of the stability window")]
+    // Epoch 0 is [0, 86400) with stability_window = 25920, so the final window starts at 60480 (7k/f).
+    #[test_case(25920 => false; "at 3k/f, before the final stability window")]
+    #[test_case(60479 => false; "one slot before the final stability window")]
+    #[test_case(60480 => true; "at the start of the final stability window")]
     #[test_case(86399 => true; "last slot of the epoch")]
     #[test_case(86400 => false; "first slot of the next epoch")]
-    fn is_stable(slot: u64) -> bool {
-        two_eras().is_stable(Slot::new(slot))
+    fn is_within_last_stability_window(slot: u64) -> bool {
+        two_eras().is_within_last_stability_window(Slot::new(slot))
     }
 
     #[test]
-    fn a_slot_outside_the_era_history_is_not_stable() {
+    fn a_slot_outside_the_era_history_is_not_within_last_stability_window() {
         let mut first_era_only = two_eras();
         first_era_only.eras.truncate(1);
-        assert!(!first_era_only.is_stable(Slot::new(86401 + 25920)));
+        assert!(!first_era_only.is_within_last_stability_window(Slot::new(86401 + 60480)));
     }
 
     #[test]
