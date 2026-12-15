@@ -227,7 +227,10 @@ mod tests {
     use amaru_kernel::{PREPROD_DEFAULT_PROTOCOL_PARAMETERS, PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS};
 
     use super::*;
-    use crate::store::{ReadStore, Snapshot, StoreError};
+    use crate::{
+        epoch_transition::GovernanceActivity,
+        store::{ReadStore, Snapshot, StoreError},
+    };
 
     // In each test the ledger is in epoch `E`, and the latest snapshot is the snapshot of `E - 1`:
     //
@@ -330,7 +333,15 @@ mod tests {
         epoch: Epoch,
     }
 
-    impl ReadStore for ConstSnapshot {}
+    impl ReadStore for ConstSnapshot {
+        /// A background computation starts with querying the governance activity.
+        /// We fail here instead of returning a panic so that canceling the computation in a test
+        /// like after_a_usual_start_the_computation_starts_immediately works even if the
+        /// computations were already started by the background task.
+        fn governance_activity(&self) -> Result<GovernanceActivity, StoreError> {
+            Err(StoreError::missing::<GovernanceActivity>("governance activity"))
+        }
+    }
 
     impl Snapshot for ConstSnapshot {
         fn epoch(&self) -> Epoch {
