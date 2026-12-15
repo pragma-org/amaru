@@ -119,6 +119,12 @@ impl MockStore {
         mock_store
     }
 
+    /// A store whose epoch transition stopped at `EpochEnded` (after rewards were applied, before
+    /// the snapshot was taken).
+    pub fn interrupted_at_epoch_ended() -> Self {
+        MockStore { progress: Arc::new(Mutex::new(Some(EpochTransitionProgress::EpochEnded))), ..MockStore::new() }
+    }
+
     /// A store whose epoch transition stopped at `SnapshotTaken`, as after a restart in the middle of
     /// that transition.
     pub fn interrupted_at_snapshot_taken() -> Self {

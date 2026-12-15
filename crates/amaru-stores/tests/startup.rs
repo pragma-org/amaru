@@ -14,6 +14,9 @@
 
 //! Tests for the ledger state right after the node starts.
 
+use amaru_ledger::store::{HistoricalStores, ReadStore};
+use amaru_stores::rocksdb::RocksDBHistoricalStores;
+
 use crate::{MockStore, assert_publishes, empty_block_at, epoch_and_boundary, point, roll_forward};
 
 #[test]
@@ -87,5 +90,42 @@ fn a_restart_after_a_flushed_epoch_transition() {
     let mock_store = MockStore::new();
     let _state = mock_store.make_state_on_start(boundary_slot - 1, &[epoch - 2, epoch - 1, epoch]);
     assert!(mock_store.has_published_epoch(epoch - 1));
+    assert_publishes(&mock_store, epoch);
+}
+
+#[test]
+fn a_restart_at_epoch_ended_takes_the_snapshot_and_starts_the_next_computation() {
+    let (epoch, boundary_slot) = epoch_and_boundary();
+
+    // The node stopped in the transition out of epoch e, after rewards were paid (`EpochEnded`),
+    // but before taking snapshot `e` or applying pools/governance updates:
+    //
+    //             epoch e                       ╎   epoch e+1
+    //     ------------------------------------- ╎ -------------
+    //    initial tip, snapshot of e-1           ╎ block
+    //     slots                      b−1        ╎ b
+    //
+    // On restart, `ledger_epoch` is `e` and the latest snapshot is `e - 1`, so startup publishes
+    // `e - 2` and computes `e - 1` in the background. When the first block of `e + 1` arrives,
+    // the transition skips re-paying rewards, takes snapshot `e`, finishes the transition, and
+    // starts the computation for epoch `e + 1` (publishing `e`).
+    let mock_store = MockStore::interrupted_at_epoch_ended();
+    let cfg = mock_store.cfg.clone();
+    let mut state = mock_store.make_state_on_start(boundary_slot - 1, &[epoch - 3, epoch - 2, epoch - 1]);
+    assert_eq!(state.epoch(), epoch);
+    assert_eq!(state.most_recent_snapshot(), epoch - 1);
+    assert!(mock_store.has_published_epoch(epoch - 2));
+    assert_publishes(&mock_store, epoch - 1);
+
+    let block = empty_block_at(boundary_slot);
+    roll_forward(&mut state, &block);
+    assert_eq!(*state.tip(), block.point());
+    assert_eq!(state.epoch(), epoch + 1);
+    assert_eq!(state.most_recent_snapshot(), epoch);
+    assert_eq!(mock_store.epoch_transition_progress().unwrap(), None);
+    assert!(
+        RocksDBHistoricalStores::new(&cfg, 0).snapshots().unwrap().contains(&epoch),
+        "snapshot of epoch {epoch} should have been taken on disk"
+    );
     assert_publishes(&mock_store, epoch);
 }
