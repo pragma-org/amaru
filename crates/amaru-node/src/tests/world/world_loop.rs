@@ -23,7 +23,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    task::{Context, Waker},
+    task::{Context, Poll, Waker},
     time::Duration,
 };
 
@@ -391,8 +391,13 @@ impl WorldLoop {
         self.run_graph_until_clock(index);
     }
 
-    /// Run until the graph wants to advance the clock. External effects fall out via the breakpoint.
+    /// Run until the graph wants to advance the clock.
+    ///
+    /// A breakpoint is a network effect this loop completes from the heap. An
+    /// effect future that is already ready, such as a name lookup, is delivered
+    /// at the current time. A pending network future stays pending.
     fn run_graph_until_clock(&mut self, index: usize) {
+        let mut delivered = 0u32;
         loop {
             match self.graphs[index].run(Run::default()) {
                 Blocked::Breakpoint(_) => {
@@ -406,7 +411,14 @@ impl WorldLoop {
                     break;
                 }
                 Blocked::Idle | Blocked::Sleeping { .. } | Blocked::Busy { .. } => {
-                    break;
+                    if !poll_ready_effect(&mut self.graphs[index]) {
+                        break;
+                    }
+                    delivered += 1;
+                    assert!(
+                        delivered < SAME_TIME_POP_LIMIT,
+                        "graph {index} livelock: {delivered} ready effects without reaching the clock"
+                    );
                 }
             }
         }
@@ -929,6 +941,11 @@ fn fail_pending_on(
 /// Poll `await_external_effect` once so provider methods run and Ready
 /// futures (Listen, Close) complete. Never waits.
 fn kick_external(graph: &mut SimulationRunning) {
+    let _ = poll_ready_effect(graph);
+}
+
+/// Deliver one effect future that is already ready.
+fn poll_ready_effect(graph: &mut SimulationRunning) -> bool {
     let mut fut = std::pin::pin!(graph.await_external_effect());
-    let _ = Future::poll(fut.as_mut(), &mut Context::from_waker(Waker::noop()));
+    matches!(fut.as_mut().poll(&mut Context::from_waker(Waker::noop())), Poll::Ready(Some(_)))
 }

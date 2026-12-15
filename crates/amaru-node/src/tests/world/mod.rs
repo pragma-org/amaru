@@ -36,6 +36,8 @@ mod injector;
 mod mempool;
 #[cfg(test)]
 mod minting;
+#[cfg(test)]
+mod names;
 mod nodes;
 #[cfg(test)]
 mod real_data;

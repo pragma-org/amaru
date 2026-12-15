@@ -273,6 +273,14 @@ impl PeerSelectionMsg {
     }
 }
 
+#[cfg(any(test, feature = "test-utils"))]
+impl PeerSelection {
+    /// Socket a resolved name is dialled as, when that name is bound.
+    pub fn bound_peer(&self, candidate: &PeerCandidate) -> Option<Peer> {
+        self.bound.get(candidate).copied()
+    }
+}
+
 impl PeerSelection {
     /// Construct connection-selection state only.
     ///
