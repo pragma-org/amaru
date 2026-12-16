@@ -1,0 +1,5 @@
+kind: Fixed
+body: repeatedly wrapping or unwrapping Plutus `Data` containers (`constrData`, `listData`, `mapData`, and their `un*` counterparts) now shares underlying list storage instead of copying elements on every call, reducing script evaluation memory usage.
+time: 2026-12-16T17:16:38.738464+01:00
+custom:
+    Area: amaru-uplc
