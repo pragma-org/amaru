@@ -51,7 +51,7 @@ pub struct Args {
     /// Download and import all historical blocks through the bootstrap point from Mithril.
     ///
     /// Includes Byron blocks. Requires additional download time and chain database space.
-    /// Before starting the node, rerun to retry the import through the stored bootstrap point.
+    /// An interrupted import resumes automatically on the next `node run`.
     #[cfg(feature = "mithril")]
     #[arg(long, env = "AMARU_HISTORICAL_BLOCKS", default_value_t = false)]
     historical_blocks: bool,
@@ -96,7 +96,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
 
     #[cfg(feature = "mithril")]
     if args.historical_blocks && ledger_db_populated && chain_db_populated {
-        return import_history(network, db_chain, db_ledger).await;
+        return import_history(network, db_chain, db_ledger, Default::default()).await;
     }
 
     if ledger_db_populated || chain_db_populated {
@@ -144,7 +144,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
 
     #[cfg(feature = "mithril")]
     if args.historical_blocks {
-        import_history(network, db_chain, db_ledger).await?;
+        import_history(network, db_chain, db_ledger, Default::default()).await?;
     }
 
     Ok(())
@@ -164,7 +164,12 @@ fn is_populated(dir: &Path) -> Result<bool, io::Error> {
 }
 
 #[cfg(feature = "mithril")]
-async fn import_history(network: NetworkName, chain_dir: PathBuf, ledger_dir: PathBuf) -> anyhow::Result<()> {
+pub(super) async fn import_history(
+    network: NetworkName,
+    chain_dir: PathBuf,
+    ledger_dir: PathBuf,
+    cancellation: amaru_bootstrap::BootstrapCancellation,
+) -> anyhow::Result<()> {
     use std::{
         io::IsTerminal,
         time::{Duration, Instant},
@@ -175,7 +180,11 @@ async fn import_history(network: NetworkName, chain_dir: PathBuf, ledger_dir: Pa
     use amaru_progress_bar::{ProgressBar, TerminalProgressBar};
 
     let (store, through) = tokio::task::spawn_blocking(move || open_history_store(chain_dir, ledger_dir)).await??;
-    let snapshot = HistoricalSnapshot::fetch(network, through).await?;
+    let from = store.historical_import_progress()?.unwrap_or_default();
+    if from == through.to_network_point() {
+        return Ok(());
+    }
+    let snapshot = HistoricalSnapshot::fetch_from(network, from, through).await?;
     tokio::task::spawn_blocking(move || {
         let total_chunks = snapshot.chunk_count();
         let bar = (io::stdout().is_terminal() && io::stderr().is_terminal()).then(|| TerminalProgressBar::new(
@@ -196,7 +205,9 @@ async fn import_history(network: NetworkName, chain_dir: PathBuf, ledger_dir: Pa
                 report(downloaded_chunks, false);
             }
         });
-        let result = blocks.and_then(|blocks| import_historical_blocks(&store, blocks, through, |_, _| {}));
+        let result = blocks.and_then(|blocks| {
+            import_historical_blocks(&store, blocks.take_while(|_| !cancellation.is_cancelled()), through, |_, _| {})
+        });
         if let Some(bar) = bar {
             bar.clear_shared();
         } else if result.is_ok() {

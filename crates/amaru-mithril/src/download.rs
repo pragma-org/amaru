@@ -669,6 +669,7 @@ const MAX_TAR_OVERHEAD: u64 = 64 * 1024;
 /// A certified Mithril snapshot for importing block history without writing an immutable store.
 pub struct HistoricalSnapshot {
     chunk_size: ImmutableChunkSize,
+    first_chunk: u64,
     through: Point,
     locations: Vec<MultiFilesUri>,
     digests: BTreeMap<String, String>,
@@ -677,7 +678,17 @@ pub struct HistoricalSnapshot {
 impl HistoricalSnapshot {
     /// Fetch and authenticate the digest manifest once for the block import.
     pub async fn fetch(network: NetworkName, through: Point) -> anyhow::Result<Self> {
+        Self::fetch_from(network, NetworkPoint::Origin, through).await
+    }
+
+    /// Begin the verified stream at the start of the chunk containing the last committed block.
+    pub async fn fetch_from(network: NetworkName, from: NetworkPoint, through: Point) -> anyhow::Result<Self> {
         let chunk_size = ImmutableChunkSize::for_network(network)?;
+        ensure!(
+            from == NetworkPoint::Origin || from.slot_or_default() < through.slot_or_default(),
+            "historical tip {from} conflicts with bootstrap point {through}"
+        );
+        let first_chunk = chunk_size.chunk_for_slot(from.slot_or_default());
         let through_chunk = chunk_size.chunk_for_slot(through.slot_or_default());
         let client = build_client(network, None).await?;
         let database_client = client.cardano_database_v2();
@@ -705,12 +716,12 @@ impl HistoricalSnapshot {
             .sorted()
             .collect_vec();
         ensure!(!locations.is_empty(), "Mithril snapshot has no Zstandard immutable download locations");
-        Ok(Self { chunk_size, through, locations, digests })
+        Ok(Self { chunk_size, first_chunk, through, locations, digests })
     }
 
     /// Number of immutable chunks in the import range, including the bootstrap point's chunk.
     pub fn chunk_count(&self) -> u64 {
-        self.chunk_size.chunk_for_slot(self.through.slot_or_default()) + 1
+        self.chunk_size.chunk_for_slot(self.through.slot_or_default()) + 1 - self.first_chunk
     }
 
     /// Verify that the snapshot contains the bootstrap point, then stream verified blocks in chain order.
@@ -724,19 +735,21 @@ impl HistoricalSnapshot {
         let http = HttpClient::builder().build()?;
         let chunk_size = self.chunk_size;
         let through = self.through;
-        let chunk_count = self.chunk_count();
+        let first_chunk = self.first_chunk;
+        let last_chunk = chunk_size.chunk_for_slot(through.slot_or_default());
         let read_chunk = move |chunk| {
             let (blocks, secondary) = self.download_chunk(&http, chunk)?;
             read_chunk_blocks(chunk, Cursor::new(blocks), &secondary)
                 .with_context(|| format!("invalid secondary index for Mithril chunk {chunk}"))
         };
-        verify_indexed_blocks(read_chunk(chunk_count - 1)?, chunk_size)
+        verify_indexed_blocks(read_chunk(last_chunk)?, chunk_size)
             .filter_ok(|(point, _)| *point == through.to_network_point())
             .next()
             .transpose()?
             .with_context(|| format!("bootstrap point {through} was not found in the Mithril snapshot"))?;
-        let chunks =
-            iter_indexed_chunks(0..chunk_count, move |chunk| read_chunk(chunk).inspect(|_| on_chunk_downloaded()));
+        let chunks = iter_indexed_chunks(first_chunk..=last_chunk, move |chunk| {
+            read_chunk(chunk).inspect(|_| on_chunk_downloaded())
+        });
         Ok(verify_indexed_blocks(chunks, chunk_size))
     }
 

@@ -654,31 +654,42 @@ pub async fn bootstrap_with_observer(
     result
 }
 
-/// Open a bootstrapped store for an initial import or retry before the node has started.
-/// Mark the import as pending so the node can detect an interruption before the first batch.
+/// Open a store for an initial import or a retry through its original bootstrap point.
 pub fn open_history_store(chain_dir: PathBuf, ledger_dir: PathBuf) -> anyhow::Result<(RocksDBStore, Point)> {
     let store = RocksDBStore::open(&RocksDbConfig::new(chain_dir)).context("open bootstrapped chain database")?;
-    ensure!(
-        store.get_anchor_point() == Point::Origin && store.get_best_chain_tip() == Point::Origin,
-        "the chain database has already been initialized by the node"
-    );
     let ledger = ReadOnlyRocksDB::new(&RocksDbConfig::new(ledger_dir)).context("open bootstrapped ledger database")?;
-    let ledger_tip = ledger.tip().context("read the stored bootstrap point")?;
+    let ledger_tip = ledger.tip().context("read the ledger tip")?;
+    let progress = store.historical_import_progress()?;
+    let target = if let Some(first) = store.next_best_chain(&Point::Origin) {
+        ensure!(progress.is_some(), "no historical import to resume");
+        ensure!(
+            ledger_tip != Point::Origin && store.is_on_best_chain(ledger_tip.into()),
+            "inconsistent ledger tip {ledger_tip}"
+        );
+        first
+    } else {
+        ensure!(
+            store.get_anchor_point() == Point::Origin && store.get_best_chain_tip() == Point::Origin,
+            "cannot determine the original bootstrap point"
+        );
+        ledger_tip
+    };
     let header = store
-        .load_header(&ledger_tip.hash())
-        .filter(|header| header.slot() == ledger_tip.slot())
-        .with_context(|| format!("the chain database is missing the bootstrap header at {ledger_tip}"))?;
+        .load_header(&target.hash())
+        .filter(|header| header.slot() == target.slot())
+        .with_context(|| format!("the chain database is missing the bootstrap header at {target}"))?;
     let through = header.point();
     ensure!(store.has_block(&through.hash())?, "the chain database is missing the bootstrap block at {through}");
-    store.prepare_historical_import(&header)?;
+    if progress.is_none() {
+        store.prepare_historical_import(&header)?;
+    }
     Ok((store, through))
 }
 
 /// Import opaque historical blocks through `through`, inclusive, from a verified archive.
 ///
-/// The iterator must start at genesis so its order supplies parent links. After each batch
-/// commits, `on_block` receives its blocks in archive order without ledger replay. Retrying
-/// an import reports committed blocks again.
+/// The verified stream must include the last committed block, or start at genesis for a new import.
+/// After each batch commits, `on_block` receives the newly imported blocks in archive order.
 pub fn import_historical_blocks(
     store: &RocksDBStore,
     blocks: impl IntoIterator<Item = anyhow::Result<(NetworkPoint, Vec<u8>)>>,
@@ -687,11 +698,26 @@ pub fn import_historical_blocks(
 ) -> anyhow::Result<()> {
     const BATCH_BYTES: usize = 8 * 1024 * 1024;
 
+    let resume = store.historical_import_progress()?.unwrap_or_default();
+    if resume == through.to_network_point() {
+        return Ok(());
+    }
     let mut parent = None;
     let mut batch = Vec::new();
     let mut batch_bytes = 0;
     for block in blocks {
         let (point, bytes) = block?;
+        if parent.is_none()
+            && let NetworkPoint::Specific(slot, hash) = resume
+        {
+            ensure!(point.slot_or_default() <= slot, "historical tip {resume} was not found in the archive");
+            if point == resume {
+                let stored = store.load_block(&hash)?.with_context(|| format!("missing historical block {resume}"))?;
+                ensure!(stored.as_ref() == bytes.as_slice(), "historical block {resume} differs from the archive");
+                parent = Some(hash);
+            }
+            continue;
+        }
         batch_bytes += bytes.len();
         batch.push((point, parent.replace(point.hash()), RawBlock::from(bytes.into_boxed_slice())));
         let finished = through.to_network_point() == point;
