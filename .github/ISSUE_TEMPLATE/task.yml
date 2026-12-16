@@ -7,58 +7,36 @@ description: |
 projects: ["pragma-org/3"]
 body:
   - type: textarea
-    id: abstract
+    id: motivation
     attributes:
-      label: Abstract
+      label: Motivation
       description: |
-        A short summary of the work item.
+        Give the context, link to discussions, link to CIPs.
     validations:
       required: true
 
   - type: textarea
-    id: why
+    id: who
     attributes:
-      label: Why?
-      description: |
-        What problem are we solving, and why is it important.
-    validations:
-      required: true
-
-  - type: textarea
-    id: how
-    attributes:
-      label: How?
+      label: Who
       description: |
         Describe the implementation plan, parts of the code which needs to be modified, known design decisions or directions.
+      value: |
+        - **Surgeon**: Writes the code, identifies architecture changes, manages impacts, designs unit tests
+        - **Co-pilot**: Challenges the design, “first reviewer”, “trusted peer”; “the review”
+        - **Sentinel**: Execute & tests the merged code and checks conformance and create mempool benchmarks (+ load tests on Musashi)
+        - **Inspector**: Checks the initial requirements coverage; Reference the benchmarks and "make them available"; update the EDR with the architecture choices
     validations:
       required: true
 
   - type: textarea
-    id: acceptance
+    id: goals
     attributes:
-      label: Testing Strategy / Acceptance Criteria
+      label: Implementation Goals & Tasks
       description: |
-        How is the work going to be validated, tested and documented?
+        Breakdown the bundle of activities required, list impacted scopes/activities and list out all the activities that will be come Pull Requests.
     validations:
       required: true
-
-  - type: textarea
-    id: discussions
-    attributes:
-      label: Discussion points
-      description: |
-        Record discussions happening aroun the item, mostly done a posteriori, but can have been preliminary discussions
-    validations:
-      required: false
-
-  - type: textarea
-    id: dependencies
-    attributes:
-      label: Dependencies & Related Tasks
-      description: |
-        Issues, PRs, or items that are related
-    validations:
-      required: false
 
   - type: checkboxes
     id: checklist
@@ -67,15 +45,9 @@ body:
       description: |
         Ensure that you've completed all the necessary steps before submitting the ticket.
       options:
-        - label: I understand that feature requests and unrefined work item should be open as [GitHub Discussions](https://github.com/pragma-org/amaru/discussions) instead.
+        - label: I have attached my issue to a Milestone or my task to a parent Issue.
           required: true
-        - label: I have assigned this item to an existing milestone from the roadmap
-          required: true
-        - label: I have added a label capturing the impact of this item (i.e. value for users/stakeholders if successful)
-          required: true
-        - label: I have added a label capturing the delivery risk of this item (i.e. how likely is it that this task will succeed as planned)
-          required: true
-        - label: I have added a label capturing the effort of this item (i.e. how large is the task?)
+        - label: I have modified the "Projects" Start and Forecasted end dates with my optimistic first estimate.
           required: true
     validations:
       required: true
