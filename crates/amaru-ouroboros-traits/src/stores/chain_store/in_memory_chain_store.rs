@@ -17,7 +17,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use amaru_kernel::{Header, HeaderHash, IsHeader, NetworkPoint, ORIGIN_HASH, Point, PoolId, RawBlock, Slot};
+use amaru_kernel::{
+    Header, HeaderContent, HeaderHash, IsHeader, NetworkPoint, ORIGIN_HASH, Point, PoolId, RawBlock, Slot,
+};
 
 use crate::{
     DiagnosticChainStore, FullChainStore, Nonces, OpcertSequenceNumbers, StoreError, header_addressed_by,
@@ -101,6 +103,14 @@ impl BaseReadChainStore for InMemoryChainStore {
     fn load_header(&self, hash: &HeaderHash) -> Option<Header> {
         let inner = self.inner.lock().unwrap();
         inner.headers.get(hash).cloned().map(|header| header_addressed_by(header, hash))
+    }
+
+    fn find_historical_intersect(&self, _point: NetworkPoint) -> Result<Option<Point>, StoreError> {
+        Ok(None)
+    }
+
+    fn next_historical_header(&self, _pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError> {
+        Ok(None)
     }
 
     #[expect(clippy::unwrap_used)]
@@ -315,6 +325,14 @@ struct InMemConsensusSnapshot {
 impl BaseReadChainStore for InMemConsensusSnapshot {
     fn load_header(&self, hash: &HeaderHash) -> Option<Header> {
         self.headers.get(hash).cloned().map(|header| header_addressed_by(header, hash))
+    }
+
+    fn find_historical_intersect(&self, _point: NetworkPoint) -> Result<Option<Point>, StoreError> {
+        Ok(None)
+    }
+
+    fn next_historical_header(&self, _pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError> {
+        Ok(None)
     }
 
     fn load_header_with_validity(&self, hash: &HeaderHash) -> Option<(Header, Option<bool>)> {
