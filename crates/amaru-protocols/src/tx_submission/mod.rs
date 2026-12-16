@@ -15,6 +15,8 @@
 mod initiator;
 mod responder;
 
+pub use amaru_kernel::{MempoolTransaction, MempoolTransactionId};
+
 pub mod responder_params;
 pub use responder_params::*;
 
@@ -26,6 +28,9 @@ pub use outcome::*;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod mempool_transaction_tests;
 
 use std::sync::Arc;
 

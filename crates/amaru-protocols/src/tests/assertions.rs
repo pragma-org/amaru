@@ -14,7 +14,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use amaru_kernel::{Transaction, utils::string::ListToString};
+use amaru_kernel::utils::string::ListToString;
 use amaru_ouroboros_traits::{DiagnosticChainStore, ResourceMempool};
 use amaru_pure_stage::tokio::TokioRunning;
 use tokio::sync::Notify;
@@ -37,10 +37,10 @@ pub(super) async fn wait_for_termination(
 /// Verify that both nodes have the same state: same best chain, same blocks, same transactions.
 pub(super) fn check_state(initiator: TokioRunning, responder: TokioRunning) -> anyhow::Result<()> {
     let responder_chain_store = responder.resources().get::<Arc<dyn DiagnosticChainStore>>()?.clone();
-    let responder_mempool = responder.resources().get::<ResourceMempool<Transaction>>()?.clone();
+    let responder_mempool = responder.resources().get::<ResourceMempool>()?.clone();
 
     let initiator_chain_store = initiator.resources().get::<Arc<dyn DiagnosticChainStore>>()?.clone();
-    let initiator_mempool = initiator.resources().get::<ResourceMempool<Transaction>>()?.clone();
+    let initiator_mempool = initiator.resources().get::<ResourceMempool>()?.clone();
 
     // Verify that the 2 nodes have the same best chain
     let initiator_best_chain =

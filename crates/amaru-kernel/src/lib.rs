@@ -35,8 +35,8 @@ pub use hasher::Hasher;
 
 mod traits;
 pub use traits::{
-    AsHash, AsIndex, AsShelley, HasExUnits, HasLovelace, HasMajorVersion, HasOwnership, HasScriptHash,
-    HasTransactionId, IsHeader, as_hash, as_index, as_shelley, has_ex_units, has_lovelace, has_major_version,
+    AsHash, AsIndex, AsShelley, HasEra, HasExUnits, HasLovelace, HasMajorVersion, HasOwnership, HasScriptHash,
+    HasTransactionId, IsHeader, as_hash, as_index, as_shelley, has_era, has_ex_units, has_lovelace, has_major_version,
     has_ownership, has_script_hash, has_transaction_id, is_header,
 };
 
@@ -140,6 +140,7 @@ pub use cardano::{
         self, BorrowedScript, InlineData, MemoizedDatum, MemoizedScript, MemoizedTransactionOutput, deserialize_script,
         serialize_memoized_script, serialize_script,
     },
+    mempool_transaction::{MempoolTransaction, MempoolTransactionId, decode_era_tag},
     metadatum::Metadatum,
     monetary_expansion_rate::MonetaryExpansionRate,
     multiasset::{self, Assets, EmptyAssets, Multiasset},

@@ -36,6 +36,9 @@ pub use has_ownership::*;
 pub mod has_script_hash;
 pub use has_script_hash::*;
 
+pub mod has_era;
+pub use has_era::*;
+
 pub mod has_ex_units;
 pub use has_ex_units::*;
 

@@ -55,9 +55,7 @@ use std::{
 };
 
 use ProtocolError::*;
-use amaru_kernel::{
-    EraHistory, Peer, Transaction, TransactionId, cbor::WithOriginalBytes, utils::string::display_collection,
-};
+use amaru_kernel::{EraHistory, MempoolTransaction, Peer, TransactionId, utils::string::display_collection};
 use amaru_observability::{Instrument, debug, debug_span, warn};
 use amaru_ouroboros::{MempoolMsg, MempoolSeqNo};
 use amaru_pure_stage::{DeserializerGuards, Effects, StageRef, Void};
@@ -69,8 +67,7 @@ use crate::{
         Initiator, Inputs, Miniprotocol, Outcome, PROTO_N2N_TX_SUB, ProtocolState, StageState, miniprotocol, outcome,
     },
     tx_submission::{
-        Blocking, DEFAULT_MAX_OUTSTANDING_TX_IDS, EraTaggedTx, EraTaggedTxId, Message, ProtocolError, State,
-        TerminationCause,
+        Blocking, DEFAULT_MAX_OUTSTANDING_TX_IDS, MempoolTransactionId, Message, ProtocolError, State, TerminationCause,
     },
 };
 
@@ -240,11 +237,11 @@ impl ProtocolState<Initiator> for State {
 /// Actions produced by the initiator stage.
 ///
 /// `SendReplyTxIds` / `SendReplyTxs` carry lists where each item is tagged with the era it
-/// was created in via [`EraTaggedTxId`] / [`EraTaggedTx`].
+/// was created in via [`MempoolTransactionId`] / [`MempoolTransaction`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum InitiatorAction {
-    SendReplyTxIds(Vec<(EraTaggedTxId, u32)>),
-    SendReplyTxs(Vec<EraTaggedTx>),
+    SendReplyTxIds(Vec<(MempoolTransactionId, u32)>),
+    SendReplyTxs(Vec<MempoolTransaction>),
     Error(TerminationCause),
     Done,
 }
@@ -338,18 +335,6 @@ where
         )
     }
 
-    /// Wrap each `(tx_id, size)` pair with the current era tag for outgoing wire messages.
-    fn tag_ids(&self, items: Vec<(TransactionId, u32)>) -> Vec<(EraTaggedTxId, u32)> {
-        let era = self.era_history.current_era_tag();
-        items.into_iter().map(|(id, size)| (EraTaggedTxId { era, id }, size)).collect()
-    }
-
-    /// Wrap each transaction with the current era tag for outgoing wire messages.
-    fn tag_txs(&self, items: Vec<WithOriginalBytes<Transaction>>) -> Vec<EraTaggedTx> {
-        let era = self.era_history.current_era_tag();
-        items.into_iter().map(|tx| EraTaggedTx { era, tx }).collect()
-    }
-
     async fn request_tx_ids_blocking(
         &mut self,
         eff: &Effects<Inputs<InitiatorLocalIn>>,
@@ -425,7 +410,7 @@ where
         }
         self.pending_blocking_request = None;
         self.emit_reply_tx_ids(&tx_ids);
-        Ok(Some(InitiatorAction::SendReplyTxIds(self.tag_ids(tx_ids))))
+        Ok(Some(InitiatorAction::SendReplyTxIds(tx_ids)))
     }
 
     async fn request_tx_ids_non_blocking(
@@ -452,7 +437,7 @@ where
         self.discard(ack);
         let tx_ids = self.get_next_tx_ids(mempool, req).await?;
         self.emit_reply_tx_ids(&tx_ids);
-        Ok(Some(InitiatorAction::SendReplyTxIds(self.tag_ids(tx_ids))))
+        Ok(Some(InitiatorAction::SendReplyTxIds(tx_ids)))
     }
 
     async fn request_txs(
@@ -486,7 +471,7 @@ where
                 omitted = display_collection(omitted.iter().map(|id| id.short()))
             );
         }
-        Ok(Some(InitiatorAction::SendReplyTxs(self.tag_txs(txs))))
+        Ok(Some(InitiatorAction::SendReplyTxs(txs)))
     }
 
     /// Check that `ack` does not exceed the outstanding window.
@@ -513,9 +498,9 @@ where
         &mut self,
         mempool: &dyn AsyncMempool<MempoolState>,
         required_next: u16,
-    ) -> anyhow::Result<Vec<(TransactionId, u32)>> {
+    ) -> anyhow::Result<Vec<(MempoolTransactionId, u32)>> {
         let tx_ids = mempool.slice(self.next_seq(), required_next).await;
-        let result = tx_ids.clone().into_iter().map(|(tx_id, tx_size, _)| (tx_id, tx_size)).collect();
+        let result = tx_ids.iter().map(|(tx_id, tx_size, _)| (*tx_id, *tx_size)).collect();
         self.update(tx_ids);
         Ok(result)
     }
@@ -536,8 +521,8 @@ where
     }
 
     /// Trace the tx ids about to be advertised in a `ReplyTxIds` (possibly none).
-    fn emit_reply_tx_ids(&self, tx_ids: &[(TransactionId, u32)]) {
-        let ids = tx_ids.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    fn emit_reply_tx_ids(&self, tx_ids: &[(MempoolTransactionId, u32)]) {
+        let ids = tx_ids.iter().map(|(tagged, _)| tagged.id).collect::<Vec<_>>();
         debug!(
             protocols::tx_submission::initiator::REPLY_TX_IDS,
             peer = self.peer,
@@ -547,9 +532,9 @@ where
     }
 
     /// We update our window with tx ids retrieved from the mempool and just sent to the server.
-    fn update(&mut self, tx_ids: Vec<(TransactionId, u32, MempoolSeqNo)>) {
-        for (tx_id, _size, seq_no) in tx_ids {
-            self.window.push_back((tx_id, seq_no));
+    fn update(&mut self, tx_ids: Vec<(MempoolTransactionId, u32, MempoolSeqNo)>) {
+        for (tagged, _size, seq_no) in tx_ids {
+            self.window.push_back((tagged.id, seq_no));
             self.last_seq = Some(seq_no);
         }
     }
@@ -590,7 +575,7 @@ impl<MempoolState> AsRef<StageRef<MuxMessage>> for TxSubmissionInitiator<Mempool
 mod tests {
     use std::sync::Arc;
 
-    use amaru_kernel::{EraHistory, EraName, to_cbor};
+    use amaru_kernel::{EraHistory, EraName};
     use amaru_mempool::InMemoryMempool;
     use amaru_ouroboros_traits::{Mempool, TxOrigin};
 
@@ -1020,18 +1005,17 @@ mod tests {
         Ok(action)
     }
 
-    fn reply_tx_ids(txs: &[WithOriginalBytes<Transaction>], ids: &[usize]) -> InitiatorAction {
+    fn reply_tx_ids(txs: &[MempoolTransaction], ids: &[usize]) -> InitiatorAction {
         let era = test_era();
-        let pairs: Vec<(EraTaggedTxId, u32)> = ids
+        let pairs: Vec<(MempoolTransactionId, u32)> = ids
             .iter()
-            .map(|id| (EraTaggedTxId { era, id: txs[*id].tx_id() }, to_cbor(&txs[*id]).len() as u32))
+            .map(|id| (MempoolTransactionId { era, id: txs[*id].tx_id() }, txs[*id].size_bytes() as u32))
             .collect();
         InitiatorAction::SendReplyTxIds(pairs)
     }
 
-    fn reply_txs(txs: &[WithOriginalBytes<Transaction>], ids: &[usize]) -> InitiatorAction {
-        let era = test_era();
-        let payload: Vec<EraTaggedTx> = ids.iter().map(|id| EraTaggedTx { era, tx: txs[*id].clone() }).collect();
+    fn reply_txs(txs: &[MempoolTransaction], ids: &[usize]) -> InitiatorAction {
+        let payload: Vec<MempoolTransaction> = ids.iter().map(|id| txs[*id].clone()).collect();
         InitiatorAction::SendReplyTxs(payload)
     }
 
@@ -1039,11 +1023,11 @@ mod tests {
         InitiatorResult::RequestTxIds { ack, req, blocking }
     }
 
-    fn new_mempool() -> Arc<InMemoryMempool<WithOriginalBytes<Transaction>>> {
+    fn new_mempool() -> Arc<InMemoryMempool<MempoolTransaction>> {
         Arc::new(InMemoryMempool::default())
     }
 
-    fn request_txs(txs: &[WithOriginalBytes<Transaction>], ids: &[usize]) -> InitiatorResult {
+    fn request_txs(txs: &[MempoolTransaction], ids: &[usize]) -> InitiatorResult {
         InitiatorResult::RequestTxs(ids.iter().map(|id| txs[*id].tx_id()).collect())
     }
 

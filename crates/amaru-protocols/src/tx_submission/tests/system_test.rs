@@ -14,7 +14,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use amaru_kernel::{NetworkMagic, PREPROD_ERA_HISTORY, Peer, Transaction};
+use amaru_kernel::{NetworkMagic, PREPROD_ERA_HISTORY, Peer};
 use amaru_mempool::InMemoryMempool;
 use amaru_network::connection::TokioConnections;
 use amaru_observability::tracing::info;
@@ -50,7 +50,7 @@ async fn test_tx_submission_with_node() -> anyhow::Result<()> {
     network.resources().put::<ConnectionsResource>(Arc::new(conn));
     network.resources().put::<ResourceHeaderStore>(Arc::new(InMemoryChainStore::new()));
     network.resources().put::<Arc<dyn DiagnosticChainStore>>(Arc::new(InMemoryChainStore::new()));
-    network.resources().put::<ResourceMempool<Transaction>>(Arc::new(InMemoryMempool::default()));
+    network.resources().put::<ResourceMempool>(Arc::new(InMemoryMempool::default()));
 
     let connection = network.stage("connection", connection::stage::<()>);
     let connection = network.wire_up(

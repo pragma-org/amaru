@@ -1,0 +1,6 @@
+kind: Fixed
+body: Transactions that peers announce under a pre-Conway era tag are translated to the Conway format and relayed them as Conway transactions.
+time: 2026-12-10T12:00:00.0000+01:00
+custom:
+  Area: amaru-protocols
+  Issues: "1665"

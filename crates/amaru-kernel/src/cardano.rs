@@ -67,6 +67,7 @@ pub mod lovelace;
 pub mod max_bytes;
 pub mod max_string;
 pub mod memoized;
+pub mod mempool_transaction;
 pub mod metadatum;
 pub mod monetary_expansion_rate;
 pub mod multiasset;

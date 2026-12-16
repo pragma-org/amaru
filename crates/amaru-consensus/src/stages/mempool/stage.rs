@@ -18,7 +18,7 @@ use std::{
     time::Instant,
 };
 
-use amaru_kernel::{Hash, Hasher, Point, Transaction, cbor::WithOriginalBytes};
+use amaru_kernel::{Hash, Hasher, MempoolTransaction, Point};
 use amaru_ledger::state::volatile::VolatileFragment;
 use amaru_ouroboros::{MempoolMsg, MempoolSeqNo, TxInsertResult, TxOrigin, TxRejectReason, ValidationMode};
 use amaru_protocols::{
@@ -124,7 +124,7 @@ async fn validate_and_insert(
     ledger: &Ledger,
     mempool: &MempoolEffects<VolatileFragment>,
     invalid_txs_cache: &mut InvalidTxsCache,
-    tx: WithOriginalBytes<Transaction>,
+    tx: MempoolTransaction,
     origin: &TxOrigin,
 ) -> TxInsertResult {
     let digest = tx_digest(&tx);
@@ -289,8 +289,8 @@ impl InvalidTxsCache {
 /// transactions with the same body and different witnesses can have different validation results.
 pub(super) type TxDigest = Hash<32>;
 
-pub(super) fn tx_digest(tx: &WithOriginalBytes<Transaction>) -> TxDigest {
-    Hasher::<256>::hash(tx.as_bytes())
+pub(super) fn tx_digest(tx: &MempoolTransaction) -> TxDigest {
+    Hasher::<256>::hash(tx.as_ref())
 }
 
 #[cfg(test)]

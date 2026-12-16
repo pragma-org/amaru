@@ -14,7 +14,7 @@
 
 use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 
-use amaru_kernel::{HasTransactionId, Point, TransactionId, cbor, to_cbor};
+use amaru_kernel::{HasEra, HasTransactionId, MempoolTransactionId, Point, TransactionId};
 use amaru_ouroboros_traits::{
     Mempool, MempoolEntry, MempoolRead, MempoolSeqNo, TxInsertResult, TxOrigin, TxRejectReason,
 };
@@ -95,7 +95,7 @@ impl<Tx, State> Default for InMemoryMempoolInner<Tx, State> {
     }
 }
 
-impl<Tx: HasTransactionId + cbor::Encode<()>, State> InMemoryMempoolInner<Tx, State> {
+impl<Tx: HasTransactionId + HasEra + AsRef<[u8]>, State> InMemoryMempoolInner<Tx, State> {
     /// Inserts a new transaction into the mempool.
     /// The transaction id is a hash of the transaction body.
     fn insert(
@@ -105,7 +105,7 @@ impl<Tx: HasTransactionId + cbor::Encode<()>, State> InMemoryMempoolInner<Tx, St
         state: State,
         tx_origin: TxOrigin,
     ) -> Result<(TransactionId, MempoolSeqNo), TxRejectReason> {
-        let tx_size = to_cbor(&tx).len() as u32;
+        let tx_size = tx.as_ref().len() as u32;
         let tx_id = tx.tx_id();
 
         if self.entries_by_id.contains_key(&tx_id) {
@@ -142,11 +142,11 @@ impl<Tx: HasTransactionId + cbor::Encode<()>, State> InMemoryMempoolInner<Tx, St
     ///
     /// The sequence-indexed map makes the result insertion-ordered. Removed transactions are
     /// skipped, while sequence numbers remain monotonic and are never reused.
-    fn slice(&self, from_seq: MempoolSeqNo, limit: u16) -> Vec<(TransactionId, u32, MempoolSeqNo)> {
+    fn slice(&self, from_seq: MempoolSeqNo, limit: u16) -> Vec<(MempoolTransactionId, u32, MempoolSeqNo)> {
         self.entries_by_seq
             .range(from_seq..)
             .take(limit as usize)
-            .map(|(seq, entry)| (entry.tx_id, entry.tx_size, *seq))
+            .map(|(seq, entry)| (entry.mempool_transaction_id(), entry.tx_size, *seq))
             .collect()
     }
 
@@ -215,7 +215,7 @@ impl<Tx, State> InMemoryMempool<Tx, State> {
 
 impl<Tx, State> Mempool<Tx, State> for InMemoryMempool<Tx, State>
 where
-    Tx: Send + Sync + 'static + HasTransactionId + cbor::Encode<()>,
+    Tx: Send + Sync + 'static + HasTransactionId + HasEra + AsRef<[u8]>,
     State: Send + Sync + 'static,
 {
     fn insert(&self, tx: Tx, state: State, tx_origin: TxOrigin) -> TxInsertResult {
@@ -237,7 +237,7 @@ where
         (inner.tip == tip).then(|| Box::new(InMemoryMempoolRead { inner }) as Box<dyn MempoolRead<Tx, State>>)
     }
 
-    fn slice(&self, from_seq: MempoolSeqNo, limit: u16) -> Vec<(TransactionId, u32, MempoolSeqNo)> {
+    fn slice(&self, from_seq: MempoolSeqNo, limit: u16) -> Vec<(MempoolTransactionId, u32, MempoolSeqNo)> {
         self.inner.read().slice(from_seq, limit)
     }
 
@@ -271,7 +271,7 @@ where
 mod tests {
     use std::{ops::Deref, slice, str::FromStr};
 
-    use amaru_kernel::{Hash, Hasher, Peer, Point, cbor, cbor as minicbor, size::TRANSACTION_BODY};
+    use amaru_kernel::{EraName, Hash, Hasher, Peer, Point, cbor, cbor as minicbor, size::TRANSACTION_BODY, to_cbor};
     use amaru_ouroboros_traits::TxRejectReason;
 
     use super::*;
@@ -288,7 +288,10 @@ mod tests {
 
         let read = mempool.read();
         assert_eq!(read.get(slice::from_ref(&tx_id)), vec![(&tx, &())]);
-        assert_eq!(mempool.slice(seq_nb, 100), vec![(tx_id, 5, seq_nb)]);
+        assert_eq!(
+            mempool.slice(seq_nb, 100),
+            vec![(MempoolTransactionId { era: EraName::Conway, id: tx_id }, 3, seq_nb)]
+        );
         assert_eq!(mempool.last(), seq_nb);
         Ok(())
     }
@@ -326,7 +329,7 @@ mod tests {
     #[test]
     fn rejects_when_bytes_capacity_exceeded() {
         let first = Tx::from_str("a").unwrap();
-        let max_bytes = to_cbor(&first).len() as u64;
+        let max_bytes = first.as_ref().len() as u64;
         let mempool = InMemoryMempool::<Tx, ()>::new(MempoolConfig::default().with_max_bytes(max_bytes));
 
         assert!(matches!(mempool.insert(first, (), TxOrigin::Local), TxInsertResult::Accepted { .. }));
@@ -341,7 +344,7 @@ mod tests {
     #[test]
     fn duplicate_on_full_mempool_reports_duplicate_not_full() {
         let first = Tx::from_str("a").unwrap();
-        let max_bytes = to_cbor(&first).len() as u64;
+        let max_bytes = first.as_ref().len() as u64;
         let mempool = InMemoryMempool::<Tx, ()>::new(MempoolConfig::default().with_max_bytes(max_bytes));
 
         assert!(matches!(mempool.insert(first.clone(), (), TxOrigin::Local), TxInsertResult::Accepted { .. }));
@@ -355,7 +358,7 @@ mod tests {
     #[test]
     fn remove_frees_bytes_capacity() {
         let first = Tx::from_str("a").unwrap();
-        let max_bytes = to_cbor(&first).len() as u64;
+        let max_bytes = first.as_ref().len() as u64;
         let mempool = InMemoryMempool::<Tx, ()>::new(MempoolConfig::default().with_max_bytes(max_bytes));
 
         let TxInsertResult::Accepted { tx_id, .. } = mempool.insert(first, (), TxOrigin::Local) else {
@@ -379,10 +382,22 @@ mod tests {
         }
     }
 
+    impl AsRef<[u8]> for Tx {
+        fn as_ref(&self) -> &[u8] {
+            self.0.as_bytes()
+        }
+    }
+
     impl FromStr for Tx {
         type Err = ();
         fn from_str(s: &str) -> Result<Self, Self::Err> {
             Ok(Tx(s.to_string()))
+        }
+    }
+
+    impl HasEra for Tx {
+        fn era(&self) -> EraName {
+            EraName::Conway
         }
     }
 

@@ -14,7 +14,7 @@
 
 use std::fmt::{Display, Formatter};
 
-use amaru_kernel::TransactionId;
+use amaru_kernel::{EraName, TransactionId};
 use serde::{Deserialize, Serialize};
 
 use crate::tx_submission::{ResponderResult, initiator::InitiatorResult};
@@ -62,6 +62,9 @@ pub enum ProtocolError {
     /// One or more received tx bodies had a CBOR size that did not match the size advertised
     /// in `ReplyTxIds` (beyond `MAX_TX_SIZE_DISCREPANCY`).
     TxSizeError(Vec<TxSizeMismatch>),
+    /// A received transaction could not be translated to the current era of the chain, for example
+    /// because it comes from a later era.
+    TxNotTranslatable { tx_id: TransactionId, era: EraName },
     /// The peer advertised a tx we will never fetch.
     ///
     /// `budget` is the smaller of `fetch_batch_bytes` and the body size that fits in one
@@ -121,6 +124,9 @@ impl Display for ProtocolError {
         match self {
             ProtocolError::TxNotRequested => write!(f, "peer sent transactions we did not request"),
             ProtocolError::TxIdsNotRequested => write!(f, "peer replied with more tx ids than we asked for"),
+            ProtocolError::TxNotTranslatable { tx_id, era } => {
+                write!(f, "peer sent a {era} transaction {tx_id} that cannot be translated to the current era")
+            }
             ProtocolError::TxSizeError(mismatches) => {
                 write!(f, "peer sent transactions whose body sizes did not match the advertised sizes: {mismatches:?}")
             }

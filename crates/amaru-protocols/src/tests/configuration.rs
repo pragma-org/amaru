@@ -15,8 +15,8 @@
 use std::{net::SocketAddr, str::FromStr, sync::Arc, time::Duration};
 
 use amaru_kernel::{
-    HeaderHash, IsHeader, PREPROD_ERA_HISTORY, Transaction, TransactionId, any_headers_chain_with_root,
-    cardano::network_block::make_encoded_chain, cbor::WithOriginalBytes, make_header, utils::tests::run_strategy,
+    HeaderHash, IsHeader, MempoolTransaction, PREPROD_ERA_HISTORY, TransactionId, any_headers_chain_with_root,
+    cardano::network_block::make_encoded_chain, make_header, utils::tests::run_strategy,
 };
 use amaru_mempool::InMemoryMempool;
 use amaru_observability::tracing;
@@ -35,7 +35,7 @@ use crate::{
 #[derive(Clone)]
 pub(super) struct Configuration {
     pub(super) chain_store: Arc<InMemoryChainStore>,
-    pub(super) mempool: Arc<InMemoryMempool<WithOriginalBytes<Transaction>>>,
+    pub(super) mempool: Arc<InMemoryMempool<MempoolTransaction>>,
     pub(super) addr: SocketAddr,
     pub(super) reconnect_delay: Duration,
     pub(super) processing_wait: Option<Duration>,

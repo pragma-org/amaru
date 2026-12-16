@@ -25,9 +25,7 @@
 use std::{collections::BTreeSet, net::SocketAddr, sync::Arc, time::Duration};
 
 use amaru_consensus::stages::select_chain::cmp_tip;
-use amaru_kernel::{
-    Header, HeaderHash, IsHeader, NetworkMagic, PREPROD_ERA_HISTORY, Peer, Point, Transaction, cbor::WithOriginalBytes,
-};
+use amaru_kernel::{Header, HeaderHash, IsHeader, MempoolTransaction, NetworkMagic, PREPROD_ERA_HISTORY, Peer, Point};
 use amaru_mempool::InMemoryMempool;
 use amaru_metrics::Meter;
 use amaru_ouroboros::{
@@ -230,9 +228,7 @@ fn put_serve_resources(
 ) {
     stage_graph.resources().put::<ConnectionsResource>(connections);
     stage_graph.resources().put::<ResourceHeaderStore>(store);
-    stage_graph
-        .resources()
-        .put::<ResourceMempool<Transaction>>(Arc::new(InMemoryMempool::<WithOriginalBytes<Transaction>>::default()));
+    stage_graph.resources().put::<ResourceMempool>(Arc::new(InMemoryMempool::<MempoolTransaction>::default()));
     stage_graph.resources().put::<ResourceMeter>(Arc::new(Meter::default()));
     stage_graph.resources().put::<PeerTrackingResource>(Arc::new(InMemoryPeerTracking::new()));
 }

@@ -15,21 +15,20 @@
 use std::sync::Arc;
 
 use amaru_kernel::{
-    Hash, Transaction, TransactionBody, TransactionInput, WitnessSet,
-    cbor::{WithOriginalBytes, WithSize},
+    EraName, Hash, MempoolTransaction, Transaction, TransactionBody, TransactionInput, WitnessSet, cbor::WithSize,
     size::TRANSACTION_BODY,
 };
 use amaru_mempool::InMemoryMempool;
 use amaru_ouroboros::{Mempool, TxInsertResult, TxOrigin};
 
-pub fn create_transactions(number: u16) -> Vec<WithOriginalBytes<Transaction>> {
+pub fn create_transactions(number: u16) -> Vec<MempoolTransaction> {
     (0..number).map(create_transaction).collect()
 }
 
 pub fn create_transactions_in_mempool<State>(
-    mempool: Arc<InMemoryMempool<WithOriginalBytes<Transaction>, State>>,
+    mempool: Arc<InMemoryMempool<MempoolTransaction, State>>,
     number: u16,
-) -> Vec<WithOriginalBytes<Transaction>>
+) -> Vec<MempoolTransaction>
 where
     State: Default + Send + Sync + 'static,
 {
@@ -44,7 +43,7 @@ where
 }
 
 /// Create a transaction with a unique input based on the given id.
-pub fn create_transaction(id: u16) -> WithOriginalBytes<Transaction> {
+pub fn create_transaction(id: u16) -> MempoolTransaction {
     let tx_input = TransactionInput { transaction_id: Hash::new([1; TRANSACTION_BODY]), index: id };
 
     let body = TransactionBody::new([tx_input], [], 0);
@@ -55,5 +54,5 @@ pub fn create_transaction(id: u16) -> WithOriginalBytes<Transaction> {
         is_expected_valid: true,
         auxiliary_data: None,
     }
-    .into()
+    .in_era(EraName::Conway)
 }

@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use amaru_kernel::{
     BlockBodyBuilder, BlockBodyParts, Epoch, HeaderHash, KesPeriod, KesSignature, Nonce, Point, PoolId, Slot,
-    Transaction, maths::FixedDecimal,
+    maths::FixedDecimal,
 };
 use amaru_ledger::state::volatile::VolatileFragment;
 use amaru_observability::{Instrument, info, info_span};
@@ -191,7 +191,7 @@ impl ExternalEffectAPI for TakeForForgeEffect {
     #[expect(clippy::expect_used)]
     fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
         let mempool = resources
-            .get::<ResourceMempool<Transaction, VolatileFragment>>()
+            .get::<ResourceMempool<VolatileFragment>>()
             .expect("ResourceMempool must be registered before the forge stage is started")
             .clone();
 
@@ -228,12 +228,12 @@ impl ExternalEffectAPI for TakeForForgeEffect {
                 let mut state = Arc::new(Vec::new());
 
                 for entry in &entries {
-                    let transaction = &entry.tx;
+                    let transaction = entry.tx.transaction();
 
                     if let Some(sizes) = builder.try_fit(transaction, &constraints)? {
                         let Ok(fragment) = validator
                             .validate_tx(
-                                (**transaction).clone(),
+                                transaction.clone(),
                                 this.slot,
                                 Arc::clone(&state),
                                 ValidationMode::Revalidation,
