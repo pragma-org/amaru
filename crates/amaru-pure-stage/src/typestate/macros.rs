@@ -46,12 +46,16 @@
 ///
 /// make_states!(Live { Idle; Busy, Done } switch Idle, terminal Done);
 /// // OccupancyOf: Idle is Switch, Done is Terminal, Busy is Remote
+///
+/// make_states!(Live { Idle; Hold, Done } switch Idle | Hold, terminal Done);
+/// // Idle and Hold are both Switch
 /// ```
 ///
 /// After the brace, `switch $State` names the CIP-0164 switch state (need not
-/// be initial). `terminal $State` names a state with no agency. Remaining
-/// variants are remote agency. [`OccupancyOf`](crate::typestate::OccupancyOf)
-/// is generated only when `switch` is present.
+/// be initial). `switch A | B` names more than one. `terminal $State` names a
+/// state with no agency. Remaining variants are remote agency.
+/// [`OccupancyOf`](crate::typestate::OccupancyOf) is generated only when
+/// `switch` is present.
 /// [`DescribeStates`](crate::typestate::DescribeStates) is always generated;
 /// its occupancy map is empty without `switch`.
 /// [`type_graph`](crate::typestate::TypeGraph) is generated on the live enum.
@@ -71,6 +75,13 @@ macro_rules! make_states {
         $crate::typestate_state_structs!($vis $($init),+);
         $crate::typestate_live_enum!($vis $enum { $($init),+ });
         $crate::typestate_live_input!($vis $inputs $enum { $($init ($init_in)),+ });
+    };
+    ($vis:vis $enum:ident { $($init:ident),+ $(,)?; $($other:ident),+ $(,)? } switch $switch:ident $(| $switches:ident)+ , terminal $term:ident) => {
+        $crate::typestate_state_structs!($vis $($init),+ ; $($other),+);
+        $crate::typestate_live_enum!($vis $enum { $($init),+, $($other),+ });
+        $crate::typestate_occupancy!($enum, [$switch $(, $switches)*], $term);
+        $crate::typestate_describe_states!($enum ; $($init),+ ; $($other),+ ; switch [$switch $(, $switches)*], terminal $term);
+        $crate::typestate_type_graph!($enum ; $($init),+, $($other),+);
     };
     ($vis:vis $enum:ident { $($init:ident),+ $(,)?; $($other:ident),+ $(,)? } switch $switch:ident, terminal $term:ident) => {
         $crate::typestate_state_structs!($vis $($init),+ ; $($other),+);
@@ -150,6 +161,18 @@ macro_rules! typestate_type_graph {
 #[macro_export]
 #[doc(hidden)]
 macro_rules! typestate_occupancy {
+    ($enum:ident, [$($switch:ident),+], $term:ident) => {
+        impl $crate::typestate::OccupancyOf for $enum {
+            fn occupancy(&self) -> $crate::typestate::Occupancy {
+                #[allow(clippy::wildcard_enum_match_arm)]
+                match self {
+                    $(Self::$switch(_) => $crate::typestate::Occupancy::Switch,)+
+                    Self::$term(_) => $crate::typestate::Occupancy::Terminal,
+                    _ => $crate::typestate::Occupancy::Remote,
+                }
+            }
+        }
+    };
     ($enum:ident, $switch:ident, $term:ident) => {
         impl $crate::typestate::OccupancyOf for $enum {
             fn occupancy(&self) -> $crate::typestate::Occupancy {
@@ -200,6 +223,30 @@ macro_rules! typestate_occupancy_map {
     ( ; $($state:ident),+) => {
         ::std::collections::BTreeMap::new()
     };
+    (switch [$($switch:ident),+], terminal $term:ident ; $($state:ident),+) => {{
+        #[allow(unused_macro_rules)]
+        macro_rules! __typestate_occ {
+            $(
+                ($switch) => {
+                    $crate::typestate::Occupancy::Switch
+                };
+            )+
+            ($term) => {
+                $crate::typestate::Occupancy::Terminal
+            };
+            ($_other:ident) => {
+                $crate::typestate::Occupancy::Remote
+            };
+        }
+        ::std::collections::BTreeMap::from([
+            $(
+                (
+                    <$state as $crate::typestate::State>::NAME,
+                    __typestate_occ!($state),
+                ),
+            )+
+        ])
+    }};
     (switch $switch:ident, terminal $term:ident ; $($state:ident),+) => {{
         #[allow(unused_macro_rules)]
         macro_rules! __typestate_occ {
