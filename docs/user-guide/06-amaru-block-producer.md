@@ -13,13 +13,13 @@ This page turns an Amaru node into the block producer of a stake pool. It assume
 
 ## 1. Before you start
 
-A block producer needs:
+A block producer needs three files in cardano-node JSON text envelope format. You can create them with Amaru or cardano-cli.
 
-| File | Flag | Environment variable | Accepted formats |
+| Credential | Flag | Environment variable | File and Amaru command |
 |------|------|----------------------|------------------|
-| KES signing key | `--operator-kes` | `AMARU_OPERATOR_KES` | raw bytes (`amaru pool kes create`) or a cardano-cli `kes.skey` text envelope |
-| VRF signing key | `--operator-vrf` | `AMARU_OPERATOR_VRF` | raw 32-byte seed (`amaru pool vrf create`) or an unencrypted cardano-cli `vrf.skey` text envelope |
-| Operational certificate | `--operator-cert` | `AMARU_OPERATOR_CERT` | binary CBOR (`amaru pool cert create`) or a cardano-cli `node.cert` text envelope |
+| KES signing key | `--operator-kes` | `AMARU_OPERATOR_KES` | `kes.skey` (`amaru pool kes create`) |
+| VRF signing key | `--operator-vrf` | `AMARU_OPERATOR_VRF` | `vrf.skey` (`amaru pool vrf create`) |
+| Operational certificate | `--operator-cert` | `AMARU_OPERATOR_CERT` | `node.cert` (`amaru pool cert create`) |
 
 The node forges when all three are given, and stays a relay when none are. Giving only one or two is an error.
 
@@ -44,13 +44,13 @@ Never run two block producers with the same keys: both would forge in the pool's
 
     ```bash title="/etc/default/amaru"
     [...]
-    # <FILEPATH> Operational certificate, as binary CBOR or a legacy cardano-cli `node.cert` text envelope.
+    # <FILEPATH> Operational certificate, as a cardano-cli `node.cert` text envelope.
     AMARU_OPERATOR_CERT="/var/lib/amaru/secret/node.cert"
 
-    # <FILEPATH> KES signing key, as raw bytes (legacy cardano-cli `kes.skey` text envelopes are also accepted).
+    # <FILEPATH> KES signing key, as an unencrypted cardano-cli `kes.skey` text envelope.
     AMARU_OPERATOR_KES="/var/lib/amaru/secret/kes.skey"
 
-    # <FILEPATH> VRF signing key, as a raw 32-byte seed or an unencrypted cardano-cli `vrf.skey` text envelope.
+    # <FILEPATH> VRF signing key, as an unencrypted cardano-cli `vrf.skey` text envelope.
     AMARU_OPERATOR_VRF="/var/lib/amaru/secret/vrf.skey"
     ```
 
@@ -273,10 +273,6 @@ A rotation creates a new KES key on the block producer, and a new operational ce
 
 To roll back, put the old KES key and certificate back and restart the node. This only works until a block forged with the new certificate is on chain: after that, Amaru refuses the old one.
 
-:::warning cardano-cli can't read the counter afterwards
-`amaru pool cert create` reads a cardano-cli counter, but writes it back in binary. From then on, `cardano-cli conway node issue-op-cert` can't use it. To go back to cardano-cli, create a new counter file with `cardano-cli conway node new-counter`.
-:::
-
 :::note
 - Amaru evolves the KES key in memory and never rewrites the key file, so a restart within the certificate's validity is safe.
 - Don't skip a certificate. Each one has a number, one higher than the previous, and Amaru only accepts the last number used on chain by your pool or the next one. A number counts as used once a block forged with that certificate is adopted: if you issue another certificate before that, Amaru refuses it.
@@ -285,7 +281,7 @@ To roll back, put the old KES key and certificate back and restart the node. Thi
 <details>
 <summary><strong>With cardano-cli</strong> — keeping your existing cold tooling</summary>
 
-Amaru reads cardano-cli text envelopes, so the usual commands still work:
+Amaru and cardano-cli use the same JSON text envelopes for keys, certificates and issue counters. You can use the updated counter with either tool.
 
 ```bash
 # block producer

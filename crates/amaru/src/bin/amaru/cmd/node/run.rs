@@ -100,7 +100,7 @@ pub struct Args {
     )]
     db_ledger_max_extra_snapshots: MaxExtraLedgerSnapshots,
 
-    /// KES signing key, as raw bytes (legacy cardano-cli `kes.skey` text envelopes are also accepted).
+    /// KES signing key, as an unencrypted cardano-cli `kes.skey` text envelope.
     ///
     /// Together with `--operator-vrf` and `--operator-cert`, the node forges blocks.
     #[arg(
@@ -113,7 +113,7 @@ pub struct Args {
     )]
     operator_kes: Option<PathBuf>,
 
-    /// Operational certificate, as binary CBOR or a legacy cardano-cli `node.cert` text envelope.
+    /// Operational certificate, as a cardano-cli `node.cert` text envelope.
     ///
     /// The file includes the cold verification key. No separate cold-key file is read.
     #[arg(
@@ -126,7 +126,7 @@ pub struct Args {
     )]
     operator_cert: Option<PathBuf>,
 
-    /// VRF signing key, as a raw 32-byte seed or an unencrypted cardano-cli `vrf.skey` text envelope.
+    /// VRF signing key, as an unencrypted cardano-cli `vrf.skey` text envelope.
     #[arg(
         long,
         value_name = amaru::value_names::FILEPATH,

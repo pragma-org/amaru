@@ -5489,7 +5489,7 @@
       "name": "legacy",
       "kind": "event",
       "target": "amaru::io::envelope",
-      "description": "Loaded a legacy cardano-cli text envelope",
+      "description": "Loaded a cardano-cli text envelope",
       "public": true,
       "levels": [
         "trace"

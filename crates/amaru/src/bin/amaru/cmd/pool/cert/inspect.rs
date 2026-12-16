@@ -22,7 +22,7 @@ use anyhow::Context;
 /// Inspect an operational certificate and display its fields.
 #[derive(Debug, clap::Args)]
 pub struct InspectArgs {
-    /// Operational certificate to inspect.
+    /// Operational certificate in a cardano-cli JSON text envelope.
     #[arg(long, value_name = amaru::value_names::FILEPATH)]
     cert: PathBuf,
 }
