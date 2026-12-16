@@ -161,6 +161,7 @@ where
         Ok(None)
     }
 
+    #[expect(clippy::panic)]
     fn load_block(&self, hash: &HeaderHash) -> Result<Option<RawBlock>, StoreError> {
         let Some(bytes) = self.pinned_block(hash)? else { return Ok(None) };
         // The bootstrap block has both archive metadata and a consensus header.
@@ -170,7 +171,9 @@ where
             historical_header_addressed_by(&bytes, hash)?;
             return Ok(Some(bytes.as_ref().into()));
         }
-        Ok(Some(block_addressed_by(bytes.as_ref().into(), hash)))
+        let block = block_addressed_by(bytes.as_ref().into(), hash)
+            .unwrap_or_else(|error| panic!("chain-store integrity failure: {error}"));
+        Ok(Some(block))
     }
 
     fn has_block(&self, hash: &HeaderHash) -> Result<bool, StoreError> {

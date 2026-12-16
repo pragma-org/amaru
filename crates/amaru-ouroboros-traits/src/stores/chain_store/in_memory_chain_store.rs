@@ -99,6 +99,11 @@ impl InMemoryChainStoreInner {
     }
 }
 
+#[expect(clippy::panic)]
+fn checked_stored_block(block: RawBlock, hash: &HeaderHash) -> RawBlock {
+    block_addressed_by(block, hash).unwrap_or_else(|error| panic!("chain-store integrity failure: {error}"))
+}
+
 impl BaseReadChainStore for InMemoryChainStore {
     #[expect(clippy::unwrap_used)]
     fn load_header(&self, hash: &HeaderHash) -> Option<Header> {
@@ -131,7 +136,7 @@ impl BaseReadChainStore for InMemoryChainStore {
     #[expect(clippy::unwrap_used)]
     fn load_block(&self, hash: &HeaderHash) -> Result<Option<RawBlock>, StoreError> {
         let block = self.inner.lock().unwrap().blocks.get(hash).cloned();
-        Ok(block.map(|block| block_addressed_by(block, hash)))
+        Ok(block.map(|block| checked_stored_block(block, hash)))
     }
 
     #[expect(clippy::unwrap_used)]
@@ -347,7 +352,7 @@ impl BaseReadChainStore for InMemConsensusSnapshot {
     }
 
     fn load_block(&self, hash: &HeaderHash) -> Result<Option<RawBlock>, StoreError> {
-        Ok(self.blocks.get(hash).cloned().map(|block| block_addressed_by(block, hash)))
+        Ok(self.blocks.get(hash).cloned().map(|block| checked_stored_block(block, hash)))
     }
 
     fn has_block(&self, hash: &HeaderHash) -> Result<bool, StoreError> {

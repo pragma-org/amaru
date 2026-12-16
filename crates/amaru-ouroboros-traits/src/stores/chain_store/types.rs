@@ -14,7 +14,9 @@
 
 use std::{collections::VecDeque, fmt::Display, path::PathBuf};
 
-use amaru_kernel::{Block, Header, HeaderContent, HeaderHash, IsHeader, NonEmptyVec, Point, RawBlock};
+use amaru_kernel::{
+    Block, Hash, Header, HeaderContent, HeaderHash, IsHeader, NonEmptyVec, Point, RawBlock, cbor, size::BLOCK_BODY,
+};
 use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -94,36 +96,39 @@ pub fn header_addressed_by(header: Header, hash: &HeaderHash) -> Header {
     header
 }
 
-/// Abort if `block` is not stored under its header hash `hash`, or if the body does not match
-/// the header's `block_body_hash`.
-///
-/// Decode failure or a hash mismatch means the database is corrupt.
-pub fn block_addressed_by(block: RawBlock, hash: &HeaderHash) -> RawBlock {
-    decode_block_addressed_by(&block, hash);
-    block
+#[derive(Debug, Error)]
+pub enum BlockIntegrityError {
+    #[error("cannot decode block {hash}: {source}")]
+    Decode { hash: HeaderHash, source: cbor::decode::Error },
+    #[error("expected header hash {expected}, got {actual}")]
+    HeaderHashMismatch { expected: HeaderHash, actual: HeaderHash },
+    #[error("block {hash} has body hash {actual}, expected {expected}")]
+    BodyHashMismatch { hash: HeaderHash, expected: Hash<BLOCK_BODY>, actual: Hash<BLOCK_BODY> },
+}
+
+/// Return the original bytes after checking the header and body hashes.
+pub fn block_addressed_by(block: RawBlock, hash: &HeaderHash) -> Result<RawBlock, BlockIntegrityError> {
+    decode_block_addressed_by(&block, hash)?;
+    Ok(block)
 }
 
 /// Decode a block for ledger use after checking its header and body hashes.
-/// Panics on store corruption, like [`block_addressed_by`].
-#[expect(clippy::panic)]
-pub fn decode_block_addressed_by(block: &RawBlock, hash: &HeaderHash) -> Block {
-    let block = block
-        .decode()
-        .unwrap_or_else(|error| panic!("chain-store integrity failure: undecodable block at key {hash} ({error})"));
+pub fn decode_block_addressed_by(block: &RawBlock, hash: &HeaderHash) -> Result<Block, BlockIntegrityError> {
+    let block = block.decode().map_err(|source| BlockIntegrityError::Decode { hash: *hash, source })?;
     let actual = block.header_hash();
     if actual != *hash {
-        panic!(
-            "chain-store integrity failure: block stored at key {hash} has header hash {actual}; the database is corrupt and Amaru cannot continue"
-        );
+        return Err(BlockIntegrityError::HeaderHashMismatch { expected: *hash, actual });
     }
     let expected_body = block.header.body().block_body_hash;
     let actual_body = block.body_hash();
     if expected_body != actual_body {
-        panic!(
-            "chain-store integrity failure: block stored at key {hash} has body hash {actual_body} but header claims {expected_body}; the database is corrupt and Amaru cannot continue"
-        );
+        return Err(BlockIntegrityError::BodyHashMismatch {
+            hash: *hash,
+            expected: expected_body,
+            actual: actual_body,
+        });
     }
-    block
+    Ok(block)
 }
 
 #[derive(PartialEq, Debug, Clone, Copy)]

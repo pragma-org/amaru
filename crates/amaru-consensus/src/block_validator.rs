@@ -54,7 +54,7 @@ pub(crate) fn load_ledger_block(store: &dyn ChainStore, hash: &HeaderHash) -> Re
         .load_block(hash)
         .map_err(|error| BlockValidationError::new(error.into()))?
         .ok_or_else(|| BlockValidationError::new(anyhow!("block not found")))?;
-    Ok(decode_block_addressed_by(&block, hash))
+    decode_block_addressed_by(&block, hash).map_err(|error| BlockValidationError::new(error.into()))
 }
 
 /// Requests serviced by the ledger thread, each carrying the oneshot channel through which
