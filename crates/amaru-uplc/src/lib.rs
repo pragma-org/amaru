@@ -259,6 +259,47 @@ mod tests {
     }
 
     #[test]
+    fn constr_recursive_first_field_does_not_reserve_unevaluated_fields() {
+        const TRAILING_FIELDS: usize = 1023;
+        const MAX_ARENA_BYTES: usize = 4 * 1024 * 1024;
+
+        let trailing = "(con unit ()) ".repeat(TRAILING_FIELDS);
+        let source = format!(
+            "(program 1.1.0
+              [ (lam g [ g g ])
+                (lam f (constr 0 [ f f ] {trailing})) ])"
+        );
+
+        let arena = Arena::new();
+        let program = parse_program(&arena, &source, PROTOCOL_VERSION_11).into_result().unwrap();
+
+        let used_before = arena.used_bytes();
+        let result = program.eval_version_budget(&arena, PlutusVersion::V3, ExBudget::new(16_500_000, 10_000_000_000));
+        let used = arena.used_bytes() - used_before;
+
+        assert!(
+            matches!(result.into_term(), Err(MachineError::OutOfExError(_))),
+            "expected recursive constr to exhaust execution budget"
+        );
+        assert!(
+            used <= MAX_ARENA_BYTES,
+            "recursive constr with {TRAILING_FIELDS} unevaluated fields used {used} bytes of arena"
+        );
+    }
+
+    #[test]
+    fn constr_single_field_evaluates_correctly() {
+        let arena = Arena::new();
+        let program = parse_program(&arena, "(program 1.1.0 (constr 3 (con integer 42)))", PROTOCOL_VERSION_11)
+            .into_result()
+            .unwrap();
+
+        let result = program.eval_default(&arena);
+        let expected_fields: &[_] = arena.alloc([Term::integer_from(&arena, 42)]);
+        assert_eq!(result.into_term().unwrap(), Term::constr(&arena, 3, expected_fields));
+    }
+
+    #[test]
     fn verify_ed25519_signature_rejects_identity_key_and_signature() {
         let arena = Arena::new();
 

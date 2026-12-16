@@ -139,8 +139,7 @@ where
                 self.step_and_maybe_spend(StepKind::Constr)?;
 
                 if let Some((first, terms)) = fields.split_first() {
-                    let values = self.arena.alloc(BumpVec::with_capacity_in(fields.len(), self.arena.as_bump()));
-                    let frame = self.push_frame(Frame::Constr(env, *tag, terms, values));
+                    let frame = self.push_frame(Frame::Constr(env, *tag, terms, None));
 
                     let state = MachineState::compute(frame, env, first);
 
@@ -215,23 +214,33 @@ where
             Frame::AwaitArg(function) => self.apply_evaluate(context, function, value),
             Frame::AwaitFunValue(argument) => self.apply_evaluate(context, value, argument),
             Frame::Force => self.force_evaluate(context, value),
-            Frame::Constr(env, tag, terms, values) => {
-                values.push(value);
+            Frame::Constr(env, tag, terms, values) => match (terms.split_first(), values) {
+                (Some((first, terms)), Some(values)) => {
+                    values.push(value);
+                    let frame = self.push_frame(Frame::Constr(env, tag, terms, Some(values)));
 
-                if let Some((first, terms)) = terms.split_first() {
-                    let frame = self.push_frame(Frame::Constr(env, tag, terms, values));
+                    Ok(MachineState::compute(frame, env, first))
+                }
+                (Some((first, terms)), None) => {
+                    let values = self.arena.alloc(BumpVec::new_in(self.arena.as_bump()));
+                    values.push(value);
+                    let frame = self.push_frame(Frame::Constr(env, tag, terms, Some(values)));
 
-                    let state = MachineState::compute(frame, env, first);
-
-                    Ok(state)
-                } else {
+                    Ok(MachineState::compute(frame, env, first))
+                }
+                (None, Some(values)) => {
+                    values.push(value);
                     let value = Value::constr(self.arena, tag, values);
 
-                    let state = MachineState::return_(context, value);
-
-                    Ok(state)
+                    Ok(MachineState::return_(context, value))
                 }
-            }
+                (None, None) => {
+                    let single: &'a [&'a Value<'a, V>] = self.arena.alloc([value]);
+                    let value = Value::constr(self.arena, tag, single);
+
+                    Ok(MachineState::return_(context, value))
+                }
+            },
             Frame::Cases(env, branches) => match value {
                 Value::Constr(tag, fields) => {
                     if let Some(branch) = branches.get(*tag) {

@@ -25,6 +25,6 @@ where
     AwaitFunTerm(&'a Env<'a, V>, &'a Term<'a, V>),
     AwaitFunValue(&'a Value<'a, V>),
     Force,
-    Constr(&'a Env<'a, V>, usize, &'a [&'a Term<'a, V>], &'a mut BumpVec<'a, &'a Value<'a, V>>),
+    Constr(&'a Env<'a, V>, usize, &'a [&'a Term<'a, V>], Option<&'a mut BumpVec<'a, &'a Value<'a, V>>>),
     Cases(&'a Env<'a, V>, &'a [&'a Term<'a, V>]),
 }
