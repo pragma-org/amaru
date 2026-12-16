@@ -254,3 +254,149 @@ impl<'a> PlutusData<'a> {
             .map_err(|_| MachineError::serialization_error(self))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::{DataList, DataMap, PlutusData};
+    use crate::arena::Arena;
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum RefData {
+        Constr(u64, Vec<RefData>),
+        Map(Vec<(RefData, RefData)>),
+        Integer(i128),
+        ByteString(Vec<u8>),
+        List(Vec<RefData>),
+    }
+
+    impl RefData {
+        fn to_plutus_data<'a>(&self, arena: &'a Arena, cons_spine: bool) -> &'a PlutusData<'a> {
+            match self {
+                Self::Integer(n) => PlutusData::integer_from(arena, *n),
+                Self::ByteString(bytes) => PlutusData::byte_string(arena, arena.as_bump().alloc_slice_copy(bytes)),
+                Self::Constr(tag, fields) => {
+                    let list = build_data_list(arena, fields, cons_spine);
+                    PlutusData::constr_from_list(arena, *tag, list)
+                }
+                Self::List(items) => {
+                    let list = build_data_list(arena, items, cons_spine);
+                    PlutusData::list_from_list(arena, list)
+                }
+                Self::Map(entries) => {
+                    let map = build_data_map(arena, entries, cons_spine);
+                    PlutusData::map_from_list(arena, map)
+                }
+            }
+        }
+
+        /// Produce a structurally close variant that differs at a single leaf, tag, or length.
+        fn mutate(&self) -> Self {
+            match self {
+                Self::Integer(n) => Self::Integer(n.wrapping_add(1)),
+                Self::ByteString(bytes) => {
+                    let mut out = bytes.clone();
+                    out.push(0xFF);
+                    Self::ByteString(out)
+                }
+                Self::Constr(tag, fields) => {
+                    if let Some((last, prefix)) = fields.split_last() {
+                        let mut next = prefix.to_vec();
+                        next.push(last.mutate());
+                        Self::Constr(*tag, next)
+                    } else {
+                        Self::Constr(tag.wrapping_add(1), Vec::new())
+                    }
+                }
+                Self::List(items) => {
+                    if let Some((last, prefix)) = items.split_last() {
+                        let mut next = prefix.to_vec();
+                        next.push(last.mutate());
+                        Self::List(next)
+                    } else {
+                        Self::List(vec![Self::Integer(0)])
+                    }
+                }
+                Self::Map(entries) => {
+                    if let Some(((k, v), prefix)) = entries.split_last() {
+                        let mut next = prefix.to_vec();
+                        next.push((k.clone(), v.mutate()));
+                        Self::Map(next)
+                    } else {
+                        Self::Map(vec![(Self::Integer(0), Self::Integer(0))])
+                    }
+                }
+            }
+        }
+    }
+
+    fn build_data_list<'a>(arena: &'a Arena, items: &[RefData], cons_spine: bool) -> DataList<'a> {
+        let converted: Vec<_> = items.iter().map(|item| item.to_plutus_data(arena, cons_spine)).collect();
+        if !cons_spine {
+            return DataList::from_slice(arena.as_bump().alloc_slice_copy(&converted));
+        }
+        // Build a mixed Cons + Flat tail so both spine forms are exercised.
+        let split = converted.len() / 2;
+        let mut list = DataList::from_slice(arena.as_bump().alloc_slice_copy(&converted[split..]));
+        for &item in converted[..split].iter().rev() {
+            list = DataList::cons(arena, item, arena.alloc(list));
+        }
+        list
+    }
+
+    fn build_data_map<'a>(arena: &'a Arena, entries: &[(RefData, RefData)], cons_spine: bool) -> DataMap<'a> {
+        let converted: Vec<_> = entries
+            .iter()
+            .map(|(k, v)| (k.to_plutus_data(arena, cons_spine), v.to_plutus_data(arena, cons_spine)))
+            .collect();
+        if !cons_spine {
+            return DataMap::from_slice(arena.as_bump().alloc_slice_copy(&converted));
+        }
+        let split = converted.len() / 2;
+        let mut map = DataMap::from_slice(arena.as_bump().alloc_slice_copy(&converted[split..]));
+        for &entry in converted[..split].iter().rev() {
+            map = DataMap::cons(arena, entry, arena.alloc(map));
+        }
+        map
+    }
+
+    fn any_ref_data() -> impl Strategy<Value = RefData> {
+        let leaf = prop_oneof![
+            any::<i64>().prop_map(|n| RefData::Integer(n as i128)),
+            prop::collection::vec(any::<u8>(), 0..16).prop_map(RefData::ByteString),
+        ];
+        leaf.prop_recursive(4, 64, 4, |inner| {
+            prop_oneof![
+                (0u64..8, prop::collection::vec(inner.clone(), 0..4)).prop_map(|(tag, fs)| RefData::Constr(tag, fs)),
+                prop::collection::vec(inner.clone(), 0..4).prop_map(RefData::List),
+                prop::collection::vec((inner.clone(), inner), 0..4).prop_map(RefData::Map),
+            ]
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn iterative_eq_matches_derived_eq_oracle(left in any_ref_data(), right in any_ref_data()) {
+            let arena = Arena::new();
+            let expected = left == right;
+            let left_flat = left.to_plutus_data(&arena, false);
+            let left_cons = left.to_plutus_data(&arena, true);
+            let right_flat = right.to_plutus_data(&arena, false);
+            let right_cons = right.to_plutus_data(&arena, true);
+
+            prop_assert_eq!(left_flat == right_flat, expected);
+            prop_assert_eq!(left_cons == right_flat, expected);
+            prop_assert_eq!(left_flat == right_cons, expected);
+            prop_assert_eq!(left_cons == right_cons, expected);
+
+            // Reflexivity across representations and sensitivity to deep single-node mutations.
+            prop_assert_eq!(left_flat, left_cons);
+            let mutated = left.mutate();
+            let mutated_flat = mutated.to_plutus_data(&arena, false);
+            let mutated_cons = mutated.to_plutus_data(&arena, true);
+            prop_assert_eq!(left_flat == mutated_flat, left == mutated);
+            prop_assert_eq!(left_cons == mutated_cons, left == mutated);
+        }
+    }
+}

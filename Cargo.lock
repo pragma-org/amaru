@@ -758,6 +758,7 @@ dependencies = [
  "once_cell",
  "ouroboros",
  "pretty_assertions",
+ "proptest",
  "rayon",
  "ripemd",
  "secp256k1",
