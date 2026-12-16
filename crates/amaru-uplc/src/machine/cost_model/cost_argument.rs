@@ -16,7 +16,7 @@ use std::cell::OnceCell;
 
 use crate::{
     binder::Eval,
-    constant::{Constant, Integer, List},
+    constant::{Constant, Integer, ProtoList},
     data::{DataListIter, DataMapIter, PlutusData},
     ledger_value::LedgerValue,
     machine::value::Value,
@@ -325,7 +325,7 @@ impl<T> IntoMachineSize for ListLength<'_, [T]> {
     }
 }
 
-impl IntoMachineSize for ListLength<'_, List<'_>> {
+impl IntoMachineSize for ListLength<'_, ProtoList<'_>> {
     fn size(&self) -> i64 {
         self.0.len() as i64
     }

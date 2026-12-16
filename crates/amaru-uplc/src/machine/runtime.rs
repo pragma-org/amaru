@@ -24,8 +24,8 @@ use crate::{
     binder::Eval,
     bls::{Compressable, SCALAR_PERIOD},
     builtin::DefaultFunction,
-    constant::{self, Constant, Integer, Natural},
-    data::{DataList, DataMap, PlutusData},
+    constant::{self, Constant, Integer, Natural, ProtoList},
+    data::PlutusData,
     ledger_value::{self, LedgerValue, ValueError},
     machine::cost_model::cost_argument::{FixedSize, ListLength, StringSize, integer_log2},
     typ::Type,
@@ -318,6 +318,9 @@ where
 
                 self.spend_budget(budget)?;
 
+                let ProtoList::Data(fields) = *fields else {
+                    return Err(MachineError::type_mismatch(Type::Data, runtime.args[1].unwrap_constant()?));
+                };
                 if *typ != Type::Data {
                     return Err(MachineError::type_mismatch(Type::Data, runtime.args[1].unwrap_constant()?));
                 }
@@ -331,7 +334,7 @@ where
                 // We fail those too, which diverges from Haskell only if a historical pv10 transaction builds such a tag and still succeeds.
                 // No such transaction has been seen, but one could, in theory, exist on a private network.
                 let tag = u64::try_from(tag).map_err(|_| MachineError::constr_tag_out_of_bounds(tag))?;
-                let data = PlutusData::constr_from_list(self.arena, tag, DataList::from_list(*fields));
+                let data = PlutusData::constr_from_list(self.arena, tag, *fields);
 
                 let constant = Constant::data(self.arena, data);
 
@@ -615,10 +618,11 @@ where
                 if *typ != Type::Data {
                     return Err(MachineError::type_mismatch(Type::Data, runtime.args[0].unwrap_constant()?));
                 }
+                let ProtoList::Data(fields) = *fields else {
+                    return Err(MachineError::type_mismatch(Type::Data, runtime.args[0].unwrap_constant()?));
+                };
 
-                let value = PlutusData::list_from_list(self.arena, DataList::from_list(*fields))
-                    .constant(self.arena)
-                    .value(self.arena);
+                let value = PlutusData::list_from_list(self.arena, *fields).constant(self.arena).value(self.arena);
 
                 Ok(value)
             }
@@ -631,14 +635,18 @@ where
                         runtime.args[0].unwrap_constant()?,
                     ));
                 }
+                let ProtoList::DataPairs(pairs) = *list else {
+                    return Err(MachineError::type_mismatch(
+                        Type::List(Type::pair(self.arena, Type::data(self.arena), Type::data(self.arena))),
+                        runtime.args[0].unwrap_constant()?,
+                    ));
+                };
 
                 let budget = self.costs.builtin_costs.get_cost(DefaultFunction::MapData, &[(&ListLength(list)).into()]);
 
                 self.spend_budget(budget)?;
 
-                let value = PlutusData::map_from_list(self.arena, DataMap::from_list(*list))
-                    .constant(self.arena)
-                    .value(self.arena);
+                let value = PlutusData::map_from_list(self.arena, *pairs).constant(self.arena).value(self.arena);
 
                 Ok(value)
             }
@@ -657,7 +665,7 @@ where
                     return Err(MachineError::mk_cons_type_mismatch(item));
                 }
 
-                let constant = Constant::proto_list_cons(self.arena, typ, item, list);
+                let constant = Constant::proto_list_cons(self.arena, typ, item, *list);
 
                 let value = constant.value(self.arena);
 
@@ -958,7 +966,7 @@ where
                     &Type::Integer,
                     &Type::List(&Type::Data),
                     Constant::integer_from(self.arena, *tag as i128),
-                    Constant::proto_list_from(self.arena, &Type::Data, fields.as_list()),
+                    Constant::proto_list_from(self.arena, &Type::Data, ProtoList::Data(fields)),
                 );
 
                 let value = Value::con(self.arena, constant);
@@ -985,7 +993,7 @@ where
 
                 self.spend_budget(budget)?;
 
-                let constant = Constant::proto_list_from(self.arena, &Type::Data, list.as_list());
+                let constant = Constant::proto_list_from(self.arena, &Type::Data, ProtoList::Data(list));
 
                 let value = Value::con(self.arena, constant);
 
@@ -999,8 +1007,11 @@ where
 
                 self.spend_budget(budget)?;
 
-                let constant =
-                    Constant::proto_list_from(self.arena, &Type::Pair(&Type::Data, &Type::Data), map.as_list());
+                let constant = Constant::proto_list_from(
+                    self.arena,
+                    &Type::Pair(&Type::Data, &Type::Data),
+                    ProtoList::DataPairs(map),
+                );
 
                 let value = Value::con(self.arena, constant);
 
@@ -2089,7 +2100,7 @@ where
                 self.spend_budget(budget)?;
 
                 if elements_to_drop.is_negative() {
-                    let constant = Constant::proto_list_from(self.arena, list_type, list);
+                    let constant = Constant::proto_list_from(self.arena, list_type, *list);
                     let value = Value::con(self.arena, constant);
                     return Ok(value);
                 }

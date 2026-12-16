@@ -19,8 +19,7 @@ use crate::{
 };
 
 mod list;
-pub use list::{List, ListIter};
-pub(crate) use list::{ListItem, ListItems};
+pub use list::{List, ListIter, ProtoList, ProtoListIter};
 
 #[derive(Debug, PartialEq)]
 pub enum Constant<'a> {
@@ -29,7 +28,7 @@ pub enum Constant<'a> {
     String(&'a str),
     Boolean(bool),
     Data(&'a PlutusData<'a>),
-    ProtoList(&'a Type<'a>, List<'a>),
+    ProtoList(&'a Type<'a>, ProtoList<'a>),
     ProtoArray(&'a Type<'a>, &'a [&'a Constant<'a>]),
     ProtoPair(&'a Type<'a>, &'a Type<'a>, &'a Constant<'a>, &'a Constant<'a>),
     Unit,
@@ -77,20 +76,20 @@ impl<'a> Constant<'a> {
     }
 
     pub fn proto_list(arena: &'a Arena, inner: &'a Type<'a>, values: &'a [&'a Constant<'a>]) -> &'a Constant<'a> {
-        arena.alloc(Constant::ProtoList(inner, List::flat(values)))
+        arena.alloc(Constant::ProtoList(inner, ProtoList::from_constants(arena, inner, values)))
     }
 
-    pub fn proto_list_from(arena: &'a Arena, inner: &'a Type<'a>, values: &'a List<'a>) -> &'a Constant<'a> {
-        arena.alloc(Constant::ProtoList(inner, *values))
+    pub fn proto_list_from(arena: &'a Arena, inner: &'a Type<'a>, values: ProtoList<'a>) -> &'a Constant<'a> {
+        arena.alloc(Constant::ProtoList(inner, values))
     }
 
     pub fn proto_list_cons(
         arena: &'a Arena,
         inner: &'a Type<'a>,
         head: &'a Constant<'a>,
-        tail: &'a List<'a>,
+        tail: ProtoList<'a>,
     ) -> &'a Constant<'a> {
-        arena.alloc(Constant::ProtoList(inner, List::cons(arena, head, tail)))
+        arena.alloc(Constant::ProtoList(inner, ProtoList::cons(arena, head, tail)))
     }
 
     pub fn proto_array(arena: &'a Arena, inner: &'a Type<'a>, values: &'a [&'a Constant<'a>]) -> &'a Constant<'a> {

@@ -17,140 +17,52 @@ use std::fmt;
 use super::Constant;
 use crate::{arena::Arena, data::PlutusData, typ::Type};
 
-/// Persistent arena-backed list backing `Constant::ProtoList` and `PlutusData` child sequences.
+/// Persistent arena-backed list of uniform `Copy` elements.
 ///
-/// Elements may live in a flat slice of constants, a shared `Cons` spine built by `MkCons`,
-/// or a lazy view over a flat `PlutusData` slice (for `UnConstrData`/`UnListData`/`UnMapData`).
+/// Elements live in either a flat slice or a persistent `Cons` spine built by prepending nodes.
+/// Because the element type `T` is fixed at the type level, heterogeneous element representations
+/// cannot be mixed within the same list.
 #[derive(Clone, Copy)]
-pub struct List<'a> {
-    representation: ListRepresentation<'a>,
+pub struct List<'a, T> {
+    representation: ListRepr<'a, T>,
 }
 
 #[derive(Clone, Copy)]
-enum ListRepresentation<'a> {
-    Flat(&'a [&'a Constant<'a>]),
-    Cons(&'a ConsNode<'a>),
-    Data(&'a [&'a PlutusData<'a>]),
-    DataPairs(&'a [(&'a PlutusData<'a>, &'a PlutusData<'a>)]),
+enum ListRepr<'a, T> {
+    Flat(&'a [T]),
+    Cons(&'a ConsNode<'a, T>),
 }
 
 #[derive(Clone, Copy)]
-struct ConsNode<'a> {
-    head: &'a Constant<'a>,
-    tail: &'a List<'a>,
+struct ConsNode<'a, T> {
+    head: T,
+    tail: &'a List<'a, T>,
     len: usize,
 }
 
-/// Zero-allocation element view yielded when inspecting a [`List`] without materializing wrappers.
-#[derive(Clone, Copy)]
-pub(crate) enum ListItem<'a> {
-    Constant(&'a Constant<'a>),
-    Data(&'a PlutusData<'a>),
-    DataPair(&'a PlutusData<'a>, &'a PlutusData<'a>),
-}
+impl<'a, T: Copy> List<'a, T> {
+    pub const EMPTY: Self = Self { representation: ListRepr::Flat(&[]) };
 
-impl<'a> ListItem<'a> {
-    /// Materialize this element as an arena-allocated [`Constant`], reusing existing constants directly.
-    pub(crate) fn into_constant(self, arena: &'a Arena) -> &'a Constant<'a> {
-        match self {
-            Self::Constant(constant) => constant,
-            Self::Data(data) => Constant::data(arena, data),
-            Self::DataPair(key, value) => Constant::proto_pair(
-                arena,
-                &Type::Data,
-                &Type::Data,
-                Constant::data(arena, key),
-                Constant::data(arena, value),
-            ),
-        }
-    }
-}
-
-impl fmt::Debug for ListItem<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {
-            Self::Constant(constant) => fmt::Debug::fmt(constant, formatter),
-            Self::Data(data) => fmt::Debug::fmt(&Constant::Data(data), formatter),
-            Self::DataPair(key, value) => {
-                let first = Constant::Data(key);
-                let second = Constant::Data(value);
-                fmt::Debug::fmt(&Constant::ProtoPair(&Type::Data, &Type::Data, &first, &second), formatter)
-            }
-        }
-    }
-}
-
-impl PartialEq for ListItem<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        match (*self, *other) {
-            (Self::Constant(left), Self::Constant(right)) => left == right,
-            (Self::Data(left), Self::Data(right)) => left == right,
-            (Self::Constant(Constant::Data(left)), Self::Data(right)) => *left == right,
-            (Self::Data(left), Self::Constant(Constant::Data(right))) => left == *right,
-            (Self::DataPair(lk, lv), Self::DataPair(rk, rv)) => lk == rk && lv == rv,
-            (
-                Self::Constant(Constant::ProtoPair(Type::Data, Type::Data, Constant::Data(lk), Constant::Data(lv))),
-                Self::DataPair(rk, rv),
-            ) => *lk == rk && *lv == rv,
-            (
-                Self::DataPair(lk, lv),
-                Self::Constant(Constant::ProtoPair(Type::Data, Type::Data, Constant::Data(rk), Constant::Data(rv))),
-            ) => lk == *rk && lv == *rv,
-            _ => false,
-        }
-    }
-}
-
-impl fmt::Debug for List<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_list().entries(self.items()).finish()
-    }
-}
-
-impl PartialEq for List<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.len() == other.len() && self.items().eq(other.items())
-    }
-}
-
-impl<'a> List<'a> {
-    pub(super) fn flat(values: &'a [&'a Constant<'a>]) -> Self {
-        Self { representation: ListRepresentation::Flat(values) }
+    pub const fn from_slice(values: &'a [T]) -> Self {
+        Self { representation: ListRepr::Flat(values) }
     }
 
-    pub(super) fn cons(arena: &'a Arena, head: &'a Constant<'a>, tail: &'a Self) -> Self {
+    pub fn cons(arena: &'a Arena, head: T, tail: &'a Self) -> Self {
         let node = arena.alloc(ConsNode { head, tail, len: tail.len() + 1 });
-        Self { representation: ListRepresentation::Cons(node) }
+        Self { representation: ListRepr::Cons(node) }
     }
 
-    pub(crate) fn from_data_slice(values: &'a [&'a PlutusData<'a>]) -> Self {
-        Self { representation: ListRepresentation::Data(values) }
-    }
-
-    pub(crate) fn from_data_pairs(pairs: &'a [(&'a PlutusData<'a>, &'a PlutusData<'a>)]) -> Self {
-        Self { representation: ListRepresentation::DataPairs(pairs) }
-    }
-
-    pub(crate) fn as_data_slice(&self) -> Option<&'a [&'a PlutusData<'a>]> {
+    pub fn as_slice(&self) -> Option<&'a [T]> {
         match self.representation {
-            ListRepresentation::Data(values) => Some(values),
-            ListRepresentation::Flat(_) | ListRepresentation::Cons(_) | ListRepresentation::DataPairs(_) => None,
-        }
-    }
-
-    pub(crate) fn as_data_pairs_slice(&self) -> Option<&'a [(&'a PlutusData<'a>, &'a PlutusData<'a>)]> {
-        match self.representation {
-            ListRepresentation::DataPairs(pairs) => Some(pairs),
-            ListRepresentation::Flat(_) | ListRepresentation::Cons(_) | ListRepresentation::Data(_) => None,
+            ListRepr::Flat(values) => Some(values),
+            ListRepr::Cons(_) => None,
         }
     }
 
     pub fn len(&self) -> usize {
         match self.representation {
-            ListRepresentation::Flat(values) => values.len(),
-            ListRepresentation::Cons(node) => node.len,
-            ListRepresentation::Data(values) => values.len(),
-            ListRepresentation::DataPairs(pairs) => pairs.len(),
+            ListRepr::Flat(values) => values.len(),
+            ListRepr::Cons(node) => node.len,
         }
     }
 
@@ -158,16 +70,14 @@ impl<'a> List<'a> {
         self.len() == 0
     }
 
-    pub(crate) fn first_item(&self) -> Option<ListItem<'a>> {
+    pub fn first(&self) -> Option<T> {
         match self.representation {
-            ListRepresentation::Flat(values) => values.first().copied().map(ListItem::Constant),
-            ListRepresentation::Cons(node) => Some(ListItem::Constant(node.head)),
-            ListRepresentation::Data(values) => values.first().copied().map(ListItem::Data),
-            ListRepresentation::DataPairs(pairs) => pairs.first().copied().map(|(k, v)| ListItem::DataPair(k, v)),
+            ListRepr::Flat(values) => values.first().copied(),
+            ListRepr::Cons(node) => Some(node.head),
         }
     }
 
-    pub(crate) fn get_item(&self, index: usize) -> Option<ListItem<'a>> {
+    pub fn get(&self, index: usize) -> Option<T> {
         if index >= self.len() {
             return None;
         }
@@ -177,16 +87,11 @@ impl<'a> List<'a> {
 
         loop {
             match current.representation {
-                ListRepresentation::Flat(values) => return values.get(index).copied().map(ListItem::Constant),
-                ListRepresentation::Data(values) => return values.get(index).copied().map(ListItem::Data),
-                ListRepresentation::DataPairs(pairs) => {
-                    return pairs.get(index).copied().map(|(k, v)| ListItem::DataPair(k, v));
-                }
-                ListRepresentation::Cons(node) => {
+                ListRepr::Flat(values) => return values.get(index).copied(),
+                ListRepr::Cons(node) => {
                     if index == 0 {
-                        return Some(ListItem::Constant(node.head));
+                        return Some(node.head);
                     }
-
                     index -= 1;
                     current = node.tail;
                 }
@@ -194,22 +99,10 @@ impl<'a> List<'a> {
         }
     }
 
-    pub fn first(&self, arena: &'a Arena) -> Option<&'a Constant<'a>> {
-        self.first_item().map(|item| item.into_constant(arena))
-    }
-
-    pub fn get(&self, arena: &'a Arena, index: usize) -> Option<&'a Constant<'a>> {
-        self.get_item(index).map(|item| item.into_constant(arena))
-    }
-
     pub fn tail(&'a self, arena: &'a Arena) -> Option<&'a Self> {
         match self.representation {
-            ListRepresentation::Flat(values) => values.get(1..).map(|tail| &*arena.alloc(Self::flat(tail))),
-            ListRepresentation::Cons(node) => Some(node.tail),
-            ListRepresentation::Data(values) => values.get(1..).map(|tail| &*arena.alloc(Self::from_data_slice(tail))),
-            ListRepresentation::DataPairs(pairs) => {
-                pairs.get(1..).map(|tail| &*arena.alloc(Self::from_data_pairs(tail)))
-            }
+            ListRepr::Flat(values) => values.get(1..).map(|tail| &*arena.alloc(Self::from_slice(tail))),
+            ListRepr::Cons(node) => Some(node.tail),
         }
     }
 
@@ -219,19 +112,11 @@ impl<'a> List<'a> {
 
         while count > 0 {
             match current.representation {
-                ListRepresentation::Flat(values) => {
+                ListRepr::Flat(values) => {
                     let offset = count.min(values.len());
-                    return arena.alloc(Self::flat(&values[offset..]));
+                    return arena.alloc(Self::from_slice(&values[offset..]));
                 }
-                ListRepresentation::Data(values) => {
-                    let offset = count.min(values.len());
-                    return arena.alloc(Self::from_data_slice(&values[offset..]));
-                }
-                ListRepresentation::DataPairs(pairs) => {
-                    let offset = count.min(pairs.len());
-                    return arena.alloc(Self::from_data_pairs(&pairs[offset..]));
-                }
-                ListRepresentation::Cons(node) => {
+                ListRepr::Cons(node) => {
                     current = node.tail;
                     count -= 1;
                 }
@@ -241,56 +126,58 @@ impl<'a> List<'a> {
         current
     }
 
-    pub(crate) fn items(&'a self) -> ListItems<'a> {
-        ListItems { current: Some(self), flat: None, remaining: self.len() }
-    }
-
-    pub fn iter(&'a self, arena: &'a Arena) -> ListIter<'a> {
-        ListIter { items: self.items(), arena }
+    pub fn iter(&'a self) -> ListIter<'a, T> {
+        ListIter { current: Some(self), flat: None, remaining: self.len() }
     }
 }
 
-enum FlatItems<'a> {
-    Constants(std::slice::Iter<'a, &'a Constant<'a>>),
-    Data(std::slice::Iter<'a, &'a PlutusData<'a>>),
-    DataPairs(std::slice::Iter<'a, (&'a PlutusData<'a>, &'a PlutusData<'a>)>),
+impl<T: Copy + fmt::Debug> fmt::Debug for List<'_, T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_list().entries(self.iter()).finish()
+    }
 }
 
-pub(crate) struct ListItems<'a> {
-    current: Option<&'a List<'a>>,
-    flat: Option<FlatItems<'a>>,
+impl<T: Copy + PartialEq> PartialEq for List<'_, T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().eq(other.iter())
+    }
+}
+
+impl<'a, T: Copy> IntoIterator for &'a List<'a, T> {
+    type Item = T;
+    type IntoIter = ListIter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+pub struct ListIter<'a, T> {
+    current: Option<&'a List<'a, T>>,
+    flat: Option<std::slice::Iter<'a, T>>,
     remaining: usize,
 }
 
-impl<'a> Iterator for ListItems<'a> {
-    type Item = ListItem<'a>;
+impl<'a, T: Copy> Iterator for ListIter<'a, T> {
+    type Item = T;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             if let Some(flat) = self.flat.as_mut() {
-                let next = match flat {
-                    FlatItems::Constants(iter) => iter.next().copied().map(ListItem::Constant),
-                    FlatItems::Data(iter) => iter.next().copied().map(ListItem::Data),
-                    FlatItems::DataPairs(iter) => iter.next().copied().map(|(k, v)| ListItem::DataPair(k, v)),
-                };
-
-                if let Some(item) = next {
+                if let Some(&item) = flat.next() {
                     self.remaining -= 1;
                     return Some(item);
                 }
-
                 self.flat = None;
             }
 
             let current = self.current.take()?;
             match current.representation {
-                ListRepresentation::Flat(values) => self.flat = Some(FlatItems::Constants(values.iter())),
-                ListRepresentation::Data(values) => self.flat = Some(FlatItems::Data(values.iter())),
-                ListRepresentation::DataPairs(pairs) => self.flat = Some(FlatItems::DataPairs(pairs.iter())),
-                ListRepresentation::Cons(node) => {
+                ListRepr::Flat(values) => self.flat = Some(values.iter()),
+                ListRepr::Cons(node) => {
                     self.current = Some(node.tail);
                     self.remaining -= 1;
-                    return Some(ListItem::Constant(node.head));
+                    return Some(node.head);
                 }
             }
         }
@@ -301,26 +188,218 @@ impl<'a> Iterator for ListItems<'a> {
     }
 }
 
-impl ExactSizeIterator for ListItems<'_> {}
+impl<T: Copy> ExactSizeIterator for ListIter<'_, T> {}
 
-pub struct ListIter<'a> {
-    items: ListItems<'a>,
-    arena: &'a Arena,
+static EMPTY_GENERIC_LIST: List<'static, &'static Constant<'static>> = List::EMPTY;
+static EMPTY_DATA_LIST: List<'static, &'static PlutusData<'static>> = List::EMPTY;
+static EMPTY_DATA_MAP: List<'static, (&'static PlutusData<'static>, &'static PlutusData<'static>)> = List::EMPTY;
+
+/// Typed payload for `Constant::ProtoList`, keeping `list<data>` and `list<pair<data, data>>`
+/// unboxed so `ConstrData`/`ListData`/`MapData` and `UnConstrData`/`UnListData`/`UnMapData` share
+/// the exact same [`List`] spine in O(1) without mixing representations.
+#[derive(Clone, Copy)]
+pub enum ProtoList<'a> {
+    Generic(&'a List<'a, &'a Constant<'a>>),
+    Data(&'a List<'a, &'a PlutusData<'a>>),
+    DataPairs(&'a List<'a, (&'a PlutusData<'a>, &'a PlutusData<'a>)>),
 }
 
-impl<'a> Iterator for ListIter<'a> {
+impl<'a> ProtoList<'a> {
+    pub fn empty_generic() -> Self {
+        Self::Generic(&EMPTY_GENERIC_LIST)
+    }
+
+    pub fn empty_data() -> Self {
+        Self::Data(&EMPTY_DATA_LIST)
+    }
+
+    pub fn empty_data_pairs() -> Self {
+        Self::DataPairs(&EMPTY_DATA_MAP)
+    }
+
+    pub fn from_constants(arena: &'a Arena, inner: &Type<'a>, values: &'a [&'a Constant<'a>]) -> Self {
+        match inner {
+            Type::Data => {
+                if values.is_empty() {
+                    return Self::empty_data();
+                }
+                let mut data = bumpalo::collections::Vec::with_capacity_in(values.len(), arena.as_bump());
+                for &constant in values {
+                    let Constant::Data(item) = constant else {
+                        return Self::Generic(arena.alloc(List::from_slice(values)));
+                    };
+                    data.push(*item);
+                }
+                Self::Data(arena.alloc(List::from_slice(data.into_bump_slice())))
+            }
+            Type::Pair(Type::Data, Type::Data) => {
+                if values.is_empty() {
+                    return Self::empty_data_pairs();
+                }
+                let mut pairs = bumpalo::collections::Vec::with_capacity_in(values.len(), arena.as_bump());
+                for &constant in values {
+                    let Constant::ProtoPair(Type::Data, Type::Data, Constant::Data(key), Constant::Data(value)) =
+                        constant
+                    else {
+                        return Self::Generic(arena.alloc(List::from_slice(values)));
+                    };
+                    pairs.push((*key, *value));
+                }
+                Self::DataPairs(arena.alloc(List::from_slice(pairs.into_bump_slice())))
+            }
+            Type::Bool
+            | Type::Integer
+            | Type::String
+            | Type::ByteString
+            | Type::Unit
+            | Type::List(_)
+            | Type::Array(_)
+            | Type::Pair(..)
+            | Type::Bls12_381G1Element
+            | Type::Bls12_381G2Element
+            | Type::Bls12_381MlResult
+            | Type::Value => {
+                if values.is_empty() {
+                    Self::empty_generic()
+                } else {
+                    Self::Generic(arena.alloc(List::from_slice(values)))
+                }
+            }
+        }
+    }
+
+    pub fn cons(arena: &'a Arena, head: &'a Constant<'a>, tail: Self) -> Self {
+        match (tail, head) {
+            (Self::Data(list), Constant::Data(item)) => Self::Data(arena.alloc(List::cons(arena, *item, list))),
+            (
+                Self::DataPairs(list),
+                Constant::ProtoPair(Type::Data, Type::Data, Constant::Data(key), Constant::Data(value)),
+            ) => Self::DataPairs(arena.alloc(List::cons(arena, (*key, *value), list))),
+            (Self::Generic(list), _) => Self::Generic(arena.alloc(List::cons(arena, head, list))),
+            // Unreachable for well-typed callers (`MkCons` validates `item.type_of == typ`),
+            // handled gracefully by materializing the tail into a generic list.
+            (other, _) => {
+                let mut items = bumpalo::collections::Vec::with_capacity_in(other.len(), arena.as_bump());
+                items.extend(other.iter(arena));
+                let generic_tail = arena.alloc(List::from_slice(items.into_bump_slice()));
+                Self::Generic(arena.alloc(List::cons(arena, head, generic_tail)))
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match *self {
+            Self::Generic(list) => list.len(),
+            Self::Data(list) => list.len(),
+            Self::DataPairs(list) => list.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn first(&self, arena: &'a Arena) -> Option<&'a Constant<'a>> {
+        match *self {
+            Self::Generic(list) => list.first(),
+            Self::Data(list) => list.first().map(|data| Constant::data(arena, data)),
+            Self::DataPairs(list) => list.first().map(|(k, v)| data_pair_constant(arena, k, v)),
+        }
+    }
+
+    pub fn get(&self, arena: &'a Arena, index: usize) -> Option<&'a Constant<'a>> {
+        match *self {
+            Self::Generic(list) => list.get(index),
+            Self::Data(list) => list.get(index).map(|data| Constant::data(arena, data)),
+            Self::DataPairs(list) => list.get(index).map(|(k, v)| data_pair_constant(arena, k, v)),
+        }
+    }
+
+    pub fn tail(&self, arena: &'a Arena) -> Option<Self> {
+        match *self {
+            Self::Generic(list) => list.tail(arena).map(Self::Generic),
+            Self::Data(list) => list.tail(arena).map(Self::Data),
+            Self::DataPairs(list) => list.tail(arena).map(Self::DataPairs),
+        }
+    }
+
+    pub fn drop(&self, arena: &'a Arena, count: usize) -> Self {
+        match *self {
+            Self::Generic(list) => Self::Generic(list.drop(arena, count)),
+            Self::Data(list) => Self::Data(list.drop(arena, count)),
+            Self::DataPairs(list) => Self::DataPairs(list.drop(arena, count)),
+        }
+    }
+
+    pub fn iter(&self, arena: &'a Arena) -> ProtoListIter<'a> {
+        match *self {
+            Self::Generic(list) => ProtoListIter::Generic(list.iter()),
+            Self::Data(list) => ProtoListIter::Data(list.iter(), arena),
+            Self::DataPairs(list) => ProtoListIter::DataPairs(list.iter(), arena),
+        }
+    }
+}
+
+fn data_pair_constant<'a>(arena: &'a Arena, key: &'a PlutusData<'a>, value: &'a PlutusData<'a>) -> &'a Constant<'a> {
+    Constant::proto_pair(arena, &Type::Data, &Type::Data, Constant::data(arena, key), Constant::data(arena, value))
+}
+
+impl fmt::Debug for ProtoList<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Generic(list) => fmt::Debug::fmt(list, formatter),
+            Self::Data(list) => formatter.debug_list().entries(list.iter().map(Constant::Data)).finish(),
+            Self::DataPairs(list) => {
+                let mut debug_list = formatter.debug_list();
+                for (key, value) in list.iter() {
+                    let first = Constant::Data(key);
+                    let second = Constant::Data(value);
+                    debug_list.entry(&Constant::ProtoPair(&Type::Data, &Type::Data, &first, &second));
+                }
+                debug_list.finish()
+            }
+        }
+    }
+}
+
+impl PartialEq for ProtoList<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (*self, *other) {
+            (Self::Generic(left), Self::Generic(right)) => left == right,
+            (Self::Data(left), Self::Data(right)) => left == right,
+            (Self::DataPairs(left), Self::DataPairs(right)) => left == right,
+            (Self::Generic(_), _) | (Self::Data(_), _) | (Self::DataPairs(_), _) => false,
+        }
+    }
+}
+
+pub enum ProtoListIter<'a> {
+    Generic(ListIter<'a, &'a Constant<'a>>),
+    Data(ListIter<'a, &'a PlutusData<'a>>, &'a Arena),
+    DataPairs(ListIter<'a, (&'a PlutusData<'a>, &'a PlutusData<'a>)>, &'a Arena),
+}
+
+impl<'a> Iterator for ProtoListIter<'a> {
     type Item = &'a Constant<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.items.next().map(|item| item.into_constant(self.arena))
+        match self {
+            Self::Generic(iter) => iter.next(),
+            Self::Data(iter, arena) => iter.next().map(|data| Constant::data(arena, data)),
+            Self::DataPairs(iter, arena) => iter.next().map(|(k, v)| data_pair_constant(arena, k, v)),
+        }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.items.size_hint()
+        match self {
+            Self::Generic(iter) => iter.size_hint(),
+            Self::Data(iter, _) => iter.size_hint(),
+            Self::DataPairs(iter, _) => iter.size_hint(),
+        }
     }
 }
 
-impl ExactSizeIterator for ListIter<'_> {}
+impl ExactSizeIterator for ProtoListIter<'_> {}
 
 #[cfg(test)]
 mod tests {
@@ -329,21 +408,22 @@ mod tests {
 
     #[test]
     fn compact_list_and_constant_layout() {
-        assert!(size_of::<List<'_>>() <= 24);
+        assert!(size_of::<List<'_, &Constant<'_>>>() <= 24);
+        assert!(size_of::<List<'_, &PlutusData<'_>>>() <= 24);
+        assert!(size_of::<ProtoList<'_>>() <= 16);
         assert!(size_of::<Constant<'_>>() <= 40);
     }
 
     #[test]
-    fn lazy_data_view_preserves_ordering_len_get_tail_drop_and_eq() {
+    fn data_list_cons_and_slice_preserve_ordering_len_get_tail_drop_and_eq() {
         let arena = Arena::new();
         let d0 = PlutusData::integer_from(&arena, 10);
         let d1 = PlutusData::integer_from(&arena, 20);
         let d2 = PlutusData::integer_from(&arena, 30);
         let d3 = PlutusData::integer_from(&arena, 40);
 
-        let data_slice = arena.alloc([d1, d2, d3]);
-        let lazy_tail = arena.alloc(List::from_data_slice(data_slice.as_slice()));
-        let consed = List::cons(&arena, Constant::data(&arena, d0), lazy_tail);
+        let tail = arena.alloc(List::from_slice(arena.alloc([d1, d2, d3]).as_slice()));
+        let consed = ProtoList::cons(&arena, Constant::data(&arena, d0), ProtoList::Data(tail));
 
         let flat_items = arena.alloc([
             Constant::data(&arena, d0),
@@ -351,7 +431,7 @@ mod tests {
             Constant::data(&arena, d2),
             Constant::data(&arena, d3),
         ]);
-        let flat = List::flat(flat_items.as_slice());
+        let flat = ProtoList::from_constants(&arena, &Type::Data, flat_items.as_slice());
 
         assert_eq!(consed.len(), 4);
         assert!(!consed.is_empty());
@@ -374,12 +454,11 @@ mod tests {
             after_drop.iter(&arena).collect::<Vec<_>>(),
             vec![Constant::data(&arena, d2), Constant::data(&arena, d3)]
         );
-
         assert!(consed.drop(&arena, 99).is_empty());
     }
 
     #[test]
-    fn lazy_data_pairs_view_preserves_ordering_and_eq() {
+    fn data_pairs_list_preserves_ordering_and_eq() {
         let arena = Arena::new();
         let k0 = PlutusData::integer_from(&arena, 1);
         let v0 = PlutusData::integer_from(&arena, 100);
@@ -387,25 +466,10 @@ mod tests {
         let v1 = PlutusData::integer_from(&arena, 200);
 
         let pairs = arena.alloc([(k0, v0), (k1, v1)]);
-        let lazy = List::from_data_pairs(pairs.as_slice());
+        let lazy = ProtoList::DataPairs(arena.alloc(List::from_slice(pairs.as_slice())));
 
-        let flat_pairs = arena.alloc([
-            Constant::proto_pair(
-                &arena,
-                &Type::Data,
-                &Type::Data,
-                Constant::data(&arena, k0),
-                Constant::data(&arena, v0),
-            ),
-            Constant::proto_pair(
-                &arena,
-                &Type::Data,
-                &Type::Data,
-                Constant::data(&arena, k1),
-                Constant::data(&arena, v1),
-            ),
-        ]);
-        let flat = List::flat(flat_pairs.as_slice());
+        let flat_pairs = arena.alloc([data_pair_constant(&arena, k0, v0), data_pair_constant(&arena, k1, v1)]);
+        let flat = ProtoList::from_constants(&arena, &Type::Pair(&Type::Data, &Type::Data), flat_pairs.as_slice());
 
         assert_eq!(lazy.len(), 2);
         assert_eq!(lazy, flat);
