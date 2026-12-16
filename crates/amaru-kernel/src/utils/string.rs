@@ -16,7 +16,7 @@ use std::fmt::{Debug, Display};
 
 use itertools::Itertools;
 
-use crate::{Lovelace, cbor, from_cbor};
+use crate::{Lovelace, ProtocolVersion, cbor, from_cbor};
 
 pub fn encode_bech32(hrp: &str, payload: &[u8]) -> Result<String, Box<dyn std::error::Error>> {
     let hrp = bech32::Hrp::parse(hrp)?;
@@ -121,7 +121,7 @@ where
 
 /// An implementation of 'TryFrom' from hex-encoded strings, for any type that can be decoded from
 /// CBOR. Yields the original bytes and the deserialized value.
-pub fn blanket_try_from_hex_bytes<T, I: for<'d> cbor::Decode<'d, ()>>(
+pub fn blanket_try_from_hex_bytes<T, I: for<'d> cbor::Decode<'d, ProtocolVersion>>(
     s: &str,
     new: impl Fn(Vec<u8>, I) -> T,
 ) -> Result<T, String> {

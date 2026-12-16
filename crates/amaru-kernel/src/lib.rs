@@ -55,18 +55,18 @@ pub use data_structures::{
     set::{IntoSetError, Set},
     sorted_pairs::SortedPairs,
     vec_set::{IntoVecSetError, VecSet},
+    witness_vec::WitnessVec,
 };
 
 pub mod cbor {
     pub use amaru_minicbor_extra::{
         IndefiniteArray, IndefiniteMap, TAG_MAP_259, TAG_SET_258, WithOriginalBytes, WithSize, allow_tag,
         btree_map_with_unique_keys, check_tagged_array_length, collect_array_item_bytes, collect_map_value_bytes,
-        count_bytes, decode_break, decode_bytes, decode_integer, decode_string, encode_bytestring,
+        count_bytes, count_bytes_with, decode_break, decode_bytes, decode_integer, decode_string, encode_bytestring,
         encode_indefinite_array, encode_indefinite_map, encode_variable_length_array, encode_variable_length_map,
-        expect_tag, from_cbor, from_cbor_no_leftovers, from_cbor_no_leftovers_with, heterogeneous_array,
-        heterogeneous_array_definite, heterogeneous_map, heterogeneous_map_unique_keys, heterogeneous_map_with,
-        heterogeneous_map_with_unique_keys, is_map_len64, lazy, missing_field, shortest_head_len, tee, to_cbor,
-        to_cbor_with, unexpected_field,
+        expect_tag, from_cbor_no_leftovers_with, heterogeneous_array, heterogeneous_array_definite, heterogeneous_map,
+        heterogeneous_map_unique_keys, heterogeneous_map_with, heterogeneous_map_with_unique_keys, is_map_len64, lazy,
+        missing_field, shortest_head_len, tee, to_cbor_with, unexpected_field,
     };
     pub use minicbor::{
         CborLen, Decode, Decoder, Encode, Encoder, bytes,
@@ -74,9 +74,15 @@ pub mod cbor {
         decode, decode_with, display, encode, encode_with, len, len_with, to_vec, to_vec_with,
     };
 
-    pub use super::utils::cbor::{HasProtocolVersion, Skip, decode_bytes_v12, heterogeneous_array_v12};
+    pub use super::utils::cbor::{
+        DecoderExt, EncoderExt, HasProtocolVersion, Skip, decode_bytes_v12, from_cbor, from_cbor_no_leftovers,
+        from_versioned_cbor, from_versioned_cbor_no_leftovers, heterogeneous_array_v12, to_cbor, to_versioned_cbor,
+    };
 }
-pub use cbor::{from_cbor, from_cbor_no_leftovers, from_cbor_no_leftovers_with, to_cbor};
+pub use cbor::{
+    from_cbor, from_cbor_no_leftovers, from_cbor_no_leftovers_with, from_versioned_cbor,
+    from_versioned_cbor_no_leftovers, to_cbor, to_versioned_cbor,
+};
 
 pub mod cardano;
 pub use cardano::{
@@ -88,7 +94,8 @@ pub use cardano::{
     ballot::Ballot,
     ballot_id::BallotId,
     block::{self, Block},
-    block_body_builder::{self, BlockBodyBuilder, BlockBodyBuilderError, BlockBuilderConstraints},
+    block_body_builder::{self, BlockBodyBuilder, BlockBodyBuilderError},
+    block_body_constraints::{self, BlockBuilderConstraints},
     block_body_parts::{self, BlockBodyCommitment, BlockBodyParts, BlockBodyPartsError, TransactionIndex},
     block_height::BlockHeight,
     bootstrap_witness::BootstrapWitness,
@@ -104,10 +111,16 @@ pub use cardano::{
     constitutional_committee_member_status::ConstitutionalCommitteeMemberStatus,
     constitutional_committee_status::ConstitutionalCommitteeStatus,
     constitutional_committee_update::{self, ConstitutionalCommitteeUpdate},
+    conway_block::ConwayBlock,
+    conway_block_body_builder::{self, ConwayBlockBodyBuilder},
+    conway_header_body::ConwayHeaderBody,
     cost_model::{self, CostModel},
     cost_models::{self, CostModels},
     credential::{BorrowedCredential, Credential},
     credential_kind::CredentialKind,
+    dijkstra_block::{BlockBody, DijkstraBlock},
+    dijkstra_block_body_builder::{self, DijkstraBlockBodyBuilder},
+    dijkstra_header_body::{DijkstraHeaderBody, EbReferencesAnnouncement},
     drep::{self, DRep},
     drep_registration::DRepRegistration,
     drep_state::DRepState,
@@ -131,6 +144,7 @@ pub use cardano::{
     hash::{self, Hash, HeaderHash, NULL_HASH28, NULL_HASH32, ORIGIN_HASH, size},
     header::{Header, KES_SIGNATURE, KesSignature},
     header_body::HeaderBody,
+    header_version_info::HeaderVersionInfo,
     int::Int,
     kes_period::{KesEvolution, KesPeriod, KesPeriodError},
     language_view::LanguageView,
@@ -164,6 +178,7 @@ pub use cardano::{
     pool_params::PoolParams,
     pool_voting_thresholds::{self, PoolVotingThresholds},
     positive_coin::PositiveCoin,
+    positive_rational_number::PositiveRationalNumber,
     pots::{self, Pots},
     proposal::Proposal,
     proposal_enum::{self, ProposalEnum},
@@ -180,7 +195,7 @@ pub use cardano::{
     protocol_parameters_update::{self, ProtocolParamUpdate, display_protocol_parameters_update},
     protocol_version::{
         self, MajorProtocolVersion, PROTOCOL_VERSION_8, PROTOCOL_VERSION_9, PROTOCOL_VERSION_10, PROTOCOL_VERSION_11,
-        ProtocolVersion, ProtocolVersionTooOld,
+        PROTOCOL_VERSION_12, ProtocolVersion, ProtocolVersionTooOld,
     },
     ratification_status::{self, RatificationStatus},
     rational_number::{self, RationalNumber, SafeRatio, floor_to_lovelace, into_safe_ratio, safe_ratio},
@@ -207,7 +222,7 @@ pub use cardano::{
     },
     stake_entry::{self, StakeEntry},
     time_range::TimeRange,
-    transaction::Transaction,
+    transaction::{BlockTransaction, Transaction},
     transaction_body::TransactionBody,
     transaction_id::TransactionId,
     transaction_input::{self, TransactionInput},

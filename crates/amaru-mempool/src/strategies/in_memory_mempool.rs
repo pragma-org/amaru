@@ -14,7 +14,7 @@
 
 use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 
-use amaru_kernel::{HasTransactionId, Point, TransactionId, cbor, to_cbor};
+use amaru_kernel::{HasTransactionId, Point, ProtocolVersion, TransactionId, cbor, to_cbor};
 use amaru_ouroboros_traits::{
     Mempool, MempoolEntry, MempoolRead, MempoolSeqNo, TxInsertResult, TxOrigin, TxRejectReason,
 };
@@ -95,7 +95,7 @@ impl<Tx, State> Default for InMemoryMempoolInner<Tx, State> {
     }
 }
 
-impl<Tx: HasTransactionId + cbor::Encode<()>, State> InMemoryMempoolInner<Tx, State> {
+impl<Tx: HasTransactionId + cbor::Encode<ProtocolVersion>, State> InMemoryMempoolInner<Tx, State> {
     /// Inserts a new transaction into the mempool.
     /// The transaction id is a hash of the transaction body.
     fn insert(
@@ -215,7 +215,7 @@ impl<Tx, State> InMemoryMempool<Tx, State> {
 
 impl<Tx, State> Mempool<Tx, State> for InMemoryMempool<Tx, State>
 where
-    Tx: Send + Sync + 'static + HasTransactionId + cbor::Encode<()>,
+    Tx: Send + Sync + 'static + HasTransactionId + cbor::Encode<ProtocolVersion>,
     State: Send + Sync + 'static,
 {
     fn insert(&self, tx: Tx, state: State, tx_origin: TxOrigin) -> TxInsertResult {

@@ -224,7 +224,7 @@ impl ExternalEffectAPI for TakeForForgeEffect {
             drop(mempool_view);
 
             let body = async {
-                let mut builder = BlockBodyBuilder::default();
+                let mut builder = BlockBodyBuilder::new(constraints.protocol_version);
                 let mut state = Arc::new(Vec::new());
 
                 for entry in &entries {

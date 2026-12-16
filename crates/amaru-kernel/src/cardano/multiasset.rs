@@ -256,8 +256,8 @@ mod tests {
     fn decode_enforces_the_compact_representation_limit(
         bytes: Vec<u8>,
     ) -> Result<Multiasset<PositiveCoin>, cbor::decode::Error> {
-        let mut version = PROTOCOL_VERSION_10;
-        cbor::from_cbor_no_leftovers_with(&bytes, &mut version)
+        let version = PROTOCOL_VERSION_10;
+        cbor::from_versioned_cbor_no_leftovers(&bytes, version)
     }
 
     /// The Haskell decoder is shared between a value's assets and a transaction's mint, and from
@@ -267,10 +267,10 @@ mod tests {
     #[test_case(PROTOCOL_VERSION_12, &[0xa0]       => matches Err(_) ; "definite empty bundle from v12")]
     #[test_case(PROTOCOL_VERSION_12, &[0xbf, 0xff] => matches Err(_) ; "indefinite empty bundle from v12")]
     fn decode_rejects_an_empty_mint_from_version_12(
-        mut version: ProtocolVersion,
+        version: ProtocolVersion,
         bytes: &[u8],
     ) -> Result<Multiasset<NonZeroInt>, cbor::decode::Error> {
-        cbor::from_cbor_no_leftovers_with(bytes, &mut version)
+        cbor::from_versioned_cbor_no_leftovers(bytes, version)
     }
 
     /// A `Mint` redeemer points at a policy by its rank in the sorted set, so decoding has to put
@@ -319,8 +319,8 @@ mod tests {
             }
         }
 
-        let mut version = PROTOCOL_VERSION_10;
-        cbor::from_cbor_no_leftovers_with(&out, &mut version).expect("a valid bundle")
+        let version = PROTOCOL_VERSION_10;
+        cbor::from_versioned_cbor_no_leftovers(&out, version).expect("a valid bundle")
     }
 
     fn map_header(len: usize) -> Vec<u8> {

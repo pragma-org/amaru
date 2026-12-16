@@ -1,0 +1,355 @@
+# Failures that the cbor dataset conformance test accepts without failing. See tests/common/acknowledged.rs.
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "auxiliary-data"
+class = "decode: decode error: unexpected field key 5 in auxiliary data"
+note = "Plutus V4 scripts (key 5 of the tagged map) are not supported yet. Remove this entry when the auxiliary data decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "auxiliary-data-map"
+class = "decode: decode error: unexpected field key 5 in auxiliary data"
+note = "Plutus V4 scripts (key 5 of the tagged map) are not supported yet. Remove this entry when the auxiliary data decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "babbage-transaction-output"
+class = "decode: decode error: failed to decode serialised amaru_kernel::cardano::memoized::script::Memoi…"
+note = "A Plutus V4 reference script (script tag 4) is not supported yet. Remove this entry when they are decoded."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block"
+class = "decode: decode error: failed to decode serialised amaru_kernel::cardano::memoized::script::Memoi…"
+note = "A Plutus V4 reference script (script tag 4) is not supported yet. Remove this entry when they are decoded."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block"
+class = "decode: decode error: unrecognised field key: 8"
+note = "Plutus V4 scripts (key 8 of the witness set) are not supported yet. Remove this entry when they are decoded."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-body"
+class = "decode: decode error: failed to decode serialised amaru_kernel::cardano::memoized::script::Memoi…"
+note = "A Plutus V4 reference script (script tag 4) is not supported yet. Remove this entry when they are decoded."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-body"
+class = "decode: decode error: unrecognised field key: 8"
+note = "Plutus V4 scripts (key 8 of the witness set) are not supported yet. Remove this entry when they are decoded."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-transaction"
+class = "decode: decode error: failed to decode serialised amaru_kernel::cardano::memoized::script::Memoi…"
+note = "A Plutus V4 reference script (script tag 4) is not supported yet. Remove this entry when they are decoded."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "language"
+class = "decode: unknown enum variant 3"
+note = "Plutus V4 (language 3) is not supported yet. Remove this entry when they are decoded."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "script"
+class = "decode: decode error: invalid variant for MemoizedScript enum"
+note = "A Plutus V4 reference script (script tag 4) is not supported yet. Remove this entry when they are decoded."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "transaction-body"
+class = "decode: decode error: failed to decode serialised amaru_kernel::cardano::memoized::script::Memoi…"
+note = "A Plutus V4 reference script (script tag 4) is not supported yet. Remove this entry when they are decoded."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "transaction-output"
+class = "decode: decode error: failed to decode serialised amaru_kernel::cardano::memoized::script::Memoi…"
+note = "A Plutus V4 reference script (script tag 4) is not supported yet. Remove this entry when they are decoded."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "transaction-witness-set"
+class = "decode: decode error: unrecognised field key: 8"
+note = "Plutus V4 scripts (key 8 of the witness set) are not supported yet. Remove this entry when they are decoded."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "auxiliary-data"
+class = "decode: decode error: unexpected variant id for native script"
+note = "Native scripts with guards (variant 6) are not supported yet. Remove this entry when they decode."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "auxiliary-data-array"
+class = "decode: decode error: unexpected variant id for native script"
+note = "Native scripts with guards (variant 6) are not supported yet. Remove this entry when they decode."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "auxiliary-data-map"
+class = "decode: decode error: unexpected variant id for native script"
+note = "Native scripts with guards (variant 6) are not supported yet. Remove this entry when they decode."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block"
+class = "decode: decode error: CBOR array length mismatch: expected 10 got 11"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block"
+class = "decode: decode error: unexpected variant id for native script"
+note = "Native scripts with guards (variant 6) are not supported yet. Remove this entry when they decode."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block"
+class = "decode: unexpected type array: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block"
+class = "decode: unexpected type null: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-body"
+class = "decode: decode error: CBOR array length mismatch: expected 10 got 11"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-body"
+class = "decode: decode error: unexpected variant id for native script"
+note = "Native scripts with guards (variant 6) are not supported yet. Remove this entry when they decode."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-body"
+class = "decode: unexpected type array: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-body"
+class = "decode: unexpected type null: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-transaction"
+class = "decode: decode error: CBOR array length mismatch: expected 10 got 11"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-transaction"
+class = "decode: unexpected type array: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-transaction"
+class = "decode: unexpected type null: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "certificate"
+class = "decode: decode error: CBOR array length mismatch: expected 10 got 11"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "certificate"
+class = "decode: unexpected type array: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "certificate"
+class = "decode: unexpected type null: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "certificates"
+class = "decode: decode error: CBOR array length mismatch: expected 10 got 11"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "certificates"
+class = "decode: unexpected type array: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "certificates"
+class = "decode: unexpected type null: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "native-script"
+class = "decode: decode error: unexpected variant id for native script"
+note = "Native scripts with guards (variant 6) are not supported yet. Remove this entry when they decode."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "script"
+class = "decode: decode error: unexpected variant id for native script"
+note = "Native scripts with guards (variant 6) are not supported yet. Remove this entry when they decode."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "transaction-body"
+class = "decode: decode error: CBOR array length mismatch: expected 10 got 11"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "transaction-body"
+class = "decode: unexpected type array: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "transaction-body"
+class = "decode: unexpected type null: expected u64"
+note = "The pool registration certificate has an optional BLS key, which exists for Leios votes (CIP-0164). Its extra field shifts the fields that follow. Remove this entry when the certificate decodes it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "transaction-witness-set"
+class = "decode: decode error: unexpected variant id for native script"
+note = "Native scripts with guards (variant 6) are not supported yet. Remove this entry when they decode."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block"
+class = "decode: decode error: unrecognised field key: 23"
+note = "Sub-transactions (key 23 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-body"
+class = "decode: decode error: unrecognised field key: 23"
+note = "Sub-transactions (key 23 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-transaction"
+class = "decode: decode error: unrecognised field key: 23"
+note = "Sub-transactions (key 23 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "transaction-body"
+class = "decode: decode error: unrecognised field key: 23"
+note = "Sub-transactions (key 23 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block"
+class = "decode: decode error: unrecognised field key: 24"
+note = "Required top-level guards (key 24 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-body"
+class = "decode: decode error: unrecognised field key: 24"
+note = "Required top-level guards (key 24 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-transaction"
+class = "decode: decode error: unrecognised field key: 24"
+note = "Required top-level guards (key 24 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "transaction-body"
+class = "decode: decode error: unrecognised field key: 24"
+note = "Required top-level guards (key 24 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block"
+class = "decode: unexpected type array: expected bytes (definite length)"
+note = "Guards given as credentials (key 14 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block"
+class = "decode: unexpected type indefinite array: expected bytes (definite length)"
+note = "Guards given as credentials (key 14 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-body"
+class = "decode: unexpected type array: expected bytes (definite length)"
+note = "Guards given as credentials (key 14 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-body"
+class = "decode: unexpected type indefinite array: expected bytes (definite length)"
+note = "Guards given as credentials (key 14 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-transaction"
+class = "decode: unexpected type array: expected bytes (definite length)"
+note = "Guards given as credentials (key 14 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-transaction"
+class = "decode: unexpected type indefinite array: expected bytes (definite length)"
+note = "Guards given as credentials (key 14 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "transaction-body"
+class = "decode: unexpected type array: expected bytes (definite length)"
+note = "Guards given as credentials (key 14 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "transaction-body"
+class = "decode: unexpected type indefinite array: expected bytes (definite length)"
+note = "Guards given as credentials (key 14 of the transaction body) are not supported yet. Remove this entry when the transaction body decodes them."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block"
+class = "decode: unknown enum variant 6"
+note = "The guarding redeemer tag (6) is not supported yet. Remove this entry when the redeemers decode it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "block-body"
+class = "decode: unknown enum variant 6"
+note = "The guarding redeemer tag (6) is not supported yet. Remove this entry when the redeemers decode it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "redeemers"
+class = "decode: unknown enum variant 6"
+note = "The guarding redeemer tag (6) is not supported yet. Remove this entry when the redeemers decode it."
+
+[[acknowledged]]
+corpus = "dijkstra"
+rule = "transaction-witness-set"
+class = "decode: unknown enum variant 6"
+note = "The guarding redeemer tag (6) is not supported yet. Remove this entry when the redeemers decode it."

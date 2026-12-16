@@ -21,7 +21,10 @@ pub use serialised_as_cbor::SerialisedAsCbor;
 pub use serialised_as_millis::SerialisedAsMillis;
 pub use serialised_as_pico::SerialisedAsPico;
 pub use skip::Skip;
-pub use versioned::{HasProtocolVersion, decode_bytes_v12, decode_string_v12, heterogeneous_array_v12};
+pub use versioned::{
+    DecoderExt, EncoderExt, HasProtocolVersion, decode_bytes_v12, decode_string_v12, from_cbor, from_cbor_no_leftovers,
+    from_versioned_cbor, from_versioned_cbor_no_leftovers, heterogeneous_array_v12, to_cbor, to_versioned_cbor,
+};
 
 mod serialised_as_array;
 mod serialised_as_cbor;

@@ -107,7 +107,7 @@ fn generate_header_subtree(
     let header_body = tree.value.body().clone();
     let mut spine = generate_headers(
         current_branch_expected_depth,
-        header_body.block_number,
+        header_body.block_number(),
         tree.value.slot().as_u64(),
         Some(tree.value.hash()),
         rng,

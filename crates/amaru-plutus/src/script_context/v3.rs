@@ -504,7 +504,6 @@ mod tests {
 
     use amaru_kernel::{
         KeyValuePairs, PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS, Set, TimeRange, Transaction, UnitRationalNumber,
-        cbor, to_cbor,
     };
     use test_case::test_case;
 
@@ -529,17 +528,21 @@ mod tests {
         // If not, we should fail early.
         assert_eq!(test_vector.meta.plutus_version, 3);
 
-        let transaction: Transaction = cbor::decode(&test_vector.input.transaction_bytes).unwrap();
+        let transaction: Transaction = amaru_kernel::from_versioned_cbor_no_leftovers(
+            &test_vector.input.transaction_bytes,
+            amaru_kernel::PROTOCOL_VERSION_11,
+        )
+        .unwrap();
 
         let utxos = test_vector.input.utxo.clone().into();
         let tx_info = TxInfo::new(
-            &transaction.body,
-            &transaction.witnesses,
+            transaction.body(),
+            transaction.witnesses().into_inner(),
             transaction.tx_id(),
             &utxos,
             TimeRange::new(
-                transaction.body.validity_interval_start,
-                transaction.body.validity_interval_end,
+                transaction.body().validity_interval_start,
+                transaction.body().validity_interval_end,
                 &0.into(),
                 // TODO: These should probably be encoded in the TestVector itself
                 &PREPROD_ERA_HISTORY,
@@ -554,9 +557,10 @@ mod tests {
             .iter()
             .map(|(key, entry)| {
                 let script_context = ScriptContext::new(&tx_info, key, entry);
-                let plutus_data = to_cbor(
+                let plutus_data = amaru_kernel::to_versioned_cbor(
                     &<ScriptContext<'_> as ToPlutusData<3>>::to_plutus_data(&script_context)
                         .expect("failed to encode as PlutusData"),
+                    amaru_kernel::PROTOCOL_VERSION_11,
                 );
 
                 hex::encode(plutus_data)

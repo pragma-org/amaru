@@ -15,10 +15,9 @@
 use std::convert::Infallible;
 
 use amaru_kernel::{
-    Block, ProtocolVersion, TransactionIndex,
+    Block, ConwayBlock, ProtocolVersion, TransactionIndex,
     cbor::{self, data::Type},
 };
-use amaru_minicbor_extra::{from_cbor_no_leftovers, from_cbor_no_leftovers_with, to_cbor, to_cbor_with};
 
 use crate::AUXILIARY_DATA_IN_BLOCK;
 
@@ -29,18 +28,8 @@ pub fn round_trip<T>(bytes: &[u8], version: ProtocolVersion) -> Result<Vec<u8>, 
 where
     T: for<'b> cbor::Decode<'b, ProtocolVersion> + cbor::Encode<ProtocolVersion>,
 {
-    let mut version = version;
-    let value: T = from_cbor_no_leftovers_with(bytes, &mut version)?;
-    Ok(to_cbor_with(&value, &mut version))
-}
-
-/// Decode a sample and re-encode it, for a type whose codec takes no context.
-pub fn round_trip_without_context<T>(bytes: &[u8], _version: ProtocolVersion) -> Result<Vec<u8>, cbor::decode::Error>
-where
-    T: for<'b> cbor::Decode<'b, ()> + cbor::Encode<()>,
-{
-    let value: T = from_cbor_no_leftovers(bytes)?;
-    Ok(to_cbor(&value))
+    let value: T = amaru_kernel::from_versioned_cbor_no_leftovers(bytes, version)?;
+    Ok(amaru_kernel::to_versioned_cbor(&value, version))
 }
 
 /// Decode a block and re-encode it, writing its auxiliary data entries in the order of the sample.
@@ -50,7 +39,11 @@ where
 /// of the entries comes from the sample: every key and value is written from the decoded block.
 pub fn round_trip_block(bytes: &[u8], version: ProtocolVersion) -> Result<Vec<u8>, cbor::decode::Error> {
     let mut version = version;
-    let block: Block = from_cbor_no_leftovers_with(bytes, &mut version)?;
+    let block: Block = amaru_kernel::from_versioned_cbor_no_leftovers(bytes, version)?;
+    if matches!(block, Block::Dijkstra(_)) {
+        // A Dijkstra transaction carries its own auxiliary data, so there is no map whose order could differ.
+        return Ok(amaru_kernel::to_versioned_cbor(&block, version));
+    }
     let order = auxiliary_data_order(bytes)?;
     encode_block(&block, &order, &mut version)
         .map_err(|e| cbor::decode::Error::message(format!("re-encoding the block: {e}")))
@@ -63,16 +56,16 @@ fn encode_block(
 ) -> Result<Vec<u8>, cbor::encode::Error<Infallible>> {
     let mut buffer = Vec::new();
     let mut e = cbor::Encoder::new(&mut buffer);
-    e.array(Block::CBOR_FIELD_COUNT)?;
-    e.encode_with(&block.header, version)?;
-    e.encode_with(&block.transaction_bodies, version)?;
-    e.encode_with(&block.transaction_witnesses, version)?;
+    e.array(ConwayBlock::CBOR_FIELD_COUNT)?;
+    e.encode_with(block.header(), version)?;
+    e.encode_with(block.transaction_bodies(), version)?;
+    e.encode_with(block.transaction_witnesses(), version)?;
     e.map(auxiliary_data_order.len() as u64)?;
     for index in auxiliary_data_order {
         e.u16(*index)?;
-        e.encode_with(&block.auxiliary_data[index], version)?;
+        e.encode_with(block.auxiliary_data()[index], version)?;
     }
-    e.encode_with(&block.invalid_transactions, version)?;
+    e.encode_with(block.invalid_transactions(), version)?;
     Ok(buffer)
 }
 

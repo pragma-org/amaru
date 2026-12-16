@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use amaru_iter_borrow::IterBorrow;
-use amaru_kernel::{CertificatePointer, Lovelace, PoolId, PoolParams, cbor};
+use amaru_kernel::{CertificatePointer, Lovelace, PoolId, PoolParams, cbor, protocol_version};
 
 use crate::epoch_transition::pools_updates::{PoolCertificate, PoolCertificates};
 
@@ -46,7 +46,9 @@ impl Row {
     pub fn extend(mut bytes: Vec<u8>, certificate: PoolCertificate) -> Vec<u8> {
         let tail = bytes.split_off(bytes.len() - 1);
         assert_eq!(tail, vec![0xFF], "invalid pool tail");
-        cbor::encode(certificate, &mut bytes).unwrap_or_else(|e| panic!("unable to encode pool params to CBOR: {e:?}"));
+        // A pool certificate is encoded the same way at every protocol version.
+        cbor::encode_with(certificate, &mut bytes, &mut { protocol_version::DEFAULT })
+            .unwrap_or_else(|e| panic!("unable to encode pool params to CBOR: {e:?}"));
         [bytes, tail].concat()
     }
 }
@@ -105,11 +107,11 @@ pub mod tests {
         #[test]
         fn prop_decode_after_extend(row in any_row(), certificate in any_pool_certificate(amaru_kernel::Epoch::from(100))) {
             let mut bytes = Vec::new();
-            cbor::encode(&row, &mut bytes)
+            cbor::encode_with(&row, &mut bytes, &mut { protocol_version::DEFAULT })
                 .unwrap_or_else(|e| panic!("unable to encode value to CBOR: {e:?}"));
 
             let bytes_extended = Row::extend(bytes, certificate.clone());
-            let row_extended: Row = cbor::decode(&bytes_extended).unwrap();
+            let row_extended: Row = amaru_kernel::from_cbor_no_leftovers(&bytes_extended).unwrap();
 
             let mut pending_certificates = row.pending_certificates.clone();
             pending_certificates.append(certificate);

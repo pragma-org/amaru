@@ -331,7 +331,7 @@ fn split_value(value: &Value) -> (u64, Option<&Multiasset<PositiveCoin>>) {
 
 #[cfg(test)]
 mod tests {
-    use amaru_minicbor_extra::{from_cbor_no_leftovers_with, to_cbor_with};
+
     use test_case::test_case;
 
     use super::*;
@@ -341,9 +341,9 @@ mod tests {
     #[test_case(&[0x82, 0x01, 0xa0]             ; "definite empty multiasset")]
     #[test_case(&[0x82, 0x01, 0xbf, 0xff]       ; "indefinite empty multiasset")]
     fn empty_multiasset_collapses_to_coin(bytes: &[u8]) {
-        let mut version = PROTOCOL_VERSION_10;
-        let value: Value = from_cbor_no_leftovers_with(bytes, &mut version).unwrap();
+        let version = PROTOCOL_VERSION_10;
+        let value: Value = crate::from_versioned_cbor_no_leftovers(bytes, version).unwrap();
         assert_eq!(value, Value::Coin(1));
-        assert_eq!(to_cbor_with(&value, &mut version), vec![0x01]);
+        assert_eq!(crate::to_versioned_cbor(&value, version), vec![0x01]);
     }
 }

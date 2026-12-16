@@ -19,7 +19,10 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use amaru_kernel::{Transaction, cbor::WithOriginalBytes};
+use amaru_kernel::{
+    Transaction,
+    cbor::{DecoderExt, WithOriginalBytes},
+};
 use amaru_ledger::state::volatile::VolatileFragment;
 use amaru_mempool::InMemoryMempool;
 use amaru_ouroboros::{MempoolMsg, TxInsertResult, TxOrigin};
@@ -115,7 +118,7 @@ impl MempoolServices {
         }
         let mut decoder = minicbor::Decoder::new(bytes);
         let tx = decoder
-            .decode::<WithOriginalBytes<Transaction>>()
+            .decode_default::<WithOriginalBytes<Transaction>>()
             .map_err(|error| MempoolError::InvalidCbor(error.to_string()))?;
         if decoder.position() != bytes.len() {
             return Err(MempoolError::InvalidCbor("trailing bytes after transaction".into()));

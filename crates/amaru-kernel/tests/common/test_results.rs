@@ -65,6 +65,28 @@ fn encode_failure(message: impl Display) -> String {
     format!("encode: {message}")
 }
 
+/// A column of the report: what a sample is expected to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Column {
+    /// A valid sample that must decode and re-encode as expected.
+    Decoded,
+    /// A generated invalid sample that must be rejected.
+    Rejected,
+    /// A malformed sample that must be rejected.
+    Zapped,
+}
+
+impl Column {
+    /// The column that a sample counts in.
+    fn of(key: &TestKey) -> Self {
+        match key.category() {
+            Category::Valid | Category::ManualValid => Column::Decoded,
+            Category::InvalidGenerated | Category::ManualInvalid => Column::Rejected,
+            Category::Zapped(_) => Column::Zapped,
+        }
+    }
+}
+
 /// The results of a test run, including the failures and the per-rule outcomes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TestResults {
@@ -77,6 +99,9 @@ pub struct TestResults {
     /// The unacknowledged failures, as a list of `(rule, class)` pairs.
     /// This is updated after all the rules have been checked.
     pub unacknowledged: Vec<(String, String)>,
+    /// The failing samples whose cause is acknowledged.
+    /// This is updated after all the rules have been checked.
+    pub acknowledged_samples: BTreeSet<TestKey>,
     /// The acknowledged failures that are no longer observed in the current run.
     pub stale: Vec<AcknowledgedFailure>,
 }
@@ -103,6 +128,23 @@ impl TestResults {
             totals.merge(outcome.clone());
         }
         totals
+    }
+
+    /// The mark for a count of samples that behaved as expected: `✅` if all did, `❓` if some did not
+    /// but every such sample has an acknowledged cause, `❌` otherwise.
+    ///
+    /// The count is for one column of one rule, or for one column of the whole run when `rule` is `None`.
+    pub fn mark(&self, rule: Option<&str>, column: Column, actual: usize, expected: usize) -> &'static str {
+        if actual == expected {
+            return "✅";
+        }
+        let mut failing =
+            self.failures.keys().filter(|key| rule.is_none_or(|rule| key.rule() == rule) && Column::of(key) == column);
+        if failing.clone().next().is_some() && failing.all(|key| self.acknowledged_samples.contains(key)) {
+            "❓"
+        } else {
+            "❌"
+        }
     }
 
     /// Total number of samples executed, including both generated and zapped samples.
@@ -196,12 +238,21 @@ impl TestResults {
         let observed: BTreeSet<(String, String)> =
             self.failures.iter().map(|(key, reason)| (key.rule().to_string(), error_class(reason))).collect();
         let acknowledged = test_configuration.acknowledged_failures();
+        let corpus = test_configuration.corpus().to_string();
+
+        self.acknowledged_samples = self
+            .failures
+            .iter()
+            .filter(|(key, reason)| acknowledged.contains(&corpus, key.rule(), &error_class(reason)))
+            .map(|(key, _)| key.clone())
+            .collect();
 
         self.unacknowledged =
-            observed.iter().filter(|(rule, class)| !acknowledged.contains(rule, class)).cloned().collect();
+            observed.iter().filter(|(rule, class)| !acknowledged.contains(&corpus, rule, class)).cloned().collect();
 
         // Only collect stale acknowledgements if no filter is applied, otherwise the stale list would be incomplete and misleading.
-        self.stale = if test_configuration.filter().is_none() { acknowledged.stale(&observed) } else { Vec::new() };
+        self.stale =
+            if test_configuration.filter().is_none() { acknowledged.stale(&corpus, &observed) } else { Vec::new() };
     }
 }
 

@@ -24,7 +24,7 @@ use amaru_iter_borrow::{self, IterBorrow, borrowable_proxy::BorrowableProxy};
 use amaru_kernel::{
     BlockHeight, CertificatePointer, Constitution, ConstitutionalCommitteeStatus, Credential, Epoch, EraHistory,
     Lovelace, MemoizedTransactionOutput, NetworkPoint, Point, PoolId, Pots, ProposalId, ProposalsRoots,
-    ProtocolParameters, RatificationStatus, StakeEntry, TransactionInput, cbor,
+    ProtocolParameters, ProtocolVersion, RatificationStatus, StakeEntry, TransactionInput, cbor, protocol_version,
 };
 use amaru_ledger::{
     epoch_transition::GovernanceActivity,
@@ -1093,7 +1093,7 @@ fn get_or_bail<'a, T>(
     opts: &ReadOptions,
 ) -> Result<T, StoreError>
 where
-    T: std::fmt::Debug + for<'d> cbor::decode::Decode<'d, ()> + 'static,
+    T: std::fmt::Debug + for<'d> cbor::decode::Decode<'d, ProtocolVersion> + 'static,
 {
     get(db_get, key, opts)?.ok_or(StoreError::missing::<T>(key))
 }
@@ -1104,11 +1104,11 @@ fn get<'a, T>(
     opts: &ReadOptions,
 ) -> Result<Option<T>, StoreError>
 where
-    T: std::fmt::Debug + for<'d> cbor::decode::Decode<'d, ()> + 'static,
+    T: std::fmt::Debug + for<'d> cbor::decode::Decode<'d, ProtocolVersion> + 'static,
 {
     (db_get)(key, opts)
         .map_err(|err| StoreError::Internal(err.into()))?
-        .map(|b| cbor::decode(b.as_ref()))
+        .map(|b| cbor::decode_with(b.as_ref(), &mut { protocol_version::DEFAULT }))
         .transpose()
         .map_err(StoreError::Undecodable)
 }
@@ -1128,9 +1128,9 @@ where
 #[expect(clippy::panic)]
 fn from_store<T>(bytes: &[u8]) -> T
 where
-    T: for<'d> cbor::Decode<'d, ()>,
+    T: for<'d> cbor::Decode<'d, ProtocolVersion>,
 {
-    cbor::decode(bytes).unwrap_or_else(|e| {
+    cbor::decode_with(bytes, &mut { protocol_version::DEFAULT }).unwrap_or_else(|e| {
         panic!("unable to decode {} as <{}>: {e:?}", hex::encode(bytes), std::any::type_name::<T>(),)
     })
 }
@@ -1143,8 +1143,8 @@ where
     DB: 'a + 'b + DBAccess,
     F: FnOnce(IteratorMode<'_>, ReadOptions) -> DBIteratorWithThreadMode<'b, DB> + 'a,
     'b: 'a,
-    K: for<'d> cbor::Decode<'d, ()> + 'a,
-    V: for<'d> cbor::Decode<'d, ()> + 'a,
+    K: for<'d> cbor::Decode<'d, ProtocolVersion> + 'a,
+    V: for<'d> cbor::Decode<'d, ProtocolVersion> + 'a,
 {
     iter_raw(db_iter_opt, prefix, |key, value| {
         let k = from_store::<K>(&key[PREFIX_LEN..]);
@@ -1178,8 +1178,8 @@ where
 /// An generic column iterator, provided that rows from the column are (de)serialisable.
 #[expect(clippy::panic)]
 fn with_prefix_iterator<
-    K: Clone + fmt::Debug + for<'d> cbor::Decode<'d, ()> + cbor::Encode<()>,
-    V: Clone + fmt::Debug + for<'d> cbor::Decode<'d, ()> + cbor::Encode<()>,
+    K: Clone + fmt::Debug + for<'d> cbor::Decode<'d, ProtocolVersion> + cbor::Encode<ProtocolVersion>,
+    V: Clone + fmt::Debug + for<'d> cbor::Decode<'d, ProtocolVersion> + cbor::Encode<ProtocolVersion>,
     DB,
 >(
     db: &rocksdb::Transaction<'_, DB>,
@@ -1192,12 +1192,13 @@ fn with_prefix_iterator<
         opts.set_prefix_same_as_start(true);
         opts.fill_cache(false);
         opts.set_readahead_size(SCAN_READAHEAD_BYTES);
-        let mut iterator = amaru_iter_borrow::new::<PREFIX_LEN, _, _>(
+        let mut iterator = amaru_iter_borrow::new_with::<PREFIX_LEN, _, _, _>(
             db.iterator_opt(IteratorMode::From(&prefix, Direction::Forward), opts).map(|item| {
                 // TODO: clarify what kind of errors can come from the database at this point.
                 // We are merely iterating over a collection.
                 item.unwrap_or_else(|e| panic!("unexpected database error: {e:?}"))
             }),
+            protocol_version::DEFAULT,
         );
 
         with(iterator.as_iter_borrow());

@@ -16,7 +16,11 @@ use std::ops::Deref;
 
 use sha3::{Digest, Sha3_256};
 
-use crate::{BootstrapWitness, Hash, Hasher, Network, cbor, hash};
+use crate::{BootstrapWitness, Hash, Hasher, Network, ProtocolVersion, cbor, hash};
+
+/// The ledger reads and writes Byron addresses at the Byron protocol version, whatever the version of the era that
+/// holds them. Before protocol version 12, indefinite-length encodings are rejected.
+const BYRON_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(1, 0);
 
 const CRC: crc::Crc<u32> = crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC);
 
@@ -121,7 +125,7 @@ impl<C> cbor::Encode<C> for ByronAddress {
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(2)?;
         e.tag(cbor::IanaTag::Cbor)?;
-        let payload = cbor::to_cbor(&self.0);
+        let payload = cbor::to_versioned_cbor(&self.0, BYRON_PROTOCOL_VERSION);
         let crc = CRC.checksum(&payload);
         e.bytes(&payload)?;
         e.u32(crc)?;
@@ -151,7 +155,7 @@ impl<'b, C> cbor::Decode<'b, C> for ByronAddress {
         }
 
         Ok(Self(
-            cbor::from_cbor_no_leftovers(payload)
+            cbor::from_versioned_cbor_no_leftovers(payload, BYRON_PROTOCOL_VERSION)
                 .map_err(|e| cbor::decode::Error::message(format!("invalid Byron address payload: {e}")))?,
         ))
     }
@@ -184,12 +188,17 @@ pub struct AddressPayload {
 
 impl AddressPayload {
     pub fn new(address_type: AddressType, spending_data: &SpendingData, attributes: AddressAttributes) -> Self {
-        let root = Self::root(address_type, spending_data, &cbor::to_cbor(&attributes));
+        let root =
+            Self::root(address_type, spending_data, &cbor::to_versioned_cbor(&attributes, BYRON_PROTOCOL_VERSION));
         Self { root, attributes, address_type }
     }
 
     pub fn root(address_type: AddressType, spending_data: &SpendingData, raw_attributes: &[u8]) -> Hash<28> {
-        Self::root_from_raw(address_type, &cbor::to_cbor(spending_data), raw_attributes)
+        Self::root_from_raw(
+            address_type,
+            &cbor::to_versioned_cbor(spending_data, BYRON_PROTOCOL_VERSION),
+            raw_attributes,
+        )
     }
 
     fn root_from_raw(address_type: AddressType, raw_spending_data: &[u8], raw_attributes: &[u8]) -> Hash<28> {
@@ -198,7 +207,7 @@ impl AddressPayload {
         // This is fundamentally to_cbor((address_type, spending_data, attributes)); but with the
         // spending data and attributes pre-serialised.
         sha3.update([0x83]);
-        sha3.update(cbor::to_cbor(&address_type));
+        sha3.update(cbor::to_versioned_cbor(&address_type, BYRON_PROTOCOL_VERSION));
         sha3.update(raw_spending_data);
         sha3.update(raw_attributes);
 

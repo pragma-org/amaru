@@ -324,7 +324,7 @@ mod tests {
             } else {
                 assert!(output.script.is_none());
             }
-            assert_eq!(cbor::to_vec(output).unwrap()[0], head);
+            assert_eq!(cbor::to_cbor(&output)[0], head);
         }
     }
 

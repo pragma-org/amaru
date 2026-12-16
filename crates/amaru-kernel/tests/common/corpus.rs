@@ -20,12 +20,14 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Corpus {
     Conway,
+    Dijkstra,
 }
 
 impl fmt::Display for Corpus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Corpus::Conway => write!(f, "conway"),
+            Corpus::Dijkstra => write!(f, "dijkstra"),
         }
     }
 }

@@ -189,10 +189,10 @@ mod tests {
     #[test_case("83030102"; "out of order")]
     #[test_case("9f030102ff"; "indefinite-length")]
     #[test_case("d9010283010203"; "already tagged and ordered")]
-    fn re_encodes_as_an_ascending_compact_set(input: &str) {
+    fn re_encodes_as_an_ascending_tagged_set(input: &str) {
         let set: VecSet<u8> = from_cbor_no_leftovers(&hex::decode(input).unwrap()).unwrap();
 
-        assert_eq!(hex::encode(to_cbor(&set)), "83010203");
+        assert_eq!(hex::encode(to_cbor(&set)), "d9010283010203");
     }
 
     #[test_case("830101"; "a repeated element")]

@@ -79,11 +79,11 @@ pub enum Blocking {
     No,
 }
 
-impl cbor::Encode<()> for Blocking {
+impl<C> cbor::Encode<C> for Blocking {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        _ctx: &mut (),
+        _ctx: &mut C,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         match self {
             Blocking::Yes => e.encode(true)?,
@@ -93,8 +93,8 @@ impl cbor::Encode<()> for Blocking {
     }
 }
 
-impl<'b> cbor::Decode<'b, ()> for Blocking {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
+impl<'b, C> cbor::Decode<'b, C> for Blocking {
+    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let value = bool::decode(d, ctx)?;
         match value {
             true => Ok(Blocking::Yes),

@@ -137,29 +137,29 @@ impl FromStr for NetworkPoint {
     }
 }
 
-impl cbor::encode::Encode<()> for NetworkPoint {
+impl<C> cbor::encode::Encode<C> for NetworkPoint {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::encode::Encoder<W>,
-        _ctx: &mut (),
+        ctx: &mut C,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         match self {
             NetworkPoint::Origin => e.array(0)?,
-            NetworkPoint::Specific(slot, hash) => e.array(2)?.encode(slot)?.encode(hash)?,
+            NetworkPoint::Specific(slot, hash) => e.array(2)?.encode_with(slot, ctx)?.encode_with(hash, ctx)?,
         };
 
         Ok(())
     }
 }
 
-impl<'b> cbor::decode::Decode<'b, ()> for NetworkPoint {
-    fn decode(d: &mut cbor::decode::Decoder<'b>, _ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
+impl<'b, C> cbor::decode::Decode<'b, C> for NetworkPoint {
+    fn decode(d: &mut cbor::decode::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let size = d.array()?;
 
         match size {
             Some(0) => Ok(NetworkPoint::Origin),
             Some(2) => {
-                let slot = d.decode()?;
+                let slot = d.decode_with(ctx)?;
                 // Conformance: the Haskell node decodes the header hash of a point with cborg's
                 // `decodeByteArray`, which rejects indefinite-length byte strings, so we reject
                 // them too.

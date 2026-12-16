@@ -122,25 +122,25 @@ impl FromStr for NetworkTip {
 }
 
 /// CBOR encoding matches the Ouroboros tip wire form: `[network_point, block_height]`.
-impl cbor::encode::Encode<()> for NetworkTip {
+impl<C> cbor::encode::Encode<C> for NetworkTip {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::encode::Encoder<W>,
-        _ctx: &mut (),
+        ctx: &mut C,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(2)?;
-        e.encode(self.0)?;
-        e.encode(self.1)?;
+        e.encode_with(self.0, ctx)?;
+        e.encode_with(self.1, ctx)?;
         Ok(())
     }
 }
 
-impl<'b> cbor::decode::Decode<'b, ()> for NetworkTip {
-    fn decode(d: &mut cbor::decode::Decoder<'b>, _ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
+impl<'b, C> cbor::decode::Decode<'b, C> for NetworkTip {
+    fn decode(d: &mut cbor::decode::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let len = d.array()?;
         cbor::check_tagged_array_length(0, len, 2)?;
-        let network_point = d.decode::<NetworkPoint>()?;
-        let block_height = d.decode::<BlockHeight>()?;
+        let network_point = d.decode_with::<_, NetworkPoint>(ctx)?;
+        let block_height = d.decode_with::<_, BlockHeight>(ctx)?;
         Ok(NetworkTip::new(network_point, block_height))
     }
 }

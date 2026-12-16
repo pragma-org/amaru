@@ -19,7 +19,7 @@ use super::InvalidBlockDetails;
 /// This validation checks that the purported block body size matches the actual block body size.
 /// The validation of the bounds happens in the networking layer
 pub fn block_body_size_valid(block: &Block) -> Result<(), InvalidBlockDetails> {
-    let announced_size = u64::from(block.header.body().block_body_size);
+    let announced_size = u64::from(block.header().block_body_size());
     let actual_size = block.body_len();
 
     if announced_size != actual_size {
@@ -39,10 +39,13 @@ mod tests {
 
     macro_rules! fixture {
         ($number:literal) => {
-            include_cbor!(concat!("blocks/preprod/", $number, "/valid.cbor"))
+            include_cbor!(concat!("blocks/preprod/", $number, "/valid.cbor"), amaru_kernel::PROTOCOL_VERSION_11)
         };
         ($number:literal, $variant:literal) => {
-            include_cbor!(concat!("blocks/preprod/", $number, "/", $variant, ".cbor"))
+            include_cbor!(
+                concat!("blocks/preprod/", $number, "/", $variant, ".cbor"),
+                amaru_kernel::PROTOCOL_VERSION_11
+            )
         };
     }
 

@@ -697,9 +697,9 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
     fn create_block_validation_context(&self, block: &Block) -> Result<DefaultValidationContext, StateError> {
         debug_span!(
             ledger::block_validation_context::CREATE,
-            block_id = block.header.hash(),
-            block_number = block.header.block_height().into_u64(),
-            block_body_size = block.header.body().block_body_size
+            block_id = block.header_hash(),
+            block_number = block.header().block_height().into_u64(),
+            block_body_size = block.header().block_body_size()
         )
         .in_scope(|| {
             let mut ctx = DefaultPreparationContext::new();
@@ -738,7 +738,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
         let transaction_id = transaction.tx_id();
         debug_span!(ledger::transaction_validation_context::CREATE, id = transaction_id).in_scope(|| {
             let mut ctx = DefaultPreparationContext::new();
-            rules::prepare_transaction(&mut ctx, &transaction.body);
+            rules::prepare_transaction(&mut ctx, transaction.body());
             let db = &self.stable;
             let volatile = VolatileMempool::new(&self.volatile, previous_fragments.iter());
             ctx.into_validation_context(
@@ -840,7 +840,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
             // 2. Epoch transition
             BlockValidation::from(self.try_epoch_transition(point))?;
 
-            let issuer = PoolId::from(Hasher::<224>::hash(&block.header.body().issuer_verification_key[..]));
+            let issuer = PoolId::from(Hasher::<224>::hash(&block.header().body().issuer_verification_key()[..]));
 
             let metrics = self.new_metrics(&point, block, issuer);
 
@@ -901,9 +901,9 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
     fn new_metrics(&self, point: &Point, block: &Block, issuer: PoolId) -> LedgerMetrics {
         let slot = point.slot_or_default();
 
-        let prev_hash = block.header.body().prev_hash;
+        let prev_hash = block.header().body().prev_hash();
 
-        let block_height = block.header.block_height().into_u64();
+        let block_height = block.block_height().into_u64();
 
         let epoch = self
             .era_history()
@@ -923,7 +923,7 @@ impl<S: Store, HS: HistoricalStores + Send + Sync + 'static> State<S, HS> {
 
         LedgerMetrics {
             block_height,
-            tx_count: block.transaction_bodies.len() as u64,
+            tx_count: block.transaction_bodies().len() as u64,
             slot: u64::from(slot),
             slot_in_epoch: u64::from(slot_in_epoch),
             epoch: u64::from(epoch),
