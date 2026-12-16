@@ -255,61 +255,55 @@ mod tests {
     use test_case::test_case;
 
     use super::*;
-    use crate::{arena::Arena, constant::Integer, data::DataList, integer::Natural};
+    use crate::{arena::Arena, constant::Integer, integer::Natural};
 
     #[test]
     fn encode_empty_record() {
-        let d = PlutusData::Constr { tag: 0, fields: DataList::from_slice(&[]) };
-        let mut v = vec![];
-        minicbor::encode(d, &mut v).expect("invalid PlutusData");
-        assert_eq!(hex::encode(v), "d87980");
+        let arena = Arena::new();
+        let d = PlutusData::constr(&arena, 0, &[]);
+        assert_eq!(hex::encode(minicbor::to_vec(d).expect("invalid PlutusData")), "d87980");
     }
 
     #[test]
     fn encode_record() {
-        let b1 = PlutusData::ByteString(&[0x00]);
-        let b2 = PlutusData::ByteString(&[0x00, 0x01]);
-        let fields = [&b1, &b2];
-        let d = PlutusData::Constr { tag: 1, fields: DataList::from_slice(&fields) };
-        let mut v = vec![];
-        minicbor::encode(d, &mut v).expect("invalid PlutusData");
-        assert_eq!(hex::encode(v), "d87a9f4100420001ff");
+        let arena = Arena::new();
+        let fields =
+            arena.alloc([PlutusData::byte_string(&arena, &[0x00]), PlutusData::byte_string(&arena, &[0x00, 0x01])]);
+        let d = PlutusData::constr(&arena, 1, fields);
+        assert_eq!(hex::encode(minicbor::to_vec(d).expect("invalid PlutusData")), "d87a9f4100420001ff");
     }
 
     #[test]
     fn encode_record_integer() {
-        let zero = Integer::from(0);
-        let one = Integer::from(1);
-        let d0 = PlutusData::Integer(&zero);
-        let d1 = PlutusData::Integer(&one);
-        let fields = [&d0, &d1];
-        let d = PlutusData::Constr { tag: 128, fields: DataList::from_slice(&fields) };
-        let mut v = vec![];
-        minicbor::encode(d, &mut v).expect("invalid PlutusData");
-        assert_eq!(hex::encode(v), "d8668218809f0001ff");
+        let arena = Arena::new();
+        let fields = arena.alloc([PlutusData::integer_from(&arena, 0), PlutusData::integer_from(&arena, 1)]);
+        let d = PlutusData::constr(&arena, 128, fields);
+        assert_eq!(hex::encode(minicbor::to_vec(d).expect("invalid PlutusData")), "d8668218809f0001ff");
     }
 
     #[test]
     fn encode_cbor_data_bigint() {
+        let arena = Arena::new();
         let big: Integer = Natural::from_be_bytes(&hex::decode("033b2e3c9fd0803ce7ffffff").unwrap()).into();
-        let d_big = PlutusData::Integer(&big);
-        let fields = [&d_big];
-        let d = PlutusData::Constr { tag: 0, fields: DataList::from_slice(&fields) };
-        let mut v = vec![];
-        minicbor::encode(d, &mut v).expect("invalid PlutusData");
-        assert_eq!(hex::encode(v), "d8799fc24c033b2e3c9fd0803ce7ffffffff");
+        let fields = arena.alloc([PlutusData::integer(&arena, arena.alloc_integer(big))]);
+        let d = PlutusData::constr(&arena, 0, fields);
+        assert_eq!(
+            hex::encode(minicbor::to_vec(d).expect("invalid PlutusData")),
+            "d8799fc24c033b2e3c9fd0803ce7ffffffff"
+        );
     }
 
     #[test]
     fn encode_cbor_data_negative_bigint() {
+        let arena = Arena::new();
         let n =
             -Integer::from(Natural::from_be_bytes(&hex::decode("033b2e3c9fd0803ce7ffffff").unwrap())) - Integer::ONE;
-        let d_n = PlutusData::Integer(&n);
-        let fields = [&d_n];
-        let d = PlutusData::Constr { tag: 0, fields: DataList::from_slice(&fields) };
-        let mut v = vec![];
-        minicbor::encode(d, &mut v).expect("invalid PlutusData");
-        assert_eq!(hex::encode(v), "d8799fc34c033b2e3c9fd0803ce7ffffffff");
+        let fields = arena.alloc([PlutusData::integer(&arena, arena.alloc_integer(n))]);
+        let d = PlutusData::constr(&arena, 0, fields);
+        assert_eq!(
+            hex::encode(minicbor::to_vec(d).expect("invalid PlutusData")),
+            "d8799fc34c033b2e3c9fd0803ce7ffffffff"
+        );
     }
 
     #[test]
@@ -362,17 +356,11 @@ mod tests {
 
     #[test]
     fn encode_cbor_data_list() {
-        let zero = Integer::from(0);
-        let one = Integer::from(1);
-        let d0 = PlutusData::Integer(&zero);
-        let d1 = PlutusData::Integer(&one);
-        let list = [&d0, &d1];
-        let inner = PlutusData::List(DataList::from_slice(&list));
-        let fields = [&inner];
-        let d = PlutusData::Constr { tag: 0, fields: DataList::from_slice(&fields) };
-        let mut v = vec![];
-        minicbor::encode(d, &mut v).expect("invalid PlutusData");
-        assert_eq!(hex::encode(v), "d8799f9f0001ffff");
+        let arena = Arena::new();
+        let items = arena.alloc([PlutusData::integer_from(&arena, 0), PlutusData::integer_from(&arena, 1)]);
+        let fields = arena.alloc([PlutusData::list(&arena, items)]);
+        let d = PlutusData::constr(&arena, 0, fields);
+        assert_eq!(hex::encode(minicbor::to_vec(d).expect("invalid PlutusData")), "d8799f9f0001ffff");
     }
 
     // HELPERS
