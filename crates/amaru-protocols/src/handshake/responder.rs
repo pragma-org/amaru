@@ -31,7 +31,7 @@ use super::{
     },
 };
 use crate::{
-    mux::MuxMessage,
+    mux::{MuxMessage, Sent},
     protocol::{MuxClient, PROTO_HANDSHAKE, ToMux, WantNext},
     protocol_messages::{handshake::HandshakeResult, version_data::VersionData, version_table::VersionTable},
 };
@@ -46,9 +46,9 @@ on_receive!(StPropose as StProposeIn {
 });
 on_receive!(Confirm as ConfirmIn {
     Reply => {
-        Call<ToPeer, Accept>, Send<ToConnection, HandshakeResult> => Done
-        | Call<ToPeer, Refuse>, Send<ToConnection, HandshakeResult> => Done
-        | Call<ToPeer, QueryReply>, Send<ToConnection, HandshakeResult> => Done
+        Call<ToPeer, Accept, Sent>, Send<ToConnection, HandshakeResult> => Done
+        | Call<ToPeer, Refuse, Sent>, Send<ToConnection, HandshakeResult> => Done
+        | Call<ToPeer, QueryReply, Sent>, Send<ToConnection, HandshakeResult> => Done
     }
 });
 on_receive!(Done as DoneIn {});

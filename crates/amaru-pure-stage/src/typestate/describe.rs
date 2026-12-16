@@ -147,6 +147,32 @@ impl<R, T, const NAME: &'static str> Angle2<R, T, NAME> {
     const TEXT: &'static str = str_from_buf(&Self::BUF, Self::LEN);
 }
 
+struct Angle3<R, T, U, const NAME: &'static str>(PhantomData<(R, T, U)>);
+impl<R, T, U, const NAME: &'static str> Angle3<R, T, U, NAME> {
+    const LEN: usize = NAME.len()
+        + 1
+        + short_name_len(type_name::<R>())
+        + 2
+        + short_name_len(type_name::<T>())
+        + 2
+        + short_name_len(type_name::<U>())
+        + 1;
+    const BUF: [u8; MAX] = {
+        let mut buf = [0u8; MAX];
+        let mut pos = 0;
+        pos = write_str(&mut buf, pos, NAME);
+        pos = write_str(&mut buf, pos, "<");
+        pos = write_short_name(&mut buf, pos, type_name::<R>());
+        pos = write_str(&mut buf, pos, ", ");
+        pos = write_short_name(&mut buf, pos, type_name::<T>());
+        pos = write_str(&mut buf, pos, ", ");
+        pos = write_short_name(&mut buf, pos, type_name::<U>());
+        let _ = write_str(&mut buf, pos, ">");
+        buf
+    };
+    const TEXT: &'static str = str_from_buf(&Self::BUF, Self::LEN);
+}
+
 struct Angle1<R, const NAME: &'static str>(PhantomData<R>);
 impl<R, const NAME: &'static str> Angle1<R, NAME> {
     const LEN: usize = NAME.len() + 1 + short_name_len(type_name::<R>()) + 1;
@@ -237,8 +263,8 @@ impl<R, T> ConstDesc for Send<R, T> {
     const TEXT: &'static str = Angle2::<R, T, "Send">::TEXT;
 }
 
-impl<R, T> ConstDesc for Call<R, T> {
-    const TEXT: &'static str = Angle2::<R, T, "Call">::TEXT;
+impl<R, T, Reply> ConstDesc for Call<R, T, Reply> {
+    const TEXT: &'static str = Angle3::<R, T, Reply, "Call">::TEXT;
 }
 
 impl<R> ConstDesc for SendAny<R> {

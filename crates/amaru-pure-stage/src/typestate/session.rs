@@ -619,7 +619,8 @@ pub trait SessionOps<M, Rem>: Sized {
         Rem: Take<SendEff<Tag, T>, I>,
         M: Send;
 
-    /// Protocol call. Consumes a [`Call<Tag, T>`](super::Call) allowance.
+    /// Protocol call. Consumes a [`Call`](super::Call) allowance. The reply type on that
+    /// allowance is [`IntoRoleCall::Reply`](super::IntoRoleCall::Reply).
     ///
     /// Waits for [`IntoRoleCall::Reply`](super::IntoRoleCall::Reply) or the
     /// deadline from [`IntoRoleCall::into_call`](super::IntoRoleCall::into_call). The wait is the
@@ -634,7 +635,7 @@ pub trait SessionOps<M, Rem>: Sized {
     /// make_states!(Live { Idle; Done });
     /// define_role_tag!(ToPeer);
     /// define_role!(Peer, ToPeer, String);
-    /// on_receive!(Idle, u8 => Call<ToPeer, String> => Done);
+    /// on_receive!(Idle, u8 => Call<ToPeer, String, ()> => Done);
     /// async fn bad<M>(s: Idle, target: &Peer, eff: amaru_pure_stage::Effects<M>)
     /// where
     ///     M: Send,
@@ -646,11 +647,13 @@ pub trait SessionOps<M, Rem>: Sized {
         self,
         target: &Dest,
         msg: T,
-    ) -> impl Future<Output = (CallAdmission<Dest::Reply>, Session<M, <Rem as Take<CallEff<Tag, T>, I>>::Rest>)> + Send
+    ) -> impl Future<
+        Output = (CallAdmission<Dest::Reply>, Session<M, <Rem as Take<CallEff<Tag, T, Dest::Reply>, I>>::Rest>),
+    > + Send
     where
         Tag: RoleTag + 'static,
         Dest: IntoRoleCall<Tag, T> + Clone + Send + 'static,
-        Rem: Take<CallEff<Tag, T>, I>,
+        Rem: Take<CallEff<Tag, T, Dest::Reply>, I>,
         M: Send,
         T: Send + 'static;
 
@@ -795,11 +798,13 @@ impl<M, Rem> SessionOps<M, Rem> for Session<M, Rem> {
         self,
         target: &Dest,
         msg: T,
-    ) -> impl Future<Output = (CallAdmission<Dest::Reply>, Session<M, <Rem as Take<CallEff<Tag, T>, I>>::Rest>)> + Send
+    ) -> impl Future<
+        Output = (CallAdmission<Dest::Reply>, Session<M, <Rem as Take<CallEff<Tag, T, Dest::Reply>, I>>::Rest>),
+    > + Send
     where
         Tag: RoleTag + 'static,
         Dest: IntoRoleCall<Tag, T> + Clone + Send + 'static,
-        Rem: Take<CallEff<Tag, T>, I>,
+        Rem: Take<CallEff<Tag, T, Dest::Reply>, I>,
         M: Send,
         T: Send + 'static,
     {

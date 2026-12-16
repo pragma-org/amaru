@@ -53,8 +53,8 @@ define_role_tag!(pub ToInitiator);
 on_receive!(Idle as ServerIdleIn {
     Pull => { Send<ToMux, WantNext> => Idle }
     RequestRange => {
-        Call<ToInitiator, StartBatch>, Repeat<Call<ToInitiator, Block>>, Call<ToInitiator, BatchDone>, Send<ToMux, WantNext> => Idle
-        | Call<ToInitiator, NoBlocks>, Send<ToMux, WantNext> => Idle
+        Call<ToInitiator, StartBatch, Sent>, Repeat<Call<ToInitiator, Block, Sent>>, Call<ToInitiator, BatchDone, Sent>, Send<ToMux, WantNext> => Idle
+        | Call<ToInitiator, NoBlocks, Sent>, Send<ToMux, WantNext> => Idle
     }
     ClientDone => { Send<ToMux, WantNext> => Done }
 });
@@ -286,12 +286,17 @@ pub mod tests {
         format!("Send<{}, {}>", std::any::type_name::<Tag>(), std::any::type_name::<T>())
     }
 
-    fn call_desc<Tag, T>() -> String {
-        format!("Call<{}, {}>", std::any::type_name::<Tag>(), std::any::type_name::<T>())
+    fn call_desc<Tag, T, Reply>() -> String {
+        format!(
+            "Call<{}, {}, {}>",
+            std::any::type_name::<Tag>(),
+            std::any::type_name::<T>(),
+            std::any::type_name::<Reply>()
+        )
     }
 
-    fn star_call<Tag, T>() -> String {
-        format!("Repeat<{}>", call_desc::<Tag, T>())
+    fn star_call<Tag, T, Reply>() -> String {
+        format!("Repeat<{}>", call_desc::<Tag, T, Reply>())
     }
 
     #[test]
@@ -301,11 +306,11 @@ pub mod tests {
             remaining::<Idle, RequestRange>(),
             format!(
                 "{}, {}, {}, {} => Idle | {}, {} => Idle",
-                call_desc::<ToInitiator, StartBatch>(),
-                star_call::<ToInitiator, Block>(),
-                call_desc::<ToInitiator, BatchDone>(),
+                call_desc::<ToInitiator, StartBatch, Sent>(),
+                star_call::<ToInitiator, Block, Sent>(),
+                call_desc::<ToInitiator, BatchDone, Sent>(),
                 send_desc::<ToMux, WantNext>(),
-                call_desc::<ToInitiator, NoBlocks>(),
+                call_desc::<ToInitiator, NoBlocks, Sent>(),
                 send_desc::<ToMux, WantNext>()
             )
         );
