@@ -14,7 +14,15 @@
 
 mod initiator;
 mod messages;
+mod protocol;
 mod responder;
+
+#[cfg(test)]
+mod spec;
+
+/// Forces the chain-sync initiator typestate to be checked with the library,
+/// before a handler drives it.
+const _: fn() -> amaru_pure_stage::typestate::TypeGraph = protocol::Proto::type_graph;
 
 pub use initiator::{ChainSyncInitiator, ChainSyncInitiatorMsg, InitiatorMessage, InitiatorResult, initiator};
 pub use messages::HeaderContent;
