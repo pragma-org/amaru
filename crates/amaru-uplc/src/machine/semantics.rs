@@ -58,7 +58,7 @@ impl Semantics {
 
     /// Whether a program version can be executed under these ledger semantics.
     /// Deserialization alone does not require the version to be executable.
-    pub fn supports_program_version(&self, version: MachineVersion) -> bool {
+    pub fn supports_program_version(&self, version: MachineVersion<'_>) -> bool {
         match self {
             Self::A | Self::B => version == MachineVersion::V1_0_0,
             Self::C | Self::D | Self::E => matches!(version, MachineVersion::V1_0_0 | MachineVersion::V1_1_0),

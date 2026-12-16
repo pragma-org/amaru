@@ -30,7 +30,7 @@ pub struct SimpleCtx<'a> {
 
 pub struct Ctx<'a> {
     pub arena: &'a Arena,
-    pub machine_version: MachineVersion,
+    pub machine_version: MachineVersion<'a>,
     pub protocol_version: ProtocolVersion,
     pub plutus_version: PlutusVersion,
 }
@@ -234,7 +234,7 @@ impl<'b> Decoder<'b> {
         Ok(ZigZag::unzigzag(&self.big_word()?))
     }
 
-    /// Decode a word of 128 bits size.
+    /// Decode an unbounded natural.
     /// This is byte alignment agnostic.
     /// First we decode the next 8 bits of the buffer.
     /// We take the 7 least significant bits as the 7 least significant bits of

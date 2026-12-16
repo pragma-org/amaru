@@ -35,7 +35,9 @@ where
 {
     let mut encoder = Encoder::default();
 
-    encoder.word(program.version.major).word(program.version.minor).word(program.version.patch);
+    for component in program.version.components() {
+        encoder.big_word(component);
+    }
 
     encode_term(&mut encoder, program.term)?;
 

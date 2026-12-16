@@ -31,7 +31,7 @@ where
     V: Eval<'a>,
 {
     #[error("Program version {0:?} is not available for evaluation")]
-    UnavailableProgramVersion(MachineVersion),
+    UnavailableProgramVersion(MachineVersion<'a>),
     #[error("Explicit error term")]
     ExplicitErrorTerm,
     #[error("Non-function application")]

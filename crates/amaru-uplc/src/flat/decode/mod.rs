@@ -95,10 +95,10 @@ where
 {
     let mut decoder = Decoder::new(bytes);
 
-    let major = decoder.word()?;
-    let minor = decoder.word()?;
-    let patch = decoder.word()?;
-    let machine_version = MachineVersion::new(major, minor, patch);
+    let major = decoder.big_word()?;
+    let minor = decoder.big_word()?;
+    let patch = decoder.big_word()?;
+    let machine_version = MachineVersion::new(arena, major, minor, patch);
 
     let mut ctx = Ctx { arena, machine_version, protocol_version, plutus_version };
 
@@ -534,6 +534,20 @@ mod tests {
 
         let decoded = Arena::new();
         decode::<DeBruijn>(&decoded, &bytes, plutus_version, protocol_version).map(|_| ())
+    }
+
+    #[test_case::test_case("8080808080808080800200004981" ; "major is 2^64")]
+    #[test_case::test_case("01ffffffffffffffffffffffffffffffffffff7f004981" ; "minor is wider than 128 bits")]
+    fn oversized_program_version_components_round_trip(flat: &str) {
+        let bytes = hex::decode(flat).expect("valid hex");
+        let arena = Arena::new();
+
+        let (program, remainder) =
+            decode::<DeBruijn>(&arena, &bytes, PlutusVersion::V3, PROTOCOL_VERSION_10).expect("the program decodes");
+
+        assert_eq!(remainder, 0);
+        assert!(matches!(program.version, MachineVersion::Unknown(_)));
+        assert_eq!(crate::flat::encode::encode(program).expect("the program encodes"), bytes);
     }
 
     /// `maxBoundsByPV` in plutus-ledger-api leaves a `constr`'s arity unbounded below protocol
