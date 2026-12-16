@@ -81,8 +81,9 @@ const KEY_GOVERNANCE_ACTIVITY: &str = "@governance-activity";
 /// Name of the directory containing the live ledger stable database.
 const DIR_LIVE_DB: &str = "live";
 
-/// Dedicated LRU block cache for the live ledger DB (SST indexes + reference inputs, proposals,
-/// and constitutional committee members).
+/// Dedicated LRU block cache for the live ledger DB (reference inputs, proposals, constitutional
+/// committee members, and singletons). SST index blocks live in RocksDB's `TableCache`, bounded
+/// by [`LEDGER_MAX_OPEN_FILES`].
 pub const LEDGER_BLOCK_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Memtable size per write buffer for the live ledger DB.
@@ -1046,6 +1047,17 @@ fn assert_sufficient_snapshots(dir: &Path) -> Result<(), StoreError> {
 }
 
 /// Configure RocksDB options for the live read-write ledger DB.
+///
+/// SST index blocks are deliberately kept outside the LRU block cache
+/// (`cache_index_and_filter_blocks = false`) and held in RocksDB's `TableCache` (bounded by
+/// [`LEDGER_MAX_OPEN_FILES`]):
+///
+/// 1. Point reads using `ReadOptions::fill_cache(false)` (`CachePolicy::Bypass`) also prevent
+///    RocksDB from caching missed index blocks in the block cache, forcing every L1+ lookup to
+///    re-read and decompress the entire SST index block.
+/// 2. RocksDB's default LRU sharding splits a 16 MiB cache into 32 × 512 KiB shards, which is
+///    smaller than a monolithic 64 MiB SST index block (~550–600 KiB uncompressed), causing
+///    immediate eviction even on `fill_cache(true)` reads.
 fn ledger_live_opts(mut opts: Options) -> Options {
     opts.set_prefix_extractor(SliceTransform::create_fixed_prefix(PREFIX_LEN));
     opts.set_write_buffer_size(LEDGER_WRITE_BUFFER_BYTES);
@@ -1055,8 +1067,7 @@ fn ledger_live_opts(mut opts: Options) -> Options {
     let cache = Cache::new_lru_cache(LEDGER_BLOCK_CACHE_BYTES);
     let mut block_opts = BlockBasedOptions::default();
     block_opts.set_block_cache(&cache);
-    block_opts.set_cache_index_and_filter_blocks(true);
-    block_opts.set_pin_l0_filter_and_index_blocks_in_cache(true);
+    block_opts.set_cache_index_and_filter_blocks(false);
     opts.set_block_based_table_factory(&block_opts);
     opts
 }
@@ -1246,9 +1257,10 @@ mod tests {
     use amaru_kernel::PREPROD_ERA_HISTORY;
     use amaru_ledger::store::{OpenErrorKind, Store, StoreError};
     use proptest::test_runner::TestRunner;
+    use rocksdb::{OptimisticTransactionDB, Options};
     use tempfile::TempDir;
 
-    use super::is_rocksdb_lock_error;
+    use super::{is_rocksdb_lock_error, ledger_live_opts, read_opts_no_cache};
     #[cfg(not(target_os = "windows"))]
     use crate::tests::test_read_proposal;
     use crate::{
@@ -1509,18 +1521,25 @@ mod tests {
             crate::rocksdb::ledger::columns::utxo::add(&tx.db, std::iter::once((input, output.clone()))).unwrap();
             tx.commit().unwrap();
             store.db.flush().unwrap();
+            // Compact out of L0 so SST index handling reflects real multi-level L1+ tables.
+            store.db.compact_range::<&[u8], &[u8]>(None, None);
         }
 
         let store = RocksDB::empty(&cfg).unwrap();
-        // First read with `CachePolicy::Bypass` (`fill_cache = false`) loads the SST index block
-        // but not the data block.
+        let usage_before = store.db.property_int_value("rocksdb.block-cache-usage").unwrap().unwrap_or(0);
+
+        // `CachePolicy::Bypass` (`fill_cache = false`) keeps SST index blocks in TableCache
+        // and does not populate the LRU data block cache.
         assert!(store.utxo(&input, CachePolicy::Bypass).unwrap().is_some());
         let usage_after_bypass = store.db.property_int_value("rocksdb.block-cache-usage").unwrap().unwrap_or(0);
+        assert_eq!(usage_after_bypass, usage_before);
+        let table_readers_mem = store.db.property_int_value("rocksdb.estimate-table-readers-mem").unwrap().unwrap_or(0);
+        assert!(table_readers_mem > 0, "expected compacted SST index block to reside in TableCache");
 
         // Repeated `CachePolicy::Bypass` read still does not populate the data block cache.
         assert!(store.utxo(&input, CachePolicy::Bypass).unwrap().is_some());
         let usage_after_second_bypass = store.db.property_int_value("rocksdb.block-cache-usage").unwrap().unwrap_or(0);
-        assert_eq!(usage_after_second_bypass, usage_after_bypass);
+        assert_eq!(usage_after_second_bypass, usage_before);
 
         // Reading with `CachePolicy::Fill` (`fill_cache = true`) inserts the data block into the block cache.
         assert!(store.utxo(&input, CachePolicy::Fill).unwrap().is_some());
