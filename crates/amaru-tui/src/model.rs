@@ -1361,7 +1361,7 @@ mod tests {
 
         model.handle_message(Message::Telemetry(telemetry!(
             ledger::stake_distribution::INITIAL_READY,
-            ledger::stake_distribution::INITIAL_READY::FIELD_EPOCHS => "100",
+            ledger::stake_distribution::INITIAL_READY::FIELD_EPOCH => 100u64,
         )));
 
         assert!(model.is_ready(later));

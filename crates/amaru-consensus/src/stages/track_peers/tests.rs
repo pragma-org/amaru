@@ -14,7 +14,9 @@
 
 use std::{self, slice, time::Duration};
 
-use amaru_kernel::{BlockHeight, Epoch, EraHistory, EraName, HeaderHash, IsHeader, Peer, Point, num::CheckedSub};
+use amaru_kernel::{
+    BlockHeight, Epoch, EraHistory, EraName, Header, HeaderHash, IsHeader, Peer, Point, Slot, num::CheckedSub,
+};
 use amaru_observability::tracing::Level;
 use amaru_ouroboros::ConnectionId;
 use amaru_ouroboros_traits::{Nonces, has_stake_distribution::GetPoolError};
@@ -37,7 +39,7 @@ use crate::{
         track_peers::{
             TrackPeers, TrackPeersMsg,
             test_setup::{
-                SIM_INITIAL_CLOCK_SECS, build_store, build_store_with_nonces, ledger_recheck_schedule_id,
+                SIM_INITIAL_CLOCK_SECS, TestPrep, build_store, build_store_with_nonces, ledger_recheck_schedule_id,
                 make_block_header, new_tip, setup, setup_base, setup_base_through_one_timer,
                 setup_with_ledger_tip_until_sleeping, slot_start_to_header_micros, te_clear_peer_availability,
                 te_clock_suspend, te_get_best_chain_tip, te_get_nonces, te_header_rejected, te_load_header,
@@ -1256,9 +1258,7 @@ fn test_roll_forward_stake_dist_far_ahead_rejects() {
     let (running, _guards, mut logs) =
         setup_base(&prep.rt_handle(), state.clone(), [msg.clone()], build_store(&[]), |running| {
             running.override_external_effect::<ValidateHeaderEffect>(usize::MAX, move |_| {
-                OverrideResult::handled(Err(ValidateHeaderError::Consensus(ConsensusError::GetPoolError(
-                    GetPoolError::StakeDistributionNotAvailable(slot, Some(far_epoch)),
-                ))))
+                stake_distribution_not_available(slot, far_epoch)
             });
         });
 
@@ -1455,18 +1455,8 @@ fn test_pipelined_headers_after_height_defer() {
     let h1 = prep.headers[1].clone();
     let h2 = make_block_header(3, h1.slot().as_u64() + 1, Some(h1.hash()));
 
-    let msg1 = TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg {
-        peer,
-        conn_id: prep.conn_id,
-        handler: prep.handler.clone(),
-        msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(&h1, EraName::Conway), h1.point()),
-    });
-    let msg2 = TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg {
-        peer,
-        conn_id: prep.conn_id,
-        handler: prep.handler.clone(),
-        msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(&h2, EraName::Conway), h2.point()),
-    });
+    let msg1 = prep.roll_forward_from_upstream(&peer, &h1);
+    let msg2 = prep.roll_forward_from_upstream(&peer, &h2);
 
     let mut state = prep.state.clone();
     state.insert_peer(peer, prep.conn_id, parent.point(), h2.point());
@@ -1591,18 +1581,8 @@ fn test_pipelined_headers_after_slot_near_future_defer() {
     let h1 = make_block_header(2, curr_slot + 1, Some(parent.hash()));
     let h2 = make_block_header(3, curr_slot + 2, Some(h1.hash()));
 
-    let msg1 = TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg {
-        peer,
-        conn_id: prep.conn_id,
-        handler: prep.handler.clone(),
-        msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(&h1, EraName::Conway), h1.point()),
-    });
-    let msg2 = TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg {
-        peer,
-        conn_id: prep.conn_id,
-        handler: prep.handler.clone(),
-        msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(&h2, EraName::Conway), h2.point()),
-    });
+    let msg1 = prep.roll_forward_from_upstream(&peer, &h1);
+    let msg2 = prep.roll_forward_from_upstream(&peer, &h2);
 
     let mut state = prep.state.clone();
     state.insert_peer(peer, prep.conn_id, parent.point(), h2.point());
@@ -1651,18 +1631,8 @@ fn test_pipelined_stake_defer_and_wake_sequence() {
     let h1 = prep.headers[1].clone();
     let h2 = make_block_header(3, h1.slot().as_u64() + 1, Some(h1.hash()));
 
-    let msg1 = TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg {
-        peer,
-        conn_id: prep.conn_id,
-        handler: prep.handler.clone(),
-        msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(&h1, EraName::Conway), h1.point()),
-    });
-    let msg2 = TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg {
-        peer,
-        conn_id: prep.conn_id,
-        handler: prep.handler.clone(),
-        msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(&h2, EraName::Conway), h2.point()),
-    });
+    let msg1 = prep.roll_forward_from_upstream(&peer, &h1);
+    let msg2 = prep.roll_forward_from_upstream(&peer, &h2);
     // The published epoch covers the missing target, so the recheck retries validation.
     let published_epoch = prep.start_times.epoch;
 
@@ -1689,9 +1659,7 @@ fn test_pipelined_stake_defer_and_wake_sequence() {
             running.override_external_effect::<ValidateHeaderEffect>(usize::MAX, move |_| {
                 n += 1;
                 if n == 1 {
-                    OverrideResult::handled(Err(ValidateHeaderError::Consensus(ConsensusError::GetPoolError(
-                        GetPoolError::StakeDistributionNotAvailable(slot1, Some(target_epoch)),
-                    ))))
+                    stake_distribution_not_available(slot1, target_epoch)
                 } else {
                     OverrideResult::handled(Ok(Nonces::for_tests()))
                 }
@@ -1807,18 +1775,8 @@ fn test_redeferred_header_keeps_blocking_follow_ups() {
     let h1 = prep.headers[1].clone();
     let h2 = make_block_header(3, h1.slot().as_u64() + 1, Some(h1.hash()));
 
-    let msg1 = TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg {
-        peer,
-        conn_id: prep.conn_id,
-        handler: prep.handler.clone(),
-        msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(&h1, EraName::Conway), h1.point()),
-    });
-    let msg2 = TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg {
-        peer,
-        conn_id: prep.conn_id,
-        handler: prep.handler.clone(),
-        msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(&h2, EraName::Conway), h2.point()),
-    });
+    let msg1 = prep.roll_forward_from_upstream(&peer, &h1);
+    let msg2 = prep.roll_forward_from_upstream(&peer, &h2);
     // The first miss matches the published epoch, so the header is deferred.
     let first_target = prep.start_times.epoch.checked_sub(Epoch::ONE).unwrap();
     // The published epoch covers the first miss. Recheck retries, and the header now needs the
@@ -1843,9 +1801,7 @@ fn test_redeferred_header_keeps_blocking_follow_ups() {
             running.override_external_effect::<ValidateHeaderEffect>(usize::MAX, move |_| {
                 n += 1;
                 let target = if n == 1 { first_target } else { second_target };
-                OverrideResult::handled(Err(ValidateHeaderError::Consensus(ConsensusError::GetPoolError(
-                    GetPoolError::StakeDistributionNotAvailable(slot1, Some(target)),
-                ))))
+                stake_distribution_not_available(slot1, target)
             });
         },
     );
@@ -1880,4 +1836,24 @@ fn test_redeferred_header_keeps_blocking_follow_ups() {
         ],
     );
     assert_trace_does_not_contain(&running, &[tm_send("tp-1", "peer_selection", PeerSelectionMsg::adversarial(peer))]);
+}
+
+// HELPERS
+
+/// Answer a header validation with a missing stake distribution: the one of `epoch`, for a header at `slot`.
+fn stake_distribution_not_available(slot: Slot, epoch: Epoch) -> OverrideResult<ValidateHeaderEffect> {
+    OverrideResult::handled(Err(ValidateHeaderError::Consensus(ConsensusError::GetPoolError(
+        GetPoolError::StakeDistributionNotAvailable(slot, Some(epoch)),
+    ))))
+}
+
+impl TestPrep {
+    fn roll_forward_from_upstream(&self, peer: &Peer, header: &Header) -> TrackPeersMsg {
+        TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg {
+            peer: *peer,
+            conn_id: self.conn_id,
+            handler: self.handler.clone(),
+            msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(header, EraName::Conway), header.point()),
+        })
+    }
 }

@@ -189,7 +189,7 @@ impl BlockValidator {
                     *worker_phase.lock() = LedgerThreadPhase::WaitingForRequests;
                 }
                 *worker_phase.lock() = LedgerThreadPhase::JoiningRewards;
-                ledger.state.shutdown_rewards();
+                ledger.state.cancel_tasks();
                 *worker_phase.lock() = LedgerThreadPhase::ReleasingStores;
             });
         })?;
