@@ -261,7 +261,7 @@ fn detect_plutus_version(file_name: &str) -> PlutusVersion {
 
 // See also: https://cardano.org/hardforks/
 fn infer_protocol_version(epoch: Epoch) -> ProtocolVersion {
-    if epoch >= Epoch::from(644) {
+    if epoch == Epoch::from(0) || epoch >= Epoch::from(644) {
         PROTOCOL_VERSION_11
     } else if epoch >= Epoch::from(537) {
         PROTOCOL_VERSION_10

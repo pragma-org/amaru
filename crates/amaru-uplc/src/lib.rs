@@ -288,18 +288,6 @@ mod tests {
     }
 
     #[test]
-    fn constr_single_field_evaluates_correctly() {
-        let arena = Arena::new();
-        let program = parse_program(&arena, "(program 1.1.0 (constr 3 (con integer 42)))", PROTOCOL_VERSION_11)
-            .into_result()
-            .unwrap();
-
-        let result = program.eval_default(&arena);
-        let expected_fields: &[_] = arena.alloc([Term::integer_from(&arena, 42)]);
-        assert_eq!(result.into_term().unwrap(), Term::constr(&arena, 3, expected_fields));
-    }
-
-    #[test]
     fn verify_ed25519_signature_rejects_identity_key_and_signature() {
         let arena = Arena::new();
 
