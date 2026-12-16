@@ -148,7 +148,7 @@ fn encode_constant<'a>(e: &mut Encoder, constant: &'a Constant<'a>) -> Result<()
 
             e.list_with(&type_encodings, encode_constant_tag)?;
 
-            encode_constant_list(e, list)?;
+            encode_protolist(e, list)?;
         }
         Constant::ProtoArray(typ, array) => {
             let mut type_encodings = vec![tag::PROTO_ARRAY_ONE, tag::PROTO_ARRAY_TWO];
@@ -243,7 +243,7 @@ fn encode_constant_value(e: &mut Encoder, x: &&Constant<'_>) -> Result<(), FlatE
             e.bool(*b);
         }
         Constant::ProtoList(_, list) => {
-            encode_constant_list(e, list)?;
+            encode_protolist(e, list)?;
         }
         Constant::ProtoArray(_, array) => {
             e.list_with(array, encode_constant_value)?;
@@ -267,7 +267,7 @@ fn encode_constant_value(e: &mut Encoder, x: &&Constant<'_>) -> Result<(), FlatE
     Ok(())
 }
 
-fn encode_constant_list(e: &mut Encoder, list: &ProtoList<'_>) -> Result<(), FlatEncodeError> {
+fn encode_protolist(e: &mut Encoder, list: &ProtoList<'_>) -> Result<(), FlatEncodeError> {
     match *list {
         ProtoList::Generic(items) => {
             for constant in items.iter() {
