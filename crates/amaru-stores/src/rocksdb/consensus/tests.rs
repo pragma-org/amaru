@@ -126,20 +126,22 @@ fn load_header_panics_when_blob_is_stored_under_the_wrong_hash() {
 }
 
 #[test]
-fn block_reads_return_stored_bytes_without_validation() {
+fn block_reads_reject_corruption_but_diagnostic_scans_return_stored_bytes() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
     with_db(|store| {
         let block = encoded(&make_header(1, 0, None));
         let other_hash = make_header(2, 1, None).hash();
         store.store_block(&other_hash, &block.raw).unwrap();
-        assert_eq!(store.load_block(&other_hash).unwrap(), Some(block.raw.clone()));
-        assert_eq!(store.snapshot().load_block(&other_hash).unwrap(), Some(block.raw.clone()));
+        assert!(catch_unwind(AssertUnwindSafe(|| store.load_block(&other_hash))).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| store.snapshot().load_block(&other_hash))).is_err());
         assert_eq!(store.load_blocks().collect::<Vec<_>>(), [(other_hash, block.raw.clone())]);
 
         let mut bytes = block.raw.to_vec();
         *bytes.last_mut().unwrap() ^= 0xff;
         let raw = RawBlock::from(bytes.as_slice());
         store.store_block(&block.header.hash(), &raw).unwrap();
-        assert_eq!(store.load_block(&block.header.hash()).unwrap(), Some(raw));
+        assert!(catch_unwind(AssertUnwindSafe(|| store.load_block(&block.header.hash()))).is_err());
     })
 }
 

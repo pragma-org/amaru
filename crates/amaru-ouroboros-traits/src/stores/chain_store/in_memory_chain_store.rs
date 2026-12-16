@@ -22,7 +22,8 @@ use amaru_kernel::{
 };
 
 use crate::{
-    DiagnosticChainStore, FullChainStore, Nonces, OpcertSequenceNumbers, StoreError, header_addressed_by,
+    DiagnosticChainStore, FullChainStore, Nonces, OpcertSequenceNumbers, StoreError, block_addressed_by,
+    header_addressed_by,
     stores::chain_store::{BaseReadChainStore, ReadChainStore, WriteChainStore},
 };
 
@@ -129,8 +130,8 @@ impl BaseReadChainStore for InMemoryChainStore {
 
     #[expect(clippy::unwrap_used)]
     fn load_block(&self, hash: &HeaderHash) -> Result<Option<RawBlock>, StoreError> {
-        let inner = self.inner.lock().unwrap();
-        Ok(inner.blocks.get(hash).cloned())
+        let block = self.inner.lock().unwrap().blocks.get(hash).cloned();
+        Ok(block.map(|block| block_addressed_by(block, hash)))
     }
 
     #[expect(clippy::unwrap_used)]
@@ -346,7 +347,7 @@ impl BaseReadChainStore for InMemConsensusSnapshot {
     }
 
     fn load_block(&self, hash: &HeaderHash) -> Result<Option<RawBlock>, StoreError> {
-        Ok(self.blocks.get(hash).cloned())
+        Ok(self.blocks.get(hash).cloned().map(|block| block_addressed_by(block, hash)))
     }
 
     fn has_block(&self, hash: &HeaderHash) -> Result<bool, StoreError> {

@@ -63,8 +63,8 @@ pub trait BaseReadChainStore: Send + Sync {
     /// `Point`, if it exists.
     fn next_best_chain(&self, point: &Point) -> Option<Point>;
 
-    /// Load stored block bytes without decoding or checking their integrity.
-    /// Use [`crate::decode_block_addressed_by`] to check the header and body hashes when decoding for the ledger.
+    /// Check the header hash before returning the original bytes. Regular blocks also get a body
+    /// hash check. Archive-only bodies are trusted from the verified import.
     fn load_block(&self, hash: &HeaderHash) -> Result<Option<RawBlock>, StoreError>;
 
     fn has_block(&self, hash: &HeaderHash) -> Result<bool, StoreError>;

@@ -16,9 +16,9 @@ use std::collections::BTreeMap;
 
 use amaru_kernel::{
     Hash, Header, HeaderContent, HeaderHash, IsHeader, NetworkPoint, NetworkTip, Point, PoolId, RawBlock, Slot,
-    from_cbor, size, size::HEADER,
+    cardano::raw_block::hash_header, from_cbor, size, size::HEADER,
 };
-use amaru_ouroboros_traits::{BaseReadChainStore, Nonces, StoreError, header_addressed_by};
+use amaru_ouroboros_traits::{BaseReadChainStore, Nonces, StoreError, block_addressed_by, header_addressed_by};
 use rocksdb::{DBPinnableSlice, Direction, IteratorMode, PrefixRange, ReadOptions};
 
 use crate::rocksdb::consensus::{
@@ -162,7 +162,15 @@ where
     }
 
     fn load_block(&self, hash: &HeaderHash) -> Result<Option<RawBlock>, StoreError> {
-        Ok(self.pinned_block(hash)?.map(|bytes| bytes.as_ref().into()))
+        let Some(bytes) = self.pinned_block(hash)? else { return Ok(None) };
+        // The bootstrap block has both archive metadata and a consensus header.
+        if self.read_block_metadata(hash)?.is_some()
+            && self.db.get_pinned(&[&HEADER_PREFIX[..], &hash[..]].concat(), ReadOptions::default())?.is_none()
+        {
+            historical_header_addressed_by(&bytes, hash)?;
+            return Ok(Some(bytes.as_ref().into()));
+        }
+        Ok(Some(block_addressed_by(bytes.as_ref().into(), hash)))
     }
 
     fn has_block(&self, hash: &HeaderHash) -> Result<bool, StoreError> {
@@ -295,7 +303,7 @@ impl<T: DbOps + Send + Sync> RocksDBStore<T> {
             .pinned_block(&point.hash())?
             .ok_or_else(|| StoreError::ReadError { error: format!("missing historical block {point}") })?;
         let read_error = |error: amaru_kernel::cbor::decode::Error| StoreError::ReadError { error: error.to_string() };
-        let header = HeaderContent::from_block(&bytes).map_err(read_error)?;
+        let header = historical_header_addressed_by(&bytes, &point.hash())?;
         Ok((point.with_height(header.block_height().map_err(read_error)?), header))
     }
 
@@ -311,6 +319,18 @@ impl<T: DbOps + Send + Sync> RocksDBStore<T> {
             })
             .transpose()
     }
+}
+
+fn historical_header_addressed_by(bytes: &[u8], hash: &HeaderHash) -> Result<HeaderContent, StoreError> {
+    let header = HeaderContent::from_block(bytes)
+        .map_err(|error| StoreError::ReadError { error: format!("invalid historical block {hash}: {error}") })?;
+    let actual = hash_header(&header.cbor, header.byron_prefix.map(|(tag, _)| tag));
+    if actual != *hash {
+        return Err(StoreError::ReadError {
+            error: format!("chain-store integrity failure: historical block at {hash} has header hash {actual}"),
+        });
+    }
+    Ok(header)
 }
 
 /// Decode a slot || header_hash key used to store the opcert sequence numbers
