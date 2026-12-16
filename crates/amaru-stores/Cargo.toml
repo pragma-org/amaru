@@ -21,6 +21,11 @@ name = "state"
 path = "tests/lib.rs"
 required-features = ["rocksdb"]
 
+[[bench]]
+name = "rocksdb_lookups"
+harness = false
+required-features = ["rocksdb"]
+
 [dependencies]
 # External dependencies ───────────────────────────────────────────────────────┐
 anyhow.workspace = true
@@ -45,6 +50,7 @@ rocksdb = { workspace = true, optional = true, features = ["jemalloc"] }
 
 [dev-dependencies]
 # External dependencies ───────────────────────────────────────────────────────┐
+divan.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 

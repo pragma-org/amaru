@@ -21,7 +21,8 @@ use crate::rocksdb::{RocksDbConfig, is_rocksdb_lock_error};
 
 pub(crate) const CONSENSUS_PREFIX_LEN: usize = 5;
 
-/// Dedicated LRU block cache for the live chain DB (recent headers, tip blocks, and SST indexes).
+/// Dedicated LRU block cache for the live chain DB (recent headers and tip blocks). SST index
+/// blocks live in RocksDB's `TableCache`, bounded by [`CHAIN_MAX_OPEN_FILES`].
 pub const CHAIN_BLOCK_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Memtable size per write buffer for the live chain DB.
@@ -57,6 +58,12 @@ pub(crate) const NONCES_PREFIX: [u8; CONSENSUS_PREFIX_LEN] = *b"nonce";
 pub(crate) const OPCERT_PREFIX: [u8; CONSENSUS_PREFIX_LEN] = *b"ocert";
 
 /// Configure RocksDB options for the live read-write chain DB.
+///
+/// SST index blocks are kept outside the LRU block cache (`cache_index_and_filter_blocks = false`)
+/// and held in RocksDB's `TableCache` (bounded by [`CHAIN_MAX_OPEN_FILES`]): RocksDB's default LRU
+/// sharding splits a 32 MiB cache into 64 × 512 KiB shards, which is smaller than a monolithic
+/// 64 MiB SST index block (~540 KiB uncompressed) and would otherwise evict index blocks
+/// immediately after every lookup.
 pub(crate) fn chain_live_opts(config: &RocksDbConfig) -> Options {
     let mut opts: Options = config.into();
     opts.set_prefix_extractor(rocksdb::SliceTransform::create_fixed_prefix(CONSENSUS_PREFIX_LEN));
@@ -67,8 +74,7 @@ pub(crate) fn chain_live_opts(config: &RocksDbConfig) -> Options {
     let cache = Cache::new_lru_cache(CHAIN_BLOCK_CACHE_BYTES);
     let mut block_opts = BlockBasedOptions::default();
     block_opts.set_block_cache(&cache);
-    block_opts.set_cache_index_and_filter_blocks(true);
-    block_opts.set_pin_l0_filter_and_index_blocks_in_cache(true);
+    block_opts.set_cache_index_and_filter_blocks(false);
     opts.set_block_based_table_factory(&block_opts);
     opts
 }

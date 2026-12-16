@@ -17,8 +17,7 @@ Previously, every RocksDB instance was opened with library defaults:
 
 - `64 MiB × 2` memtables,
 - a `32 MiB` block cache per instance (including read-only snapshots),
-- `max_open_files = -1` (unlimited, sometimes causing _too many open files_ errors on the OS and forcing a ulimit increase),
-- `cache_index_and_filter_blocks = false` (leaving SST index/filter blocks unaccounted outside the block cache),
+- `max_open_files = -1` (unlimited, leaving SST handles and `TableCache`-resident index blocks unbounded and sometimes causing _too many open files_ errors on the OS),
 - and `fill_cache = true` on EVERY read and scan.
 
 This had three main drawbacks for a node designed to remain resilient under adversarial workloads within a 2 GiB RAM budget:
@@ -40,8 +39,7 @@ Configure RocksDB explicitly per workload using fixed, internal defaults (not us
 | `write_buffer_size` | `16 MiB` | n/a (read-only) | `16 MiB` | n/a (read-only) |
 | `max_write_buffer_number` | `2` (current RocksDB's default) | n/a (read-only) | `2` (current RocksDB's default) | n/a (read-only) |
 | Block cache | Dedicated `16 MiB` LRU | Disabled (`disable_cache`) | Dedicated `32 MiB` LRU | Disabled (`disable_cache`) |
-| `cache_index_and_filter_blocks` | `true` | n/a | `true` | n/a |
-| `pin_l0_filter_and_index_blocks_in_cache` | `true` | n/a | `true` | n/a |
+| `cache_index_and_filter_blocks` | `false` (TableCache, bounded by `max_open_files`) | n/a | `false` (TableCache, bounded by `max_open_files`) | n/a |
 | `max_open_files` | `256` | `64` | `256` | `64` |
 | Prefix scan readahead | `256 KiB` | `256 KiB` | n/a | n/a |
 | Default `fill_cache` | `false` (selective opt-in) | `false` | `true` (`false` on scans) | `false` |
@@ -53,11 +51,17 @@ Configure RocksDB explicitly per workload using fixed, internal defaults (not us
 Bounds worst-case memtable memory to `32 MiB` per writable DB (`64 MiB` combined vs. `256 MiB` previously) while retaining one immutable buffer of overlap so foreground writes do not stall while an L0 flush is in flight. Smaller memtables flush more often during bulk sync, which trades slightly more L0 compaction for shorter flush pauses, smaller WAL files, and faster crash recovery. Steady-state block production (~1 block / 20 s) is far below the stall threshold.
 
 
-#### Isolated LRU block caches with bounded index blocks
+#### Isolated LRU block caches with `TableCache`-resident index blocks
 
-Enabling `cache_index_and_filter_blocks` moves SST index and filter blocks into the fixed-size LRU budget instead of letting them grow unboundedly in RocksDB's `TableCache`, while `pin_l0_filter_and_index_blocks_in_cache` keeps recent L0 SST indexes hot.
+Data blocks use dedicated, fixed-size LRU caches:
 - `chain.db` keeps a `32 MiB` LRU because recent headers and block bodies are queried repeatedly by downstream peers.
 - `ledger.db` uses a smaller `16 MiB` LRU reserved strictly for high-reuse or economically bounded data (below).
+
+SST index blocks are deliberately kept **outside** the LRU block cache (`cache_index_and_filter_blocks = false`), residing instead in RocksDB's `TableCache` (bounded by `max_open_files = 256`, costing ~13 MiB on mainnet `ledger.db` and ~10–20 MiB on `chain.db`). Routing monolithic binary-search SST index blocks through the block cache causes two severe regressions in RocksDB:
+1. **`fill_cache(false)` also prevents caching index blocks**: in RocksDB's `BlockBasedTable::MaybeReadBlockAndLoadToCache`, cache insertion on a miss is gated on `ReadOptions::fill_cache` for all block types including `BlockType::kIndex`. With `CachePolicy::Bypass` on `ledger.db`, every L1+ point lookup misses and re-reads/decompresses the entire monolithic SST index block (~400–600 KiB), causing 20×–65× lookup latency regressions and ~100× read amplification.
+2. **LRU shard capacity is smaller than a 64 MiB SST index block**: RocksDB's default LRU cache sharding (`min_shard_size = 512 KiB`) partitions a 16 MiB cache into 32 × 512 KiB shards and a 32 MiB cache into 64 × 512 KiB shards. A full 64 MiB SST's uncompressed monolithic index block (~540–600 KiB) exceeds 512 KiB and is evicted immediately upon handle release even on `fill_cache(true)` reads, affecting both `ledger.db` and `chain.db` (~15× slower lookups).
+
+Keeping `cache_index_and_filter_blocks = false` eliminates both failure modes while `max_open_files = 256` bounds open SST readers and index memory.
 
 #### Cacheless read-only snapshots (`disable_cache`)
 
