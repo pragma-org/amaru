@@ -318,12 +318,12 @@ where
 
                 self.spend_budget(budget)?;
 
-                let ProtoList::Data(fields) = *fields else {
-                    return Err(MachineError::type_mismatch(Type::Data, runtime.args[1].unwrap_constant()?));
-                };
                 if *typ != Type::Data {
                     return Err(MachineError::type_mismatch(Type::Data, runtime.args[1].unwrap_constant()?));
                 }
+                let Some(fields) = fields.try_into_data_list(self.arena) else {
+                    return Err(MachineError::type_mismatch(Type::Data, runtime.args[1].unwrap_constant()?));
+                };
 
                 // NOTE:
                 // From pv11, Haskell requires the tag to fit in a Word64, so a tag outside
@@ -334,7 +334,7 @@ where
                 // We fail those too, which diverges from Haskell only if a historical pv10 transaction builds such a tag and still succeeds.
                 // No such transaction has been seen, but one could, in theory, exist on a private network.
                 let tag = u64::try_from(tag).map_err(|_| MachineError::constr_tag_out_of_bounds(tag))?;
-                let data = PlutusData::constr_from_list(self.arena, tag, *fields);
+                let data = PlutusData::constr_from_list(self.arena, tag, fields);
 
                 let constant = Constant::data(self.arena, data);
 
@@ -618,11 +618,11 @@ where
                 if *typ != Type::Data {
                     return Err(MachineError::type_mismatch(Type::Data, runtime.args[0].unwrap_constant()?));
                 }
-                let ProtoList::Data(fields) = *fields else {
+                let Some(fields) = fields.try_into_data_list(self.arena) else {
                     return Err(MachineError::type_mismatch(Type::Data, runtime.args[0].unwrap_constant()?));
                 };
 
-                let value = PlutusData::list_from_list(self.arena, *fields).constant(self.arena).value(self.arena);
+                let value = PlutusData::list_from_list(self.arena, fields).constant(self.arena).value(self.arena);
 
                 Ok(value)
             }
@@ -635,18 +635,18 @@ where
                         runtime.args[0].unwrap_constant()?,
                     ));
                 }
-                let ProtoList::DataPairs(pairs) = *list else {
+                let budget = self.costs.builtin_costs.get_cost(DefaultFunction::MapData, &[(&ListLength(list)).into()]);
+
+                self.spend_budget(budget)?;
+
+                let Some(pairs) = list.try_into_data_map(self.arena) else {
                     return Err(MachineError::type_mismatch(
                         Type::List(Type::pair(self.arena, Type::data(self.arena), Type::data(self.arena))),
                         runtime.args[0].unwrap_constant()?,
                     ));
                 };
 
-                let budget = self.costs.builtin_costs.get_cost(DefaultFunction::MapData, &[(&ListLength(list)).into()]);
-
-                self.spend_budget(budget)?;
-
-                let value = PlutusData::map_from_list(self.arena, *pairs).constant(self.arena).value(self.arena);
+                let value = PlutusData::map_from_list(self.arena, pairs).constant(self.arena).value(self.arena);
 
                 Ok(value)
             }
@@ -966,7 +966,7 @@ where
                     &Type::Integer,
                     &Type::List(&Type::Data),
                     Constant::integer_from(self.arena, *tag as i128),
-                    Constant::proto_list_from(self.arena, &Type::Data, ProtoList::Data(fields)),
+                    Constant::proto_list_from(self.arena, &Type::Data, ProtoList::from_data_list(fields)),
                 );
 
                 let value = Value::con(self.arena, constant);
@@ -993,7 +993,7 @@ where
 
                 self.spend_budget(budget)?;
 
-                let constant = Constant::proto_list_from(self.arena, &Type::Data, ProtoList::Data(list));
+                let constant = Constant::proto_list_from(self.arena, &Type::Data, ProtoList::from_data_list(list));
 
                 let value = Value::con(self.arena, constant);
 
@@ -1010,7 +1010,7 @@ where
                 let constant = Constant::proto_list_from(
                     self.arena,
                     &Type::Pair(&Type::Data, &Type::Data),
-                    ProtoList::DataPairs(map),
+                    ProtoList::from_data_map(map),
                 );
 
                 let value = Value::con(self.arena, constant);

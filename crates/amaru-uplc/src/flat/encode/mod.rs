@@ -22,7 +22,7 @@ use stacksafe::stacksafe;
 use super::tag;
 use crate::{
     binder::Binder,
-    constant::{Constant, ProtoList},
+    constant::{Constant, ProtoList, ProtoListRepr},
     ledger_value::LedgerValue,
     program::Program,
     term::Term,
@@ -268,20 +268,20 @@ fn encode_constant_value(e: &mut Encoder, x: &&Constant<'_>) -> Result<(), FlatE
 }
 
 fn encode_protolist(e: &mut Encoder, list: &ProtoList<'_>) -> Result<(), FlatEncodeError> {
-    match *list {
-        ProtoList::Generic(items) => {
+    match list.repr() {
+        ProtoListRepr::Generic(items) => {
             for constant in items.iter() {
                 e.one();
                 encode_constant_value(e, &constant)?;
             }
         }
-        ProtoList::Data(items) => {
+        ProtoListRepr::Data(items) => {
             for data in items.iter() {
                 e.one();
                 encode_data_constant(e, data)?;
             }
         }
-        ProtoList::DataPairs(pairs) => {
+        ProtoListRepr::DataPairs(pairs) => {
             for (key, value) in pairs.iter() {
                 e.one();
                 encode_data_constant(e, key)?;

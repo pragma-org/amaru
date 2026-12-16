@@ -19,7 +19,10 @@ use crate::{
 };
 
 mod list;
-pub use list::{List, ListIter, ProtoList, ProtoListIter};
+mod proto_list;
+pub use list::{List, ListIter};
+pub(crate) use proto_list::ProtoListRepr;
+pub use proto_list::{ProtoList, ProtoListIter};
 
 #[derive(Debug, PartialEq)]
 pub enum Constant<'a> {
@@ -79,11 +82,11 @@ impl<'a> Constant<'a> {
         arena.alloc(Constant::ProtoList(inner, ProtoList::from_constants(arena, inner, values)))
     }
 
-    pub fn proto_list_from(arena: &'a Arena, inner: &'a Type<'a>, values: ProtoList<'a>) -> &'a Constant<'a> {
+    pub(crate) fn proto_list_from(arena: &'a Arena, inner: &'a Type<'a>, values: ProtoList<'a>) -> &'a Constant<'a> {
         arena.alloc(Constant::ProtoList(inner, values))
     }
 
-    pub fn proto_list_cons(
+    pub(crate) fn proto_list_cons(
         arena: &'a Arena,
         inner: &'a Type<'a>,
         head: &'a Constant<'a>,
