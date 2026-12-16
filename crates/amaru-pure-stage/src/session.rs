@@ -19,6 +19,10 @@
 //! orients that table for one [`Agency`]. Handler [`project`] hides configured
 //! plumbing roles, timers, and local roles, unfolding remainder sequences onto a [`Cfsm`].
 //!
+//! [`crate::network::project_network`] is a separate projector. It keeps peer-visible
+//! sends and receives and collapses internal transitions. [`ProjectionConfig`] and
+//! [`project`] are unchanged.
+//!
 //! Typestate remainder *use* lives in [`crate::typestate`].
 
 #![expect(clippy::panic, clippy::unwrap_used)]
@@ -62,6 +66,12 @@ impl std::fmt::Display for Agency {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Vertex(u32);
 
+impl Vertex {
+    pub(crate) const fn from_index(index: u32) -> Self {
+        Self(index)
+    }
+}
+
 impl Display for Vertex {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "v{}", self.0)
@@ -99,11 +109,11 @@ pub struct Label {
 }
 
 impl Label {
-    fn send(message: &'static str) -> Self {
+    pub(crate) fn send(message: &'static str) -> Self {
         Self { direction: Direction::Send, message }
     }
 
-    fn recv(message: &'static str) -> Self {
+    pub(crate) fn recv(message: &'static str) -> Self {
         Self { direction: Direction::Recv, message }
     }
 }
@@ -141,6 +151,18 @@ impl PartialEq for Cfsm {
 impl Eq for Cfsm {}
 
 impl Cfsm {
+    pub(crate) fn from_parts(
+        states: BTreeSet<Vertex>,
+        initial: Vertex,
+        agency: BTreeMap<Vertex, Agency>,
+        transitions: BTreeMap<Vertex, BTreeMap<Label, Vertex>>,
+        names: BTreeMap<Vertex, StateName>,
+    ) -> Self {
+        let mut cfsm = Self { states, initial, terminal: BTreeSet::new(), agency, transitions, names };
+        cfsm.recompute_terminal();
+        cfsm
+    }
+
     /// Panic unless the two machines are the same deterministic automaton.
     ///
     /// Edge labels, agency, and terminal-ness must match. State names are not

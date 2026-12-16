@@ -41,6 +41,7 @@ mod types;
 
 #[macro_use]
 mod session_macros;
+pub mod network;
 pub mod session;
 pub mod simulation;
 pub mod typestate;
@@ -50,6 +51,7 @@ pub use effect::{
     CallAdmission, CallNotAdmitted, CallTimeout, Effect, Effects, ExternalEffect, ExternalEffectAPI, ScheduleIds,
     StageResponse, TrySend, UnknownExternalEffect,
 };
+pub use network::{NetworkProjectError, NetworkProjection, project_network};
 pub use output::OutputEffect;
 pub use receiver::Receiver;
 pub use resources::{Resources, WeakResources};

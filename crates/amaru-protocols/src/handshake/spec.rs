@@ -15,6 +15,7 @@
 use std::collections::BTreeSet;
 
 use amaru_pure_stage::{
+    network::{NetworkProjectError, NetworkProjection, project_network},
     session::{Agency, ProjectionConfig, assert_projects},
     session_spec,
     typestate::{RoleTag, labels},
@@ -71,6 +72,46 @@ fn responder_projection() -> ProjectionConfig {
         local_inputs: labels([Reply::LABEL]),
         driven: false,
     }
+}
+
+fn wire_messages() -> BTreeSet<&'static str> {
+    labels([Accept::LABEL, Refuse::LABEL, QueryReply::LABEL, Propose::LABEL])
+}
+
+#[test]
+fn network_projection_matches_the_initiator() {
+    let got = project_network(
+        &initiator::Proto::type_graph(),
+        &NetworkProjection {
+            role: Agency::Initiator,
+            wire_messages: wire_messages(),
+            targets: BTreeSet::from([ToPeer::NAME]),
+        },
+    )
+    .unwrap();
+    got.assert_structurally_eq(&session_spec().project(Agency::Initiator));
+}
+
+#[test]
+fn network_projection_rejects_responder_entry() {
+    let err = project_network(
+        &responder::Proto::type_graph(),
+        &NetworkProjection {
+            role: Agency::Responder,
+            wire_messages: wire_messages(),
+            targets: BTreeSet::from([ToPeer::NAME]),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        NetworkProjectError::IncomingChanged {
+            left: "Init",
+            right: "StPropose",
+            left_messages: BTreeSet::new(),
+            right_messages: BTreeSet::from(["Propose"]),
+        }
+    );
 }
 
 #[test]
