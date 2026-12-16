@@ -58,9 +58,6 @@ impl<'a, T: IntoMachineSize> From<&'a T> for CostArgument<'a> {
 // Type Modifiers
 // -------------------------------------------------------------------------------------------------
 
-/// Indicates that data is measured by its number of nodes rather than by its usual data size.
-pub struct DataNodeCount<'a>(pub &'a PlutusData<'a>);
-
 /// Indicates that a list or array is measured by its length rather than by the size of its elements.
 pub struct ListLength<'a, T: ?Sized>(pub &'a T);
 
@@ -210,7 +207,7 @@ impl<'a> DataWalker<'a> {
         Some(weight)
     }
 
-    /// Advance by one node for `DataNodeCount` costing.
+    /// Advance by one node for node-count costing.
     pub(crate) fn step_node_count(&mut self) -> Option<i64> {
         self.next_node().map(|_| 1)
     }
@@ -328,17 +325,6 @@ impl<T> IntoMachineSize for ListLength<'_, [T]> {
 impl IntoMachineSize for ListLength<'_, ProtoList<'_>> {
     fn size(&self) -> i64 {
         self.0.len() as i64
-    }
-}
-
-impl IntoMachineSize for DataNodeCount<'_> {
-    fn size(&self) -> i64 {
-        let mut total = 0i64;
-        let mut walker = DataWalker::new(self.0);
-        while let Some(count) = walker.step_node_count() {
-            total = total.saturating_add(count);
-        }
-        total
     }
 }
 

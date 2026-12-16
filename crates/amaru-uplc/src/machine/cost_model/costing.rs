@@ -295,8 +295,11 @@ impl EqualsDataCosting {
             return ExBudget::new(self.mem, self.cpu.intercept);
         }
 
-        let max_min_size =
-            if self.cpu.slope > 0 { (remaining.cpu - self.cpu.intercept) / self.cpu.slope } else { i64::MAX };
+        let max_min_size = if self.cpu.slope > 0 {
+            remaining.cpu.saturating_sub(self.cpu.intercept) / self.cpu.slope
+        } else {
+            i64::MAX
+        };
 
         let mut left = DataWalker::new(d1);
         let mut right = DataWalker::new(d2);
@@ -345,8 +348,16 @@ impl SerialiseDataCosting {
             return ExBudget::new(self.mem.intercept, self.cpu.intercept);
         }
 
-        let max_mem = if self.mem.slope > 0 { (remaining.mem - self.mem.intercept) / self.mem.slope } else { i64::MAX };
-        let max_cpu = if self.cpu.slope > 0 { (remaining.cpu - self.cpu.intercept) / self.cpu.slope } else { i64::MAX };
+        let max_mem = if self.mem.slope > 0 {
+            remaining.mem.saturating_sub(self.mem.intercept) / self.mem.slope
+        } else {
+            i64::MAX
+        };
+        let max_cpu = if self.cpu.slope > 0 {
+            remaining.cpu.saturating_sub(self.cpu.intercept) / self.cpu.slope
+        } else {
+            i64::MAX
+        };
         let max_size = max_mem.min(max_cpu);
 
         let mut acc = 0i64;
@@ -362,7 +373,7 @@ impl SerialiseDataCosting {
     }
 }
 
-/// Typed costing model for `UnValueData` (`mem`: linear, `cpu`: quadratic in `DataNodeCount(data)`).
+/// Typed costing model for `UnValueData` (`mem`: linear, `cpu`: quadratic in the node count of `data`).
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub struct UnValueDataCosting {
     pub mem: LinearSize,
@@ -461,7 +472,7 @@ mod tests {
 
     use test_case::test_case;
 
-    use super::{Cost, LinearSize, ThreeArguments};
+    use super::{Cost, EqualsDataCosting, LinearSize, MinSize, SerialiseDataCosting, ThreeArguments};
     use crate::{
         arena::Arena,
         data::PlutusData,
@@ -587,6 +598,21 @@ mod tests {
         let uv_inc = costs.un_value_data.cost_budgeted(data, uv_tight);
         assert!(uv_inc.cpu > uv_tight.cpu, "must still exceed remaining budget");
         assert!(uv_inc.cpu < uv_naive.cpu, "expected early abort ({uv_inc:?} vs naive {uv_naive:?})");
+    }
+
+    #[test]
+    fn budgeted_data_costing_handles_negative_intercept_at_max_budget() {
+        let arena = Arena::new();
+        let data = PlutusData::integer_from(&arena, 1);
+
+        let eq = EqualsDataCosting { mem: 1, cpu: MinSize { intercept: -100, slope: 10 } };
+        assert_eq!(eq.cost_budgeted(data, data, ExBudget::max()), eq.cost_for_sizes(data.size(), data.size()));
+
+        let ser = SerialiseDataCosting {
+            mem: LinearSize { intercept: -10, slope: 2 },
+            cpu: LinearSize { intercept: -100, slope: 10 },
+        };
+        assert_eq!(ser.cost_budgeted(data, ExBudget::max()), ser.cost_for_size(data.size()));
     }
 
     struct CountedMachineSize<'a> {
