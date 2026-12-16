@@ -76,63 +76,17 @@ impl Cost for TwoArguments {
     fn cost(&self, args: &[CostArgument<'_>]) -> i64 {
         match self {
             TwoArguments::Constant(c) => *c,
-            TwoArguments::LinearInX(l) => {
-                let x = args[0].size();
-                l.slope.saturating_mul(x).saturating_add(l.intercept)
-            }
-            TwoArguments::LinearInY(l) => {
-                let y = args[1].size();
-                l.slope.saturating_mul(y).saturating_add(l.intercept)
-            }
-            TwoArguments::LinearInXAndY(l) => {
-                let x = args[0].size();
-                let y = args[1].size();
-                l.slope1.saturating_mul(x).saturating_add(l.slope2.saturating_mul(y)).saturating_add(l.intercept)
-            }
-            TwoArguments::AddedSizes(s) => {
-                let x = args[0].size();
-                let y = args[1].size();
-                s.slope.saturating_mul(x.saturating_add(y)).saturating_add(s.intercept)
-            }
-            TwoArguments::SubtractedSizes(s) => {
-                let x = args[0].size();
-                let y = args[1].size();
-                s.slope.saturating_mul(s.minimum.max(x.saturating_sub(y))).saturating_add(s.intercept)
-            }
-            TwoArguments::MultipliedSizes(s) => {
-                let x = args[0].size();
-                let y = args[1].size();
-                s.slope.saturating_mul(x.saturating_mul(y)).saturating_add(s.intercept)
-            }
-            TwoArguments::MinSize(s) => s.eval(args[0].size().min(args[1].size())),
-            TwoArguments::MaxSize(s) => {
-                let x = args[0].size();
-                let y = args[1].size();
-                s.slope.saturating_mul(x.max(y)).saturating_add(s.intercept)
-            }
-            TwoArguments::LinearOnDiagonal(l) => {
-                let x = args[0].size();
-                let y = args[1].size();
-                if x == y { x.saturating_mul(l.slope).saturating_add(l.intercept) } else { l.constant }
-            }
-            TwoArguments::QuadraticInY(q) => {
-                let y = args[1].size();
-                q.coeff_0
-                    .saturating_add(q.coeff_1.saturating_mul(y))
-                    .saturating_add(q.coeff_2.saturating_mul(y).saturating_mul(y))
-            }
-            TwoArguments::QuadraticInXAndY(q) => {
-                let x = args[0].size();
-                let y = args[1].size();
-                q.minimum.max(
-                    q.coeff_00
-                        .saturating_add(q.coeff_10.saturating_mul(x))
-                        .saturating_add(q.coeff_01.saturating_mul(y))
-                        .saturating_add(q.coeff_20.saturating_mul(x).saturating_mul(x))
-                        .saturating_add(q.coeff_11.saturating_mul(x).saturating_mul(y))
-                        .saturating_add(q.coeff_02.saturating_mul(y).saturating_mul(y)),
-                )
-            }
+            TwoArguments::LinearInX(l) => l.eval(args[0].size()),
+            TwoArguments::LinearInY(l) => l.eval(args[1].size()),
+            TwoArguments::LinearInXAndY(l) => l.eval(args[0].size(), args[1].size()),
+            TwoArguments::AddedSizes(s) => s.eval(args[0].size(), args[1].size()),
+            TwoArguments::SubtractedSizes(s) => s.eval(args[0].size(), args[1].size()),
+            TwoArguments::MultipliedSizes(s) => s.eval(args[0].size(), args[1].size()),
+            TwoArguments::MinSize(s) => s.eval(args[0].size(), args[1].size()),
+            TwoArguments::MaxSize(s) => s.eval(args[0].size(), args[1].size()),
+            TwoArguments::LinearOnDiagonal(l) => l.eval(args[0].size(), args[1].size()),
+            TwoArguments::QuadraticInY(q) => q.eval(args[1].size()),
+            TwoArguments::QuadraticInXAndY(q) => q.eval(args[0].size(), args[1].size()),
             TwoArguments::ConstAboveDiagonal(constant, q) => {
                 let x = args[0].size();
                 let y = args[1].size();
@@ -141,20 +95,11 @@ impl Cost for TwoArguments {
             TwoArguments::AboveAndBelowDiagonal(q) => {
                 let x = args[0].size();
                 let y = args[1].size();
-                {
-                    let maximum = FixedSize(x.max(y));
-                    let minimum = FixedSize(x.min(y));
-                    q.cost(&[(&maximum).into(), (&minimum).into()])
-                }
+                let maximum = FixedSize(x.max(y));
+                let minimum = FixedSize(x.min(y));
+                q.cost(&[(&maximum).into(), (&minimum).into()])
             }
-            TwoArguments::WithInteraction(w) => {
-                let x = args[0].size();
-                let y = args[1].size();
-                w.coeff_00
-                    .saturating_add(w.coeff_10.saturating_mul(x))
-                    .saturating_add(w.coeff_01.saturating_mul(y))
-                    .saturating_add(w.coeff_11.saturating_mul(x).saturating_mul(y))
-            }
+            TwoArguments::WithInteraction(w) => w.eval(args[0].size(), args[1].size()),
         }
     }
 }
@@ -176,53 +121,17 @@ impl Cost for ThreeArguments {
     fn cost(&self, args: &[CostArgument<'_>]) -> i64 {
         match self {
             ThreeArguments::Constant(c) => *c,
-            ThreeArguments::LinearInX(l) => {
-                let x = args[0].size();
-                x.saturating_mul(l.slope).saturating_add(l.intercept)
-            }
-            ThreeArguments::LinearInY(l) => {
-                let y = args[1].size();
-                y.saturating_mul(l.slope).saturating_add(l.intercept)
-            }
-            ThreeArguments::LinearInZ(l) => {
-                let z = args[2].size();
-                z.saturating_mul(l.slope).saturating_add(l.intercept)
-            }
-            ThreeArguments::QuadraticInZ(q) => {
-                let z = args[2].size();
-                q.coeff_0
-                    .saturating_add(q.coeff_1.saturating_mul(z))
-                    .saturating_add(q.coeff_2.saturating_mul(z).saturating_mul(z))
-            }
+            ThreeArguments::LinearInX(l) => l.eval(args[0].size()),
+            ThreeArguments::LinearInY(l) => l.eval(args[1].size()),
+            ThreeArguments::LinearInZ(l) => l.eval(args[2].size()),
+            ThreeArguments::QuadraticInZ(q) => q.eval(args[2].size()),
             ThreeArguments::LiteralInYorLinearInZ(l) => {
                 let y = args[1].size();
-                if y == 0 {
-                    let z = args[2].size();
-                    l.slope.saturating_mul(z).saturating_add(l.intercept)
-                } else {
-                    y
-                }
+                if y == 0 { l.eval(args[2].size()) } else { y }
             }
-            ThreeArguments::LinearInYAndZ(l) => {
-                let y = args[1].size();
-                let z = args[2].size();
-                y.saturating_mul(l.slope1).saturating_add(z.saturating_mul(l.slope2)).saturating_add(l.intercept)
-            }
-            ThreeArguments::LinearInMaxYZ(l) => {
-                let y = args[1].size();
-                let z = args[2].size();
-                y.max(z).saturating_mul(l.slope).saturating_add(l.intercept)
-            }
-            ThreeArguments::ExpModCost(c) => {
-                let x = args[0].size();
-                let y = args[1].size();
-                let z = args[2].size();
-                let cost = c
-                    .coeff_00
-                    .saturating_add(c.coeff_11.saturating_mul(y).saturating_mul(z))
-                    .saturating_add(c.coeff_12.saturating_mul(y).saturating_mul(z).saturating_mul(z));
-                if x <= z { cost } else { cost.saturating_add(cost / 2) }
-            }
+            ThreeArguments::LinearInYAndZ(l) => l.eval(args[1].size(), args[2].size()),
+            ThreeArguments::LinearInMaxYZ(l) => l.eval(args[1].size().max(args[2].size())),
+            ThreeArguments::ExpModCost(c) => c.eval(args[0].size(), args[1].size(), args[2].size()),
         }
     }
 }
@@ -235,10 +144,7 @@ pub enum FourArguments {
 impl Cost for FourArguments {
     fn cost(&self, args: &[CostArgument<'_>]) -> i64 {
         match self {
-            FourArguments::LinearInU(l) => {
-                let u = args[3].size();
-                u.saturating_mul(l.slope).saturating_add(l.intercept)
-            }
+            FourArguments::LinearInU(l) => l.eval(args[3].size()),
         }
     }
 }
@@ -275,10 +181,22 @@ pub struct TwoVariableLinearSize {
     pub slope2: i64,
 }
 
+impl TwoVariableLinearSize {
+    pub fn eval(&self, x: i64, y: i64) -> i64 {
+        self.slope1.saturating_mul(x).saturating_add(self.slope2.saturating_mul(y)).saturating_add(self.intercept)
+    }
+}
+
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub struct AddedSizes {
     pub intercept: i64,
     pub slope: i64,
+}
+
+impl AddedSizes {
+    pub fn eval(&self, x: i64, y: i64) -> i64 {
+        self.slope.saturating_mul(x.saturating_add(y)).saturating_add(self.intercept)
+    }
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -288,10 +206,22 @@ pub struct SubtractedSizes {
     pub minimum: i64,
 }
 
+impl SubtractedSizes {
+    pub fn eval(&self, x: i64, y: i64) -> i64 {
+        self.slope.saturating_mul(self.minimum.max(x.saturating_sub(y))).saturating_add(self.intercept)
+    }
+}
+
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub struct MultipliedSizes {
     pub intercept: i64,
     pub slope: i64,
+}
+
+impl MultipliedSizes {
+    pub fn eval(&self, x: i64, y: i64) -> i64 {
+        self.slope.saturating_mul(x.saturating_mul(y)).saturating_add(self.intercept)
+    }
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -301,8 +231,8 @@ pub struct MinSize {
 }
 
 impl MinSize {
-    pub fn eval(&self, x: i64) -> i64 {
-        self.slope.saturating_mul(x).saturating_add(self.intercept)
+    pub fn eval(&self, x: i64, y: i64) -> i64 {
+        self.slope.saturating_mul(x.min(y)).saturating_add(self.intercept)
     }
 }
 
@@ -312,11 +242,23 @@ pub struct MaxSize {
     pub slope: i64,
 }
 
+impl MaxSize {
+    pub fn eval(&self, x: i64, y: i64) -> i64 {
+        self.slope.saturating_mul(x.max(y)).saturating_add(self.intercept)
+    }
+}
+
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub struct ConstantOrLinear {
     pub constant: i64,
     pub intercept: i64,
     pub slope: i64,
+}
+
+impl ConstantOrLinear {
+    pub fn eval(&self, x: i64, y: i64) -> i64 {
+        if x == y { x.saturating_mul(self.slope).saturating_add(self.intercept) } else { self.constant }
+    }
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -343,7 +285,7 @@ pub struct EqualsDataCosting {
 
 impl EqualsDataCosting {
     pub fn cost_for_sizes(&self, x: i64, y: i64) -> ExBudget {
-        ExBudget::new(self.mem, self.cpu.eval(x.min(y)))
+        ExBudget::new(self.mem, self.cpu.eval(x, y))
     }
 
     /// Walk both [`PlutusData`] trees in lockstep, stopping once the smaller tree is exhausted or
@@ -466,6 +408,19 @@ pub struct TwoArgumentsQuadraticFunction {
     pub coeff_20: i64,
 }
 
+impl TwoArgumentsQuadraticFunction {
+    pub fn eval(&self, x: i64, y: i64) -> i64 {
+        self.minimum.max(
+            self.coeff_00
+                .saturating_add(self.coeff_10.saturating_mul(x))
+                .saturating_add(self.coeff_01.saturating_mul(y))
+                .saturating_add(self.coeff_20.saturating_mul(x).saturating_mul(x))
+                .saturating_add(self.coeff_11.saturating_mul(x).saturating_mul(y))
+                .saturating_add(self.coeff_02.saturating_mul(y).saturating_mul(y)),
+        )
+    }
+}
+
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub struct WithInteraction {
     pub coeff_00: i64,
@@ -474,11 +429,30 @@ pub struct WithInteraction {
     pub coeff_11: i64,
 }
 
+impl WithInteraction {
+    pub fn eval(&self, x: i64, y: i64) -> i64 {
+        self.coeff_00
+            .saturating_add(self.coeff_10.saturating_mul(x))
+            .saturating_add(self.coeff_01.saturating_mul(y))
+            .saturating_add(self.coeff_11.saturating_mul(x).saturating_mul(y))
+    }
+}
+
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub struct ExpModCost {
     pub coeff_00: i64,
     pub coeff_11: i64,
     pub coeff_12: i64,
+}
+
+impl ExpModCost {
+    pub fn eval(&self, x: i64, y: i64, z: i64) -> i64 {
+        let cost = self
+            .coeff_00
+            .saturating_add(self.coeff_11.saturating_mul(y).saturating_mul(z))
+            .saturating_add(self.coeff_12.saturating_mul(y).saturating_mul(z).saturating_mul(z));
+        if x <= z { cost } else { cost.saturating_add(cost / 2) }
+    }
 }
 
 #[cfg(test)]
