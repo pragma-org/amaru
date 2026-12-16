@@ -26,7 +26,7 @@
 //! step discards the star (zero iterations) when the selected type is given
 //! in full (type-level [`Select`]); [`SessionOps::send`]
 //! / [`SessionOps::call`] cannot skip that way because
-//! `Repeat<Send<Role, T>>` / `Repeat<Call<Role, T>>` unifies `T` with the
+//! `Repeat<Send<Role, T>>` / `Repeat<Call<Role, T, Reply>>` unifies `T` with the
 //! star. Use [`SessionOps::discard_repeat`]
 //! after the last iteration.
 //!

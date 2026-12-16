@@ -64,7 +64,7 @@ mod toy {
         FindIntersect => { Send<Peer, String>, Send<Peer, u8> => Intersect | Wait => Idle }
         RequestNext => { Send<Peer, ()> => CanAwait }
         ClientDone => { Send<Peer, ()> => Done }
-        Tick => { Repeat<SendAny<Peer>>, SetTimeout, Call<Peer, u8> => Idle }
+        Tick => { Repeat<SendAny<Peer>>, SetTimeout, Call<Peer, u8, ()> => Idle }
     });
     on_receive!(Intersect as IntersectIn {
         u8 => { Idle }
@@ -126,10 +126,10 @@ fn select_picks_first_matching_head() {
 
 #[test]
 fn select_call_is_required_before_finish() {
-    type Rem = Choice<(Then<Par<((Call<toy::Peer, u8>,),)>, toy::Done>,)>;
-    fn assert_selects<R: Select<Call<toy::Peer, u8>, I>, I>() {}
+    type Rem = Choice<(Then<Par<((Call<toy::Peer, u8, ()>,),)>, toy::Done>,)>;
+    fn assert_selects<R: Select<Call<toy::Peer, u8, ()>, I>, I>() {}
     assert_selects::<Rem, _>();
-    assert_eq!(describe::<Rem>(), format!("Call<{}, u8> => Done", std::any::type_name::<toy::Peer>()));
+    assert_eq!(describe::<Rem>(), format!("Call<{}, u8, ()> => Done", std::any::type_name::<toy::Peer>()));
 }
 
 #[test]
@@ -159,7 +159,7 @@ fn send(role: &'static str, payload: &'static str) -> EffectAst {
 }
 
 fn call(role: &'static str, payload: &'static str) -> EffectAst {
-    EffectAst::Call { role, payload }
+    EffectAst::Call { role, payload, response: "()" }
 }
 
 fn then(parallel: Vec<Vec<EffectAst>>, next: &'static str) -> ThenAst {
@@ -241,7 +241,7 @@ fn describe_ast_repeat_of_sequence() {
 
 #[test]
 fn describe_ast_repeat_call() {
-    type Rem = Choice<(Then<Par<((Repeat<Call<toy::Peer, u8>>,),)>, toy::Idle>,)>;
+    type Rem = Choice<(Then<Par<((Repeat<Call<toy::Peer, u8, ()>>,),)>, toy::Idle>,)>;
     assert_eq!(describe_ast::<Rem>(), rem(vec![then(vec![vec![EffectAst::Repeat(vec![call("Peer", "u8")])]], "Idle")]));
 }
 

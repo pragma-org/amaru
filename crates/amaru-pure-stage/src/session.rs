@@ -1009,7 +1009,7 @@ impl Projector<'_> {
             | EffectAst::External { .. }
             | EffectAst::Detach { .. }
             | EffectAst::AddStage => Ok(true),
-            EffectAst::Send { role, payload } | EffectAst::Call { role, payload } => {
+            EffectAst::Send { role, payload } | EffectAst::Call { role, payload, response: _ } => {
                 if *role == self.cfg.peer_role {
                     if self.cfg.wire_payload.contains(payload) {
                         Ok(false)
@@ -1138,7 +1138,7 @@ impl Projector<'_> {
 
     fn as_wire_send<'a>(&'a self, e: &'a EffectAst) -> Option<&'static str> {
         match e {
-            EffectAst::Call { role, payload } | EffectAst::Send { role, payload } => {
+            EffectAst::Call { role, payload, response: _ } | EffectAst::Send { role, payload } => {
                 if *role == self.cfg.peer_role {
                     self.cfg.wire_payload.contains(payload).then_some(*payload)
                 } else {
@@ -1500,7 +1500,7 @@ mod tests {
     use crate::typestate::RemainderAst;
 
     fn call(role: RoleName, payload: PayloadName) -> EffectAst {
-        EffectAst::Call { role, payload }
+        EffectAst::Call { role, payload, response: "()" }
     }
 
     fn send(role: RoleName, payload: PayloadName) -> EffectAst {
