@@ -1257,10 +1257,9 @@ mod tests {
     use amaru_kernel::PREPROD_ERA_HISTORY;
     use amaru_ledger::store::{OpenErrorKind, Store, StoreError};
     use proptest::test_runner::TestRunner;
-    use rocksdb::{OptimisticTransactionDB, Options};
     use tempfile::TempDir;
 
-    use super::{is_rocksdb_lock_error, ledger_live_opts, read_opts_no_cache};
+    use super::is_rocksdb_lock_error;
     #[cfg(not(target_os = "windows"))]
     use crate::tests::test_read_proposal;
     use crate::{
