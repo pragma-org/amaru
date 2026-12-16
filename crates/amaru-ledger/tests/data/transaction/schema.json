@@ -39,6 +39,11 @@
       "description": "Either inline ProtocolParameters or a $ref to a shared file under common/protocolParameters/, with an optional $override object that is shallow-merged over the referenced document."
     },
     "initial_state": { "$ref": "#/$defs/InitialState" },
+    "expected_accounts": {
+      "description": "Complete account set after a successful transaction. An empty array requires all accounts to be absent.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/Account" }
+    },
     "point": { "$ref": "#/$defs/TransactionPointer" },
     "transaction": {
       "$ref": "#/$defs/HexCbor",

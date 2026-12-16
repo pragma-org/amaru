@@ -1,0 +1,47 @@
+{
+  "title": "funded withdrawal without the stake key witness",
+  "description": "The input owner signs, but the distinct stake credential authorizing the 1 ADA withdrawal does not.",
+  "network": "preprod",
+  "era_history": {
+    "$ref": "common/era-history/preprod-conway.json"
+  },
+  "protocol_parameters": {
+    "$ref": "common/protocol-parameters/preprod-conway-v10.json"
+  },
+  "initial_state": {
+    "utxo": [
+      {
+        "input": "825820827273a8722791f640b59ba20ba9340cb0398535b36e1957ed8e8dde693976d500",
+        "output": "bf00581d6093c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8011a004c4b40ff"
+      }
+    ],
+    "accounts": [
+      {
+        "credential": "8200581ce4ff642ed686b644c5cb39c230c24b0e8a5d850701971bdde3253cec",
+        "deposit": 2000000,
+        "rewards": 1000000,
+        "drep": {
+          "id": "8102",
+          "delegated_at": {
+            "transaction": {
+              "slot": 0,
+              "transaction_index": 0
+            },
+            "certificate_index": 0
+          }
+        }
+      }
+    ],
+    "governance_activity": {
+      "consecutive_dormant_epochs": 0
+    }
+  },
+  "point": {
+    "slot": 0,
+    "transaction_index": 0
+  },
+  "transaction": "84a500d9010281825820827273a8722791f640b59ba20ba9340cb0398535b36e1957ed8e8dde693976d5000181bf00581d60a1c146c212acfe02048afbf8d2e5e9c806165934d9935c696f85c3dc011a00588040ff021a00030d4005a1581de0e4ff642ed686b644c5cb39c230c24b0e8a5d850701971bdde3253cec1a000f42400f00a100d90102818258202152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12584093527535494de7716273a15e7da5b2a5dbeff99a7ae4329a585498b80ba943fdaf0a13e26c7468b00538a111562fdff6c451be7f5fe3fe8df4c9db180ec6fd0cf5f6",
+  "expected": {
+    "predicate": "MissingVerificationKeyWitnessesUTXOW"
+  }
+}

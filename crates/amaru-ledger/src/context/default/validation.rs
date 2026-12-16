@@ -532,6 +532,17 @@ mod tests {
     use super::*;
     use crate::{context::ProposalState, state::volatile::DiffBind};
 
+    impl DefaultValidationContext {
+        pub(crate) fn assert_accounts(&self, expected: &BTreeMap<Credential, AccountState>) {
+            let fields = |AccountState { deposit, rewards, pool, drep }| (deposit, rewards, pool, drep);
+            let keys = self.accounts.keys().chain(self.state.accounts.registered.keys()).chain(expected.keys());
+            for key in keys {
+                let actual = AccountsSlice::lookup(self, key).map(fields);
+                assert_eq!(actual, expected.get(key).cloned().map(fields), "account {key:?}");
+            }
+        }
+    }
+
     fn cred(tag: u8) -> Credential {
         Credential::KeyHash(Hash::new([tag; 28]))
     }

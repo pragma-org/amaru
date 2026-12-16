@@ -52,6 +52,7 @@ import Cardano.Ledger.Shelley.LedgerState
     , LedgerState (..)
     , NewEpochState (..)
     , UTxOState (utxosUtxo)
+    , lsCertStateL
     )
 import Cardano.Ledger.Shelley.Rules
     ( ShelleyPoolPredFailure (..)
@@ -59,6 +60,10 @@ import Cardano.Ledger.Shelley.Rules
 import Cardano.Ledger.Shelley.StabilityWindow
     ( computeRandomnessStabilisationWindow
     , computeStabilityWindow
+    )
+import Cardano.Ledger.State
+    ( accountsL
+    , certDStateL
     )
 import Cardano.Slotting.Time
     ( SystemStart (..)
@@ -90,7 +95,7 @@ import Data.Fixture.Expected
     , expectedPredicate
     )
 import Data.Fixture.InitialState
-    ( InitialState
+    ( InitialState (accounts)
     , buildNewEpochState
     )
 import Data.Fixture.Network
@@ -266,7 +271,7 @@ findTestCases directory = do
             else pure [path | takeExtension path == ".json"]
 
 validateTestCase :: TestCase -> Either Error Text
-validateTestCase TestCase{network, eraHistory, protocolParameters, initialState, point, transaction, expected} =
+validateTestCase testCase@TestCase{transaction, expected} =
     case (expected, transaction) of
         (ExpectedDecodingFailure, Left _) ->
             Right "DecodingFailure"
@@ -275,28 +280,21 @@ validateTestCase TestCase{network, eraHistory, protocolParameters, initialState,
         (_, Left decodeError) ->
             Left decodeError
         (_, Right decodedTransaction) ->
-            validateDecodedTransaction network eraHistory protocolParameters initialState point decodedTransaction expected
+            validateDecodedTransaction testCase decodedTransaction
 
-validateDecodedTransaction
-    :: FixtureNetwork
-    -> EraHistory
-    -> ProtocolParameters
-    -> InitialState
-    -> Point
-    -> Tx TopTx ConwayEra
-    -> Expected
-    -> Either Error Text
-validateDecodedTransaction network eraHistory protocolParameters initialState point transaction expected = do
+validateDecodedTransaction :: TestCase -> Tx TopTx ConwayEra -> Either Error Text
+validateDecodedTransaction TestCase{network, eraHistory, protocolParameters, initialState, point, expected, expectedAccounts} transaction = do
     globals <- buildGlobals network eraHistory point
-    newEpochState <- buildNewEpochState (pparams protocolParameters) eraHistory initialState point
+    let buildState seed = buildNewEpochState (pparams protocolParameters) eraHistory seed point
+    newEpochState <- buildState initialState
 
     let expectedPredicateHint = expectedPredicate expected
     let emptyInputs = null (transaction ^. bodyTxL . inputsTxBodyL)
     let utxoState = esLState (nesEs newEpochState)
-    let actualPredicates =
+    let (actualPredicates, postState) =
             case manualRefScriptSizeFailure protocolParameters utxoState transaction of
                 Just predicateName ->
-                    [predicateName]
+                    ([predicateName], Nothing)
                 Nothing ->
                     case
                         applyTx
@@ -306,12 +304,20 @@ validateDecodedTransaction network eraHistory protocolParameters initialState po
                             transaction
                      of
                         Left err ->
-                            normalizeApplyTxError emptyInputs expectedPredicateHint err
-                        Right _ ->
-                            []
+                            (normalizeApplyTxError emptyInputs expectedPredicateHint err, Nothing)
+                        Right (ledgerState, _) ->
+                            ([], Just ledgerState)
 
     case (expected, actualPredicates) of
-        (ExpectedPass, []) ->
+        (ExpectedPass, []) -> do
+            forM_ expectedAccounts $ \rows -> do
+                ledgerState <- maybe (Left (ValidationMismatch "account state" "no post-state")) Right postState
+                target <- buildState initialState{accounts = rows}
+                let accountSet ledger = ledger ^. lsCertStateL . certDStateL . accountsL
+                    wanted = accountSet (esLState (nesEs target))
+                    actual = accountSet ledgerState
+                unless (actual == wanted) $
+                    Left (ValidationMismatch (showText wanted) (showText actual))
             Right "PASS"
         (ExpectedPass, predicates) ->
             Left (ValidationMismatch "PASS" (renderActualPredicates predicates))
