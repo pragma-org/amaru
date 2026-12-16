@@ -49,6 +49,8 @@
 //! `set_timeout`, `clock`, `external`, `detach`, `schedule_at`,
 //! `cancel_schedule`). Existing stages keep using [`Effects`](crate::Effects).
 
+pub mod network;
+
 mod describe;
 mod effect;
 mod list;

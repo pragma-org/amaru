@@ -19,6 +19,10 @@
 //! orients that table for one [`Agency`]. Handler [`project`] hides configured
 //! plumbing roles, timers, and local roles, unfolding remainder sequences onto a [`Cfsm`].
 //!
+//! [`crate::typestate::network::project_network`] is a separate projector. It keeps peer-visible
+//! sends and receives and collapses internal transitions. [`ProjectionConfig`] and
+//! [`project`] are unchanged.
+//!
 //! Typestate remainder *use* lives in [`crate::typestate`].
 
 #![expect(clippy::panic, clippy::unwrap_used)]
@@ -62,6 +66,12 @@ impl std::fmt::Display for Agency {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Vertex(u32);
 
+impl Vertex {
+    pub(crate) const fn from_index(index: u32) -> Self {
+        Self(index)
+    }
+}
+
 impl Display for Vertex {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "v{}", self.0)
@@ -92,18 +102,18 @@ impl Direction {
 }
 
 /// Oriented message on a [`Cfsm`] edge.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Label {
     pub direction: Direction,
     pub message: &'static str,
 }
 
 impl Label {
-    fn send(message: &'static str) -> Self {
+    pub(crate) fn send(message: &'static str) -> Self {
         Self { direction: Direction::Send, message }
     }
 
-    fn recv(message: &'static str) -> Self {
+    pub(crate) fn recv(message: &'static str) -> Self {
         Self { direction: Direction::Recv, message }
     }
 }
@@ -266,7 +276,7 @@ impl Cfsm {
         found.unwrap_or_else(|| panic!("dest: no edge from {} with message {msg:?}", self.fmt_vertex(from)))
     }
 
-    fn reachable(&self) -> BTreeSet<Vertex> {
+    pub fn reachable(&self) -> BTreeSet<Vertex> {
         let mut seen = BTreeSet::new();
         let mut stack = vec![self.initial];
         while let Some(s) = stack.pop() {
@@ -323,7 +333,7 @@ impl Cfsm {
         self.names.get(&v).map(|n| (*n).to_string()).unwrap_or_else(|| v.to_string())
     }
 
-    fn fmt_table(&self) -> String {
+    pub fn fmt_table(&self) -> String {
         let mut s = String::new();
         let _ = writeln!(s, "initial: {}", self.fmt_vertex(self.initial));
         for state in &self.states {

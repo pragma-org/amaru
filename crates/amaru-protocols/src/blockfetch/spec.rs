@@ -17,7 +17,10 @@ use std::collections::BTreeSet;
 use amaru_pure_stage::{
     session::{Agency, ProjectionConfig, SessionSpec, assert_projects},
     session_spec,
-    typestate::{RoleTag, labels},
+    typestate::{
+        RoleTag, labels,
+        network::{NetworkProjection, project_communication},
+    },
 };
 
 use super::{
@@ -94,4 +97,27 @@ fn protocol_conformance() {
     let h_i = assert_projects(&initiator::Proto::type_graph(), &blockfetch_initiator(), &spec);
     let h_r = assert_projects(&responder::Proto::type_graph(), &blockfetch_responder(), &spec);
     h_r.dual().assert_structurally_eq(&h_i);
+}
+
+#[test]
+fn network_projection_matches_the_session() {
+    let wire = labels([
+        RequestRange::LABEL,
+        ClientDone::LABEL,
+        StartBatch::LABEL,
+        NoBlocks::LABEL,
+        Block::LABEL,
+        BatchDone::LABEL,
+    ]);
+    let spec = session_spec();
+    let initiator = project_communication(
+        &initiator::Proto::type_graph(),
+        &NetworkProjection { wire_messages: wire.clone(), targets: BTreeSet::from([initiator::ToResponder::NAME]) },
+    );
+    initiator.assert_structurally_eq(&spec.project(Agency::Initiator));
+    let responder = project_communication(
+        &responder::Proto::type_graph(),
+        &NetworkProjection { wire_messages: wire, targets: BTreeSet::from([responder::ToInitiator::NAME]) },
+    );
+    responder.assert_structurally_eq(&spec.project(Agency::Responder));
 }
