@@ -1,0 +1,5 @@
+kind: Fixed
+body: Forecast horizon checks now exclude the horizon slot itself.
+time: 2026-12-17T17:59:10.418059-05:00
+custom:
+    Area: amaru-ledger, amaru-consensus
