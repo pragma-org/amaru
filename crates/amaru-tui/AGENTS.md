@@ -153,7 +153,7 @@ If you touch shared observability code, also check the producer crate.
 - match neighboring code exactly before introducing a new abstraction
 - keep functions and types local to the most relevant module
 - prefer one focused type per module when that improves navigation
-- avoid comments unless explicitly asked
+- prefer descriptive names over noisy inline comments; doc comments are encouraged for non-trivial invariants and public APIs
 - no speculative abstractions
 
 The best TUI code here is usually:
