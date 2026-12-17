@@ -44,9 +44,7 @@ where
             let fields: BumpVec<'_, _> =
                 fields.iter().map(|value| value_as_term(arena, value)).collect_in(arena.as_bump());
 
-            let fields = arena.alloc(fields);
-
-            Term::constr(arena, *tag, fields)
+            Term::constr(arena, *tag, fields.into_bump_slice())
         }
     }
 }

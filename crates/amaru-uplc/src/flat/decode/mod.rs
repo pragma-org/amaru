@@ -186,9 +186,7 @@ where
             if fields.len() > max_fields {
                 return Err(FlatDecodeError::ConstructorTooWide(fields.len(), max_fields));
             }
-            let fields = ctx.arena.alloc(fields);
-
-            let term = Term::constr(ctx.arena, tag, fields);
+            let term = Term::constr(ctx.arena, tag, fields.into_bump_slice());
 
             Ok(term)
         }
@@ -200,9 +198,7 @@ where
 
             let constr = decode_term(ctx, decoder)?;
             let branches = decoder.list_with(ctx, decode_term)?;
-            let branches = ctx.arena.alloc(branches);
-
-            Ok(Term::case(ctx.arena, constr, branches))
+            Ok(Term::case(ctx.arena, constr, branches.into_bump_slice()))
         }
         _ => Err(FlatDecodeError::UnknownTermConstructor(tag)),
     }
@@ -272,9 +268,8 @@ fn decode_constant_with_type<'a>(
         }
         Type::ByteString => {
             let b = d.bytes(ctx.arena)?;
-            let b = ctx.arena.alloc(b);
 
-            Ok(Constant::byte_string(ctx.arena, b))
+            Ok(Constant::byte_string(ctx.arena, b.into_bump_slice()))
         }
         Type::Bool => {
             let v = d.bit()?;
@@ -283,7 +278,6 @@ fn decode_constant_with_type<'a>(
         }
         Type::String => {
             let s = d.utf8(ctx.arena)?;
-            let s = ctx.arena.alloc(s);
 
             Ok(Constant::string(ctx.arena, s))
         }
@@ -300,14 +294,12 @@ fn decode_constant_with_type<'a>(
         }
         Type::List(sub_typ) => {
             let fields = d.list_with(ctx, |ctx, d| decode_constant_with_type(ctx, d, sub_typ))?;
-            let fields = ctx.arena.alloc(fields);
 
-            Ok(Constant::proto_list(ctx.arena, sub_typ, fields))
+            Ok(Constant::proto_list(ctx.arena, sub_typ, fields.into_bump_slice()))
         }
         Type::Array(sub_typ) => {
             let fields = d.list_with(ctx, |ctx, d| decode_constant_with_type(ctx, d, sub_typ))?;
-            let fields = ctx.arena.alloc(fields);
-            Ok(Constant::proto_array(ctx.arena, sub_typ, fields))
+            Ok(Constant::proto_array(ctx.arena, sub_typ, fields.into_bump_slice()))
         }
         Type::Pair(sub_typ1, sub_typ2) => {
             let fst = decode_constant_with_type(ctx, d, sub_typ1)?;
@@ -347,7 +339,7 @@ fn decode_value<'a>(ctx: &mut Ctx<'a>, d: &mut Decoder<'_>) -> Result<&'a Consta
             return Err(FlatDecodeError::Message("Value key exceeds 32 bytes".into()));
         }
 
-        let ccy: &'a [u8] = arena.alloc(ccy);
+        let ccy: &'a [u8] = ccy.into_bump_slice();
 
         // Currency symbols must be strictly ascending
         if let Some(prev) = prev_ccy
@@ -368,7 +360,7 @@ fn decode_value<'a>(ctx: &mut Ctx<'a>, d: &mut Decoder<'_>) -> Result<&'a Consta
                 return Err(FlatDecodeError::Message("Value token name exceeds 32 bytes".into()));
             }
 
-            let tok: &'a [u8] = arena.alloc(tok);
+            let tok: &'a [u8] = tok.into_bump_slice();
 
             // Token names must be strictly ascending
             if let Some(prev) = prev_tok

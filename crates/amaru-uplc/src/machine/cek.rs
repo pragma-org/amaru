@@ -386,20 +386,16 @@ where
                             items.tail(self.arena).unwrap_or_else(|| unreachable!("non-empty list")),
                         ),
                     );
-                    let mut fields = BumpVec::with_capacity_in(2, self.arena.as_bump());
-                    fields.push(head);
-                    fields.push(tail);
-                    Ok((0, 2, self.arena.alloc(fields)))
+                    let fields: &'a [&'a Value<'a, V>] = self.arena.alloc([head, tail]);
+                    Ok((0, 2, fields))
                 }
             },
             Constant::ProtoPair(first, second) => {
                 let first_val = Value::con(self.arena, first);
                 let second_val = Value::con(self.arena, second);
 
-                let mut fields = BumpVec::with_capacity_in(2, self.arena.as_bump());
-                fields.push(first_val);
-                fields.push(second_val);
-                Ok((0, 1, self.arena.alloc(fields)))
+                let fields: &'a [&'a Value<'a, V>] = self.arena.alloc([first_val, second_val]);
+                Ok((0, 1, fields))
             }
             _ => Err(MachineError::NonConstrScrutinized(Value::con(self.arena, constant))),
         }

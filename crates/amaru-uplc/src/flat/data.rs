@@ -41,9 +41,7 @@ impl<'a, 'b> minicbor::decode::Decode<'b, SimpleCtx<'a>> for &'a PlutusData<'a> 
                                 fields.push(x?);
                             }
 
-                            let fields = ctx.arena.alloc(fields);
-
-                            let data = PlutusData::constr(ctx.arena, x - 121, fields);
+                            let data = PlutusData::constr(ctx.arena, x - 121, fields.into_bump_slice());
 
                             Ok(data)
                         }
@@ -54,9 +52,7 @@ impl<'a, 'b> minicbor::decode::Decode<'b, SimpleCtx<'a>> for &'a PlutusData<'a> 
                                 fields.push(x?);
                             }
 
-                            let fields = ctx.arena.alloc(fields);
-
-                            let data = PlutusData::constr(ctx.arena, (x - 1280) + 7, fields);
+                            let data = PlutusData::constr(ctx.arena, (x - 1280) + 7, fields.into_bump_slice());
 
                             Ok(data)
                         }
@@ -78,9 +74,7 @@ impl<'a, 'b> minicbor::decode::Decode<'b, SimpleCtx<'a>> for &'a PlutusData<'a> 
                                 fields.push(x?);
                             }
 
-                            let fields = ctx.arena.alloc(fields);
-
-                            Ok(PlutusData::constr(ctx.arena, discriminator, fields))
+                            Ok(PlutusData::constr(ctx.arena, discriminator, fields.into_bump_slice()))
                         }),
                         _ => {
                             let e =
@@ -114,9 +108,7 @@ impl<'a, 'b> minicbor::decode::Decode<'b, SimpleCtx<'a>> for &'a PlutusData<'a> 
                     fields.push(x);
                 }
 
-                let fields = ctx.arena.alloc(fields);
-
-                Ok(PlutusData::map(ctx.arena, fields))
+                Ok(PlutusData::map(ctx.arena, fields.into_bump_slice()))
             }
             minicbor::data::Type::Bytes | minicbor::data::Type::BytesIndef => {
                 let mut bs = BumpVec::new_in(ctx.arena.as_bump());
@@ -128,9 +120,7 @@ impl<'a, 'b> minicbor::decode::Decode<'b, SimpleCtx<'a>> for &'a PlutusData<'a> 
                     bs.extend_from_slice(chunk);
                 }
 
-                let bs = ctx.arena.alloc(bs);
-
-                Ok(PlutusData::byte_string(ctx.arena, bs))
+                Ok(PlutusData::byte_string(ctx.arena, bs.into_bump_slice()))
             }
             minicbor::data::Type::Array | minicbor::data::Type::ArrayIndef => {
                 let mut fields = BumpVec::new_in(ctx.arena.as_bump());
@@ -139,9 +129,7 @@ impl<'a, 'b> minicbor::decode::Decode<'b, SimpleCtx<'a>> for &'a PlutusData<'a> 
                     fields.push(x?);
                 }
 
-                let fields = ctx.arena.alloc(fields);
-
-                Ok(PlutusData::list(ctx.arena, fields))
+                Ok(PlutusData::list(ctx.arena, fields.into_bump_slice()))
             }
             minicbor::data::Type::U8
             | minicbor::data::Type::U16

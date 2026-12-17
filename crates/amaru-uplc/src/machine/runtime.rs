@@ -165,9 +165,7 @@ where
                 result.extend_from_slice(arg1);
                 result.extend_from_slice(arg2);
 
-                let result = self.arena.alloc(result);
-
-                let value = Value::byte_string(self.arena, result);
+                let value = Value::byte_string(self.arena, result.into_bump_slice());
 
                 Ok(value)
             }
@@ -182,14 +180,12 @@ where
 
                 self.spend_budget(budget)?;
 
-                let mut new = BumpString::new_in(self.arena.as_bump());
+                let mut new = BumpString::with_capacity_in(arg1.len() + arg2.len(), self.arena.as_bump());
 
                 new.push_str(arg1);
                 new.push_str(arg2);
 
-                let new = self.arena.alloc(new);
-
-                let value = Value::string(self.arena, new);
+                let value = Value::string(self.arena, new.into_bump_str());
 
                 Ok(value)
             }
@@ -301,9 +297,7 @@ where
 
                 ret.extend_from_slice(arg2);
 
-                let ret = self.arena.alloc(ret);
-
-                let value = Value::byte_string(self.arena, ret);
+                let value = Value::byte_string(self.arena, ret.into_bump_slice());
 
                 Ok(value)
             }
@@ -384,15 +378,7 @@ where
 
                 self.spend_budget(budget)?;
 
-                let s_bytes = arg1.as_bytes();
-
-                let mut bytes = BumpVec::with_capacity_in(s_bytes.len(), self.arena.as_bump());
-
-                bytes.extend_from_slice(s_bytes);
-
-                let bytes = self.arena.alloc(bytes);
-
-                let value = Value::byte_string(self.arena, bytes);
+                let value = Value::byte_string(self.arena, arg1.as_bytes());
 
                 Ok(value)
             }
@@ -1560,9 +1546,7 @@ where
 
                     new_bytes.resize(size_unwrapped, 0);
 
-                    let new_bytes = self.arena.alloc(new_bytes);
-
-                    let value = Value::byte_string(self.arena, new_bytes);
+                    let value = Value::byte_string(self.arena, new_bytes.into_bump_slice());
 
                     return Ok(value);
                 }
@@ -1586,9 +1570,7 @@ where
                     }
                 };
 
-                let bytes = self.arena.alloc(bytes);
-
-                let value = Value::byte_string(self.arena, bytes);
+                let value = Value::byte_string(self.arena, bytes.leak());
 
                 Ok(value)
             }
@@ -1636,8 +1618,7 @@ where
                 } else {
                     left_bytes.iter().zip(right_bytes).map(|(b1, b2)| b1 & b2).collect_in(self.arena.as_bump())
                 };
-                let result = self.arena.alloc(bytes_result);
-                let value = Value::byte_string(self.arena, result);
+                let value = Value::byte_string(self.arena, bytes_result.into_bump_slice());
                 Ok(value)
             }
             DefaultFunction::OrByteString => {
@@ -1665,8 +1646,7 @@ where
                     left_bytes.iter().zip(right_bytes).map(|(b1, b2)| b1 | b2).collect_in(self.arena.as_bump())
                 };
 
-                let result = self.arena.alloc(bytes_result);
-                let value = Value::byte_string(self.arena, result);
+                let value = Value::byte_string(self.arena, bytes_result.into_bump_slice());
 
                 Ok(value)
             }
@@ -1695,8 +1675,7 @@ where
                     left_bytes.iter().zip(right_bytes).map(|(b1, b2)| b1 ^ b2).collect_in(self.arena.as_bump())
                 };
 
-                let result = self.arena.alloc(bytes_result);
-                let value = Value::byte_string(self.arena, result);
+                let value = Value::byte_string(self.arena, bytes_result.into_bump_slice());
 
                 Ok(value)
             }
@@ -1708,9 +1687,8 @@ where
                 self.spend_budget(budget)?;
 
                 let result: BumpVec<'_, u8> = bytes.iter().map(|b| b ^ 255).collect_in(self.arena.as_bump());
-                let result = self.arena.alloc(result);
 
-                Ok(Value::byte_string(self.arena, result))
+                Ok(Value::byte_string(self.arena, result.into_bump_slice()))
             }
             DefaultFunction::ReadBit => {
                 let bytes = runtime.args[0].unwrap_byte_string()?;
@@ -1782,8 +1760,7 @@ where
                     }
                 }
 
-                let result = self.arena.alloc(bytes);
-                Ok(Value::byte_string(self.arena, result))
+                Ok(Value::byte_string(self.arena, bytes.into_bump_slice()))
             }
             DefaultFunction::ReplicateByte => {
                 let size = runtime.args[0].unwrap_integer()?;
@@ -1832,9 +1809,8 @@ where
 
                 let mut result = BumpVec::with_capacity_in(size, self.arena.as_bump());
                 result.resize(size, byte);
-                let result = self.arena.alloc(result);
 
-                Ok(Value::byte_string(self.arena, result))
+                Ok(Value::byte_string(self.arena, result.into_bump_slice()))
             }
             DefaultFunction::ShiftByteString => {
                 let bytes = runtime.args[0].unwrap_byte_string()?;
@@ -1851,7 +1827,7 @@ where
                 let length = bytes.len();
                 let mut result = BumpVec::with_capacity_in(length, self.arena.as_bump());
                 result.resize(length, 0);
-                let result = self.arena.alloc(result);
+                let result = result.into_bump_slice_mut();
 
                 let shift_abs = shift.unsigned_abs();
 
@@ -1945,7 +1921,7 @@ where
                 let length = bytes.len();
                 let mut result = BumpVec::with_capacity_in(length, self.arena.as_bump());
                 result.extend_from_slice(bytes);
-                let result = self.arena.alloc(result);
+                let result = result.into_bump_slice_mut();
 
                 if bytes.is_empty() {
                     return Ok(Value::byte_string(self.arena, result));

@@ -73,9 +73,7 @@ fn check_type<'a>(arena: &'a Arena, con: TempConstant<'a>, expected_type: &'a Ty
                 constants.push(constant);
             }
 
-            let constants = arena.alloc(constants);
-
-            Constant::proto_list(arena, inner, constants)
+            Constant::proto_list(arena, inner, constants.into_bump_slice())
         }
 
         (TempConstant::ProtoList(list), Type::Array(inner)) => {
@@ -91,9 +89,7 @@ fn check_type<'a>(arena: &'a Arena, con: TempConstant<'a>, expected_type: &'a Ty
                 constants.push(constant);
             }
 
-            let constants = arena.alloc(constants);
-
-            Constant::proto_array(arena, inner, constants)
+            Constant::proto_array(arena, inner, constants.into_bump_slice())
         }
 
         (TempConstant::ProtoPair(fst, snd), Type::Pair(fst_ty, snd_ty)) => {
@@ -263,9 +259,8 @@ fn value_parser<'a>() -> impl Parser<'a, &'a str, TempConstant<'a>, Extra<'a>> {
                     let state = e.state();
 
                     let bytes = BumpVec::from_iter_in(v, state.arena.as_bump());
-                    let bytes = state.arena.alloc(bytes);
 
-                    TempConstant::ByteString(bytes)
+                    TempConstant::ByteString(bytes.into_bump_slice())
                 },
             ),
             // string any utf8 encoded string surrounded in double quotes
@@ -274,9 +269,8 @@ fn value_parser<'a>() -> impl Parser<'a, &'a str, TempConstant<'a>, Extra<'a>> {
                     let state = e.state();
 
                     let string = BumpString::from_str_in(&v, state.arena.as_bump());
-                    let string = state.arena.alloc(string);
 
-                    TempConstant::String(string)
+                    TempConstant::String(string.into_bump_str())
                 },
             ),
             // list
