@@ -19,7 +19,7 @@
 
 use std::{
     any::Any,
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fmt::Write as _,
     future::{Future, poll_fn},
     marker::PhantomData,
@@ -47,11 +47,11 @@ use crate::{
     drop_guard::DropGuard,
     effect::{CallExtra, CallNotAdmitted, CallTimeout, CanSupervise, StageEffect, StageResponse, TransitionFactory},
     effect_box::EffectBox,
-    mailbox::{WaitsFor, channel},
+    mailbox::{WaitEdge, WaitsFor, channel},
     resources::Resources,
     sender::StageRefExtra,
     serde::NoDebug,
-    simulation::{SendBlock, Transition, running::send_cycle},
+    simulation::{SendBlock, Transition},
     stage_name,
     stage_ref::StageStateRef,
     stagegraph::StageGraphRunning,
@@ -142,20 +142,23 @@ pub struct DeadlockReport {
     pub description: String,
 }
 
-fn deadlock_report(waits_for: &WaitsFor, senders: &BTreeMap<Name, channel::Sender>) -> DeadlockReport {
+fn deadlock_report(
+    cycle: &[WaitEdge],
+    waits_for: &WaitsFor,
+    senders: &BTreeMap<Name, channel::Sender>,
+) -> DeadlockReport {
     let edges = waits_for.edges();
     let blocks =
         edges.iter().map(|e| SendBlock { from: e.from.clone(), to: e.to.clone(), is_call: false }).collect::<Vec<_>>();
-    let cycle = send_cycle(&blocks);
     let mut description = String::new();
     let _ = writeln!(description, "blocked sends:");
     for edge in &edges {
-        let tag = if cycle.contains(&edge.from) && cycle.contains(&edge.to) { " [cycle]" } else { "" };
+        let tag = if cycle.contains(edge) { " [cycle]" } else { "" };
         let msg = waits_for.msg_type_of(&edge.from).unwrap_or("");
         let _ = writeln!(description, "  {} -> {}{tag}: {msg}", edge.from, edge.to);
     }
     let _ = writeln!(description, "cycle mailbox occupancy:");
-    for name in &cycle {
+    for name in cycle.iter().map(|edge| &edge.from).collect::<BTreeSet<_>>() {
         match senders.get(name) {
             Some(tx) => {
                 let max = tx.max_capacity();
@@ -772,10 +775,10 @@ async fn interpreter(
                         Err(channel::TrySendError::Closed(())) => {}
                         Err(channel::TrySendError::Full(())) => {
                             let send = tx.send_named(name.clone(), msg.typetag_name(), msg);
-                            if let Err(cycle) = poll_with_ingress(send, timers, cancel_senders, timeouts, msgs).await
-                                && !cycle.is_empty()
+                            if let Err(channel::SendError::Deadlock(cycle)) =
+                                poll_with_ingress(send, timers, cancel_senders, timeouts, msgs).await
                             {
-                                let report = deadlock_report(&inner.waits_for, &inner.senders.lock());
+                                let report = deadlock_report(&cycle, &inner.waits_for, &inner.senders.lock());
                                 tracing::error!(
                                     "stage messaging deadlock detected, aborting the stage graph:\n{}",
                                     report.description

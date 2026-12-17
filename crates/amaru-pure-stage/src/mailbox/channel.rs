@@ -106,6 +106,13 @@ pub(crate) enum TrySendError {
     Closed(()),
 }
 
+#[derive(Debug)]
+pub(crate) enum SendError {
+    Closed,
+    /// Registering the wait closed this cycle of blocked sends, starting with the sender's own edge.
+    Deadlock(Vec<WaitEdge>),
+}
+
 pub(crate) enum TrySendMsg {
     Full(Box<dyn SendData>),
     Closed(Box<dyn SendData>),
@@ -274,8 +281,8 @@ impl Sender {
         SendFut { inner, msg: Some(msg), state: None }
     }
 
-    /// Async send tracked in the wait graph. Returns `Err(cycle)` (non-empty) when registering the
-    /// wait closes a deadlock cycle; `Err(vec![])` means the mailbox closed.
+    /// Async send tracked in the wait graph. Fails with [`SendError::Deadlock`] when registering the
+    /// wait closes a deadlock cycle, and with [`SendError::Closed`] when the mailbox closed.
     pub(crate) fn send_named(self, from: Name, msg_type: &'static str, msg: Box<dyn SendData>) -> NamedSendFut {
         self.inner.shared.lock().sender_count += 1;
         let inner = self.inner.clone();
@@ -378,8 +385,8 @@ impl Future for SendFut {
         };
         let state = EntryState::new(false, false);
         let (admitted, waker) = enqueue_send(&this.inner, &mut shared, msg, &state, None);
-        drop(shared);
         if admitted {
+            drop(shared);
             if let Some(w) = waker {
                 w.wake();
             }
@@ -423,7 +430,7 @@ pub(crate) struct NamedSendFut {
 }
 
 impl Future for NamedSendFut {
-    type Output = Result<(), Vec<WaitEdge>>;
+    type Output = Result<(), SendError>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
@@ -447,16 +454,16 @@ impl Future for NamedSendFut {
                     this.registered = false;
                 }
                 this.state = None;
-                return Poll::Ready(Err(vec![]));
+                return Poll::Ready(Err(SendError::Closed));
             }
             *state.waker.lock() = Some(cx.waker().clone());
             return Poll::Pending;
         }
         if !shared.receiver_alive {
-            return Poll::Ready(Err(vec![]));
+            return Poll::Ready(Err(SendError::Closed));
         }
         let Some(msg) = this.msg.take() else {
-            return Poll::Ready(Err(vec![]));
+            return Poll::Ready(Err(SendError::Closed));
         };
         let state = EntryState::new(false, false);
         let (admitted, waker) = enqueue_send(&this.inner, &mut shared, msg, &state, Some(this.from.clone()));
@@ -470,7 +477,7 @@ impl Future for NamedSendFut {
         if let Some(cycle) = this.inner.waits_for.register(&this.from, &this.inner.name, this.msg_type) {
             remove_entry(&mut shared, &state);
             this.deadlocked = true;
-            return Poll::Ready(Err(cycle));
+            return Poll::Ready(Err(SendError::Deadlock(cycle)));
         }
         this.registered = true;
         *state.waker.lock() = Some(cx.waker().clone());

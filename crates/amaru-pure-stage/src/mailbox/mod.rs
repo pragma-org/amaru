@@ -18,4 +18,4 @@
 pub(crate) mod channel;
 mod waits_for;
 
-pub use waits_for::WaitsFor;
+pub use waits_for::{WaitEdge, WaitsFor};

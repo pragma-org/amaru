@@ -189,3 +189,21 @@ async fn terminating_dynamic_parent_drops_child() {
     assert!(running.join().await.unwrap().unexpected_exits.is_empty());
     dropped.unwrap().unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn input_send_into_full_mailbox_is_always_woken() {
+    const MESSAGES: u64 = 100_000;
+    let mut graph = TokioBuilder::default().with_mailbox_size(1);
+    let sink = graph.stage("sink", async |state: (), _msg: u64, _eff| state);
+    let sink = graph.wire_up(sink, ());
+    let input = graph.input(&sink);
+    let running = graph.run(tokio::runtime::Handle::current());
+    timeout(Duration::from_secs(10), async {
+        for msg in 0..MESSAGES {
+            input.send(msg).await.unwrap();
+        }
+    })
+    .await
+    .expect("a sender blocked on a full mailbox was never woken");
+    running.abort();
+}
