@@ -175,7 +175,7 @@ pub(super) async fn import_history(
         time::{Duration, Instant},
     };
 
-    use amaru_bootstrap::bootstrap::{import_historical_blocks, open_history_store};
+    use amaru_bootstrap::bootstrap::{BootstrapError, import_historical_blocks, open_history_store};
     use amaru_mithril::HistoricalSnapshot;
     use amaru_progress_bar::{ProgressBar, TerminalProgressBar};
 
@@ -184,6 +184,7 @@ pub(super) async fn import_history(
     if from == through.to_network_point() {
         return Ok(());
     }
+    anyhow::ensure!(!cancellation.is_cancelled(), BootstrapError::Cancelled);
     let snapshot = HistoricalSnapshot::fetch_from(network, from, through).await?;
     tokio::task::spawn_blocking(move || {
         let total_chunks = snapshot.chunk_count();
@@ -196,7 +197,7 @@ pub(super) async fn import_history(
         };
         let mut last_log = None;
         let mut downloaded_chunks = 0;
-        let blocks = snapshot.into_blocks_with_progress(|| {
+        let on_chunk_downloaded = || {
             downloaded_chunks += 1;
             if let Some(bar) = &bar {
                 bar.increment();
@@ -204,10 +205,18 @@ pub(super) async fn import_history(
                 last_log = Some(Instant::now());
                 report(downloaded_chunks, false);
             }
-        });
-        let result = blocks.and_then(|blocks| {
-            import_historical_blocks(&store, blocks.take_while(|_| !cancellation.is_cancelled()), through, |_, _| {})
-        });
+        };
+        // Both iterator creation and advancing to the next chunk can start a blocking download.
+        let result = if cancellation.is_cancelled() {
+            Err(BootstrapError::Cancelled.into())
+        } else {
+            snapshot.into_blocks_with_progress(on_chunk_downloaded).and_then(|mut blocks| {
+                let blocks = std::iter::from_fn(|| {
+                    if cancellation.is_cancelled() { Some(Err(BootstrapError::Cancelled.into())) } else { blocks.next() }
+                });
+                import_historical_blocks(&store, blocks, through, |_, _| {})
+            })
+        };
         if let Some(bar) = bar {
             bar.clear_shared();
         } else if result.is_ok() {
