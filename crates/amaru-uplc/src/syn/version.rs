@@ -17,7 +17,7 @@ use chumsky::{Parser, prelude::*};
 use super::types::{Extra, MapExtra};
 use crate::machine::MachineVersion;
 
-pub fn parser<'a>() -> impl Parser<'a, &'a str, MachineVersion, Extra<'a>> {
+pub fn parser<'a>() -> impl Parser<'a, &'a str, MachineVersion<'a>, Extra<'a>> {
     #[expect(clippy::unwrap_used)]
     text::int(10)
         .map(|v: &str| v.parse().unwrap())
@@ -28,7 +28,7 @@ pub fn parser<'a>() -> impl Parser<'a, &'a str, MachineVersion, Extra<'a>> {
         .map_with(|((major, minor), patch), e: &mut MapExtra<'a, '_>| {
             let state = e.state();
 
-            let version = MachineVersion::new(major, minor, patch);
+            let version = MachineVersion::new(state.arena, major, minor, patch);
 
             state.set_machine_version(version);
 

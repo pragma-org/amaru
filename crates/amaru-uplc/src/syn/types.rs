@@ -20,16 +20,16 @@ use crate::{arena::Arena, flat::Ctx, machine::MachineVersion};
 pub struct State<'a> {
     pub arena: &'a Arena,
     pub env: Vec<&'a str>,
-    pub machine_version: MachineVersion,
+    pub machine_version: MachineVersion<'a>,
     pub protocol_version: ProtocolVersion,
 }
 
 impl<'a> State<'a> {
     pub fn new(arena: &'a Arena, protocol_version: ProtocolVersion) -> Self {
-        Self { arena, env: Vec::new(), machine_version: MachineVersion::default(), protocol_version }
+        Self { arena, env: Vec::new(), machine_version: MachineVersion::V1_1_0, protocol_version }
     }
 
-    pub fn set_machine_version(&mut self, machine_version: MachineVersion) {
+    pub fn set_machine_version(&mut self, machine_version: MachineVersion<'a>) {
         self.machine_version = machine_version;
     }
 

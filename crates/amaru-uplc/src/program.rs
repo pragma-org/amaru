@@ -23,12 +23,12 @@ use crate::{
 
 #[derive(Debug, PartialEq)]
 pub struct Program<'a, V> {
-    pub version: MachineVersion,
+    pub version: MachineVersion<'a>,
     pub term: &'a Term<'a, V>,
 }
 
 impl<'a, V> Program<'a, V> {
-    pub fn new(arena: &'a Arena, version: MachineVersion, term: &'a Term<'a, V>) -> &'a Self {
+    pub fn new(arena: &'a Arena, version: MachineVersion<'a>, term: &'a Term<'a, V>) -> &'a Self {
         let program = Program { version, term };
 
         arena.alloc(program)
