@@ -18,7 +18,7 @@ use std::{
     sync::{Arc, Condvar, Mutex},
 };
 
-use crate::{arena::Arena, bumpalo::Bump};
+use crate::arena::Arena;
 
 pub type BumpPool = Mutex<VecDeque<Arena>>;
 
@@ -52,7 +52,7 @@ impl ArenaPool {
     pub fn new(size: usize, initial_capacity: usize) -> Self {
         let mut arenas = VecDeque::with_capacity(size);
         for _ in 0..size {
-            arenas.push_back(Arena::from_bump(Bump::with_capacity(initial_capacity)));
+            arenas.push_back(Arena::with_capacity(initial_capacity));
         }
 
         Self { inner: Arc::new(Inner { arenas: Mutex::new(arenas), condvar: Condvar::new() }) }
@@ -107,5 +107,49 @@ impl std::ops::Deref for PooledArena {
 
     fn deref(&self) -> &Self::Target {
         self.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use test_case::test_case;
+
+    use super::*;
+
+    const KIB: usize = 1024;
+
+    fn fill(arena: &Arena, bytes: usize) {
+        for _ in 0..bytes.div_ceil(KIB) {
+            arena.alloc([0u8; KIB]);
+        }
+    }
+
+    fn current_chunk_end(arena: &Arena) -> Option<usize> {
+        // SAFETY: only the chunk's address and length are read, its contents never are.
+        unsafe { arena.as_bump().iter_allocated_chunks_raw().next().map(|(start, length)| start as usize + length) }
+    }
+
+    #[test]
+    fn returning_an_arena_releases_capacity_grown_beyond_the_initial_one() {
+        let pool = ArenaPool::new(1, 64 * KIB);
+        let initial = pool.acquire().allocated_bytes();
+
+        fill(&pool.acquire(), 256 * KIB);
+
+        assert_eq!(pool.acquire().allocated_bytes(), initial);
+    }
+
+    #[test_case(64 * KIB, 32 * KIB; "within the initial capacity")]
+    #[test_case(0, KIB; "without an initial capacity")]
+    fn returning_an_arena_keeps_its_chunk(initial_capacity: usize, used: usize) {
+        let pool = ArenaPool::new(1, initial_capacity);
+
+        let arena = pool.acquire();
+        fill(&arena, used);
+        let chunk = current_chunk_end(&arena);
+        drop(arena);
+
+        assert!(chunk.is_some());
+        assert_eq!(current_chunk_end(&pool.acquire()), chunk);
     }
 }

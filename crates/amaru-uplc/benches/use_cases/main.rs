@@ -18,7 +18,6 @@ use std::{fs, time::Duration};
 
 use amaru_kernel::{PROTOCOL_VERSION_10, PlutusVersion};
 use amaru_uplc::{arena::Arena, binder::DeBruijn, flat};
-use bumpalo::Bump;
 use criterion::{Criterion, criterion_group, criterion_main};
 use itertools::Itertools;
 
@@ -31,7 +30,7 @@ pub fn bench_plutus_use_cases(c: &mut Criterion) {
 
             let script = std::fs::read(&path).unwrap();
 
-            let mut arena = Arena::from_bump(Bump::with_capacity(1_048_576));
+            let mut arena = Arena::with_capacity(1_048_576);
 
             c.bench_function(&file_name, |b| {
                 b.iter(|| {
