@@ -332,13 +332,11 @@ impl<'a> LedgerValue<'a> {
                 inner_pairs.push((tok_data as &PlutusData<'_>, qty_data as &PlutusData<'_>));
             }
 
-            let inner_pairs: &'a [_] = arena.alloc(inner_pairs);
-            let inner_map = PlutusData::map(arena, inner_pairs);
+            let inner_map = PlutusData::map(arena, inner_pairs.into_bump_slice());
             outer_pairs.push((ccy_data as &PlutusData<'_>, inner_map as &PlutusData<'_>));
         }
 
-        let outer_pairs: &'a [_] = arena.alloc(outer_pairs);
-        Ok(PlutusData::map(arena, outer_pairs))
+        Ok(PlutusData::map(arena, outer_pairs.into_bump_slice()))
     }
 
     pub fn un_value_data(arena: &'a Arena, d: &'a PlutusData<'a>) -> Result<&'a LedgerValue<'a>, ValueError> {
@@ -482,7 +480,7 @@ fn merge_tokens<'a>(
         j += 1;
     }
 
-    Ok(arena.alloc(result) as &'a [TokenEntry<'a>])
+    Ok(result.into_bump_slice())
 }
 
 /// Check that a quantity is within the 128-bit signed range: -(2^127) to (2^127 - 1).

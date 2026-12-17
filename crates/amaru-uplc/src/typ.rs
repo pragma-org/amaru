@@ -14,6 +14,20 @@
 
 use crate::arena::Arena;
 
+static TYPE_BOOL: Type<'static> = Type::Bool;
+static TYPE_INTEGER: Type<'static> = Type::Integer;
+static TYPE_STRING: Type<'static> = Type::String;
+static TYPE_BYTE_STRING: Type<'static> = Type::ByteString;
+static TYPE_UNIT: Type<'static> = Type::Unit;
+static TYPE_DATA: Type<'static> = Type::Data;
+static TYPE_G1: Type<'static> = Type::Bls12_381G1Element;
+static TYPE_G2: Type<'static> = Type::Bls12_381G2Element;
+static TYPE_ML_RESULT: Type<'static> = Type::Bls12_381MlResult;
+static TYPE_VALUE: Type<'static> = Type::Value;
+static TYPE_PAIR_DATA_DATA: Type<'static> = Type::Pair(&TYPE_DATA, &TYPE_DATA);
+static TYPE_LIST_DATA: Type<'static> = Type::List(&TYPE_DATA);
+static TYPE_LIST_PAIR_DATA_DATA: Type<'static> = Type::List(&TYPE_PAIR_DATA_DATA);
+
 #[derive(Debug, PartialEq)]
 pub enum Type<'a> {
     Bool,
@@ -32,32 +46,38 @@ pub enum Type<'a> {
 }
 
 impl<'a> Type<'a> {
-    pub fn integer(arena: &'a Arena) -> &'a Type<'a> {
-        arena.alloc(Type::Integer)
+    pub fn integer(_arena: &'a Arena) -> &'a Type<'a> {
+        &TYPE_INTEGER
     }
 
-    pub fn bool(arena: &'a Arena) -> &'a Type<'a> {
-        arena.alloc(Type::Bool)
+    pub fn bool(_arena: &'a Arena) -> &'a Type<'a> {
+        &TYPE_BOOL
     }
 
-    pub fn string(arena: &'a Arena) -> &'a Type<'a> {
-        arena.alloc(Type::String)
+    pub fn string(_arena: &'a Arena) -> &'a Type<'a> {
+        &TYPE_STRING
     }
 
-    pub fn byte_string(arena: &'a Arena) -> &'a Type<'a> {
-        arena.alloc(Type::ByteString)
+    pub fn byte_string(_arena: &'a Arena) -> &'a Type<'a> {
+        &TYPE_BYTE_STRING
     }
 
-    pub fn unit(arena: &'a Arena) -> &'a Type<'a> {
-        arena.alloc(Type::Unit)
+    pub fn unit(_arena: &'a Arena) -> &'a Type<'a> {
+        &TYPE_UNIT
     }
 
-    pub fn data(arena: &'a Arena) -> &'a Type<'a> {
-        arena.alloc(Type::Data)
+    pub fn data(_arena: &'a Arena) -> &'a Type<'a> {
+        &TYPE_DATA
     }
 
     pub fn list(arena: &'a Arena, inner: &'a Type<'a>) -> &'a Type<'a> {
-        arena.alloc(Type::List(inner))
+        if matches!(inner, Type::Data) {
+            &TYPE_LIST_DATA
+        } else if matches!(inner, Type::Pair(Type::Data, Type::Data)) {
+            &TYPE_LIST_PAIR_DATA_DATA
+        } else {
+            arena.alloc(Type::List(inner))
+        }
     }
 
     pub fn array(arena: &'a Arena, inner: &'a Type<'a>) -> &'a Type<'a> {
@@ -65,22 +85,26 @@ impl<'a> Type<'a> {
     }
 
     pub fn pair(arena: &'a Arena, fst: &'a Type<'a>, snd: &'a Type<'a>) -> &'a Type<'a> {
-        arena.alloc(Type::Pair(fst, snd))
+        if matches!((fst, snd), (Type::Data, Type::Data)) {
+            &TYPE_PAIR_DATA_DATA
+        } else {
+            arena.alloc(Type::Pair(fst, snd))
+        }
     }
 
-    pub fn g1(arena: &'a Arena) -> &'a Type<'a> {
-        arena.alloc(Type::Bls12_381G1Element)
+    pub fn g1(_arena: &'a Arena) -> &'a Type<'a> {
+        &TYPE_G1
     }
 
-    pub fn g2(arena: &'a Arena) -> &'a Type<'a> {
-        arena.alloc(Type::Bls12_381G2Element)
+    pub fn g2(_arena: &'a Arena) -> &'a Type<'a> {
+        &TYPE_G2
     }
 
-    pub fn ml_result(arena: &'a Arena) -> &'a Type<'a> {
-        arena.alloc(Type::Bls12_381MlResult)
+    pub fn ml_result(_arena: &'a Arena) -> &'a Type<'a> {
+        &TYPE_ML_RESULT
     }
 
-    pub fn value(arena: &'a Arena) -> &'a Type<'a> {
-        arena.alloc(Type::Value)
+    pub fn value(_arena: &'a Arena) -> &'a Type<'a> {
+        &TYPE_VALUE
     }
 }

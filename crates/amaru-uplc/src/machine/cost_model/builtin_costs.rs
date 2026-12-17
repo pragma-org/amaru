@@ -23,9 +23,10 @@ use crate::{
             ParamName,
             cost_argument::CostArgument,
             costing::{
-                AddedSizes, ConstantOrLinear, Cost, Costing, ExpModCost, FourArguments, LinearSize, MaxSize, MinSize,
-                MultipliedSizes, OneArgument, QuadraticFunction, SixArguments, SubtractedSizes, ThreeArguments,
-                TwoArguments, TwoArgumentsQuadraticFunction, TwoVariableLinearSize, WithInteraction,
+                AddedSizes, ConstantOrLinear, Cost, Costing, EqualsDataCosting, ExpModCost, FourArguments, LinearSize,
+                MaxSize, MinSize, MultipliedSizes, OneArgument, QuadraticFunction, SerialiseDataCosting, SixArguments,
+                SubtractedSizes, ThreeArguments, TwoArguments, TwoArgumentsQuadraticFunction, TwoVariableLinearSize,
+                UnValueDataCosting, WithInteraction,
             },
         },
     },
@@ -82,7 +83,7 @@ pub struct BuiltinCosts {
     pub insert_coin: Costing<FourArguments>,
     pub lookup_coin: Costing<ThreeArguments>,
     pub scale_value: Costing<TwoArguments>,
-    pub un_value_data: Costing<OneArgument>,
+    pub un_value_data: UnValueDataCosting,
     pub union_value: Costing<TwoArguments>,
     pub value_contains: Costing<TwoArguments>,
     pub value_data: Costing<OneArgument>,
@@ -104,14 +105,14 @@ pub struct BuiltinCosts {
     pub b_data: Costing<OneArgument>,
     pub choose_data: Costing<SixArguments>,
     pub constr_data: Costing<TwoArguments>,
-    pub equals_data: Costing<TwoArguments>,
+    pub equals_data: EqualsDataCosting,
     pub i_data: Costing<OneArgument>,
     pub list_data: Costing<OneArgument>,
     pub map_data: Costing<OneArgument>,
     pub mk_nil_data: Costing<OneArgument>,
     pub mk_nil_pair_data: Costing<OneArgument>,
     pub mk_pair_data: Costing<TwoArguments>,
-    pub serialise_data: Costing<OneArgument>,
+    pub serialise_data: SerialiseDataCosting,
     pub un_b_data: Costing<OneArgument>,
     pub un_constr_data: Costing<OneArgument>,
     pub un_i_data: Costing<OneArgument>,
@@ -318,12 +319,9 @@ impl BuiltinCosts {
                     slope: param(EqualsByteStringCpuSlope),
                 }),
             },
-            equals_data: Costing {
-                mem: TwoArguments::Constant(param(EqualsDataMem)),
-                cpu: TwoArguments::MinSize(MinSize {
-                    intercept: param(EqualsDataCpuIntercept),
-                    slope: param(EqualsDataCpuSlope),
-                }),
+            equals_data: EqualsDataCosting {
+                mem: param(EqualsDataMem),
+                cpu: MinSize { intercept: param(EqualsDataCpuIntercept), slope: param(EqualsDataCpuSlope) },
             },
             equals_integer: Costing {
                 mem: TwoArguments::Constant(param(EqualsIntegerMem)),
@@ -551,15 +549,9 @@ impl BuiltinCosts {
                     ),
                 },
             },
-            serialise_data: Costing {
-                mem: OneArgument::LinearInX(LinearSize {
-                    intercept: param(SerialiseDataMemIntercept),
-                    slope: param(SerialiseDataMemSlope),
-                }),
-                cpu: OneArgument::LinearInX(LinearSize {
-                    intercept: param(SerialiseDataCpuIntercept),
-                    slope: param(SerialiseDataCpuSlope),
-                }),
+            serialise_data: SerialiseDataCosting {
+                mem: LinearSize { intercept: param(SerialiseDataMemIntercept), slope: param(SerialiseDataMemSlope) },
+                cpu: LinearSize { intercept: param(SerialiseDataCpuIntercept), slope: param(SerialiseDataCpuSlope) },
             },
             sha2_256: Costing {
                 mem: OneArgument::Constant(param(Sha2256Mem)),
@@ -981,16 +973,13 @@ impl BuiltinCosts {
                     slope: param(ValueDataMemSlope),
                 }),
             },
-            un_value_data: Costing {
-                cpu: OneArgument::Quadratic(QuadraticFunction {
+            un_value_data: UnValueDataCosting {
+                cpu: QuadraticFunction {
                     coeff_0: param(UnValueDataCpuC0),
                     coeff_1: param(UnValueDataCpuC1),
                     coeff_2: param(UnValueDataCpuC2),
-                }),
-                mem: OneArgument::LinearInX(LinearSize {
-                    intercept: param(UnValueDataMemIntercept),
-                    slope: param(UnValueDataMemSlope),
-                }),
+                },
+                mem: LinearSize { intercept: param(UnValueDataMemIntercept), slope: param(UnValueDataMemSlope) },
             },
             scale_value: Costing {
                 cpu: TwoArguments::LinearInY(LinearSize {
@@ -1061,11 +1050,11 @@ impl BuiltinCosts {
             DefaultFunction::UnListData => cost(&self.un_list_data, args),
             DefaultFunction::UnIData => cost(&self.un_i_data, args),
             DefaultFunction::UnBData => cost(&self.un_b_data, args),
-            DefaultFunction::EqualsData => cost(&self.equals_data, args),
+            DefaultFunction::EqualsData => self.equals_data.cost_for_sizes(args[0].size(), args[1].size()),
             DefaultFunction::MkPairData => cost(&self.mk_pair_data, args),
             DefaultFunction::MkNilData => cost(&self.mk_nil_data, args),
             DefaultFunction::MkNilPairData => cost(&self.mk_nil_pair_data, args),
-            DefaultFunction::SerialiseData => cost(&self.serialise_data, args),
+            DefaultFunction::SerialiseData => self.serialise_data.cost_for_size(args[0].size()),
             DefaultFunction::Bls12_381_G1_Add => cost(&self.bls12_381_g1_add, args),
             DefaultFunction::Bls12_381_G1_Neg => cost(&self.bls12_381_g1_neg, args),
             DefaultFunction::Bls12_381_G1_ScalarMul => cost(&self.bls12_381_g1_scalar_mul, args),
@@ -1109,7 +1098,7 @@ impl BuiltinCosts {
             DefaultFunction::UnionValue => cost(&self.union_value, args),
             DefaultFunction::ValueContains => cost(&self.value_contains, args),
             DefaultFunction::ValueData => cost(&self.value_data, args),
-            DefaultFunction::UnValueData => cost(&self.un_value_data, args),
+            DefaultFunction::UnValueData => self.un_value_data.cost_for_size(args[0].size()),
             DefaultFunction::ScaleValue => cost(&self.scale_value, args),
         }
     }

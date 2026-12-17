@@ -18,7 +18,7 @@ use super::{ExBudget, MachineVersion, value::Value};
 use crate::{
     binder::Eval,
     bls::BlsError,
-    constant::{Constant, Integer, List},
+    constant::{Constant, Integer, ProtoList},
     data::PlutusData,
     ledger_value::ValueError,
     term::Term,
@@ -73,7 +73,7 @@ pub enum RuntimeError<'a> {
     #[error("Malformed data")]
     MalFormedData(&'a PlutusData<'a>),
     #[error("Empty list")]
-    EmptyList(&'a List<'a>),
+    EmptyList(&'a ProtoList<'a>),
     #[error("Unexpected Ed25519 public key length")]
     UnexpectedEd25519PublicKeyLength(TryFromSliceError),
     #[error("Unexpected Ed25519 signature length")]
@@ -160,7 +160,7 @@ where
         MachineError::runtime(RuntimeError::ExpectedArray(constant))
     }
 
-    pub fn empty_list(constant: &'a List<'a>) -> Self {
+    pub fn empty_list(constant: &'a ProtoList<'a>) -> Self {
         MachineError::runtime(RuntimeError::EmptyList(constant))
     }
 

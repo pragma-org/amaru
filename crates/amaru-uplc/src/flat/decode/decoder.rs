@@ -338,9 +338,8 @@ impl<'b> Decoder<'b> {
         let b = self.bytes(arena)?;
 
         let s = BumpString::from_utf8(b).map_err(|e| FlatDecodeError::DecodeUtf8(e.utf8_error()))?;
-        let s = arena.alloc(s);
 
-        Ok(s)
+        Ok(s.into_bump_str())
     }
 
     /// Increment used bits by 1.

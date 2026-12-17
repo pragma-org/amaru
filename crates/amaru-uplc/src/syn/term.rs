@@ -139,11 +139,10 @@ pub fn parser<'a>() -> impl Parser<'a, &'a str, &'a Term<'a, DeBruijn>, Extra<'a
                     let state = e.state();
 
                     let fields = BumpVec::from_iter_in(fields, state.arena.as_bump());
-                    let fields = state.arena.alloc(fields);
 
                     match tag.parse::<usize>() {
                         Ok(t) => {
-                            let ret = Term::constr(state.arena, t, fields);
+                            let ret = Term::constr(state.arena, t, fields.into_bump_slice());
 
                             if !state.is_constr_case_available() {
                                 emitter.emit(Rich::custom(e.span(), "constr is not available for this UPLC version"));
@@ -166,9 +165,8 @@ pub fn parser<'a>() -> impl Parser<'a, &'a str, &'a Term<'a, DeBruijn>, Extra<'a
                     let state = e.state();
 
                     let branches = BumpVec::from_iter_in(branches, state.arena.as_bump());
-                    let branches = state.arena.alloc(branches);
 
-                    let ret = Term::case(state.arena, tag, branches);
+                    let ret = Term::case(state.arena, tag, branches.into_bump_slice());
 
                     if !state.is_constr_case_available() {
                         emitter.emit(Rich::custom(e.span(), "case is not available for this UPLC version"));

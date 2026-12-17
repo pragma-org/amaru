@@ -31,9 +31,8 @@ pub fn parser<'a>() -> impl Parser<'a, &'a str, &'a PlutusData<'a>, Extra<'a>> {
                     let state = e.state();
 
                     let bytes = BumpVec::from_iter_in(v, state.arena.as_bump());
-                    let bytes = state.arena.alloc(bytes);
 
-                    PlutusData::byte_string(state.arena, bytes)
+                    PlutusData::byte_string(state.arena, bytes.into_bump_slice())
                 },
             ),
             just('I')
@@ -61,10 +60,9 @@ pub fn parser<'a>() -> impl Parser<'a, &'a str, &'a PlutusData<'a>, Extra<'a>> {
                     let state = e.state();
 
                     let fields = BumpVec::from_iter_in(fields, state.arena.as_bump());
-                    let fields = state.arena.alloc(fields);
 
                     #[expect(clippy::unwrap_used)]
-                    PlutusData::constr(state.arena, tag.parse().unwrap(), fields)
+                    PlutusData::constr(state.arena, tag.parse().unwrap(), fields.into_bump_slice())
                 }),
             just("List")
                 .padded()
@@ -73,9 +71,8 @@ pub fn parser<'a>() -> impl Parser<'a, &'a str, &'a PlutusData<'a>, Extra<'a>> {
                     let state = e.state();
 
                     let fields = BumpVec::from_iter_in(items, state.arena.as_bump());
-                    let fields = state.arena.alloc(fields);
 
-                    PlutusData::list(state.arena, fields)
+                    PlutusData::list(state.arena, fields.into_bump_slice())
                 }),
             just("Map")
                 .padded()
@@ -95,9 +92,8 @@ pub fn parser<'a>() -> impl Parser<'a, &'a str, &'a PlutusData<'a>, Extra<'a>> {
                     let state = e.state();
 
                     let fields = BumpVec::from_iter_in(items, state.arena.as_bump());
-                    let fields = state.arena.alloc(fields);
 
-                    PlutusData::map(state.arena, fields)
+                    PlutusData::map(state.arena, fields.into_bump_slice())
                 }),
         ))
         .boxed()

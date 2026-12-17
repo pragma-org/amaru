@@ -24,7 +24,8 @@ use crate::{
     arena::Arena,
     binder::{Binder, DeBruijn},
     builtin::DefaultFunction,
-    constant::Constant,
+    constant::{Constant, ProtoList},
+    data::PlutusData,
     ledger_value::{CurrencyEntry, LedgerValue, TokenEntry, check_quantity_range, count_stats},
     machine::MachineVersion,
     program::Program,
@@ -185,9 +186,7 @@ where
             if fields.len() > max_fields {
                 return Err(FlatDecodeError::ConstructorTooWide(fields.len(), max_fields));
             }
-            let fields = ctx.arena.alloc(fields);
-
-            let term = Term::constr(ctx.arena, tag, fields);
+            let term = Term::constr(ctx.arena, tag, fields.into_bump_slice());
 
             Ok(term)
         }
@@ -199,9 +198,7 @@ where
 
             let constr = decode_term(ctx, decoder)?;
             let branches = decoder.list_with(ctx, decode_term)?;
-            let branches = ctx.arena.alloc(branches);
-
-            Ok(Term::case(ctx.arena, constr, branches))
+            Ok(Term::case(ctx.arena, constr, branches.into_bump_slice()))
         }
         _ => Err(FlatDecodeError::UnknownTermConstructor(tag)),
     }
@@ -271,9 +268,8 @@ fn decode_constant_with_type<'a>(
         }
         Type::ByteString => {
             let b = d.bytes(ctx.arena)?;
-            let b = ctx.arena.alloc(b);
 
-            Ok(Constant::byte_string(ctx.arena, b))
+            Ok(Constant::byte_string(ctx.arena, b.into_bump_slice()))
         }
         Type::Bool => {
             let v = d.bit()?;
@@ -282,34 +278,36 @@ fn decode_constant_with_type<'a>(
         }
         Type::String => {
             let s = d.utf8(ctx.arena)?;
-            let s = ctx.arena.alloc(s);
 
             Ok(Constant::string(ctx.arena, s))
         }
         Type::Unit => Ok(Constant::unit(ctx.arena)),
+        Type::List(Type::Data) => {
+            let items = d.list_with(ctx, decode_data)?;
+            let list = ProtoList::from_data_slice(ctx.arena, items.into_bump_slice());
+            Ok(Constant::proto_list_from(ctx.arena, list))
+        }
+        Type::List(Type::Pair(Type::Data, Type::Data)) => {
+            let pairs = d.list_with(ctx, |ctx, d| Ok((decode_data(ctx, d)?, decode_data(ctx, d)?)))?;
+            let list = ProtoList::from_data_pair_slice(ctx.arena, pairs.into_bump_slice());
+            Ok(Constant::proto_list_from(ctx.arena, list))
+        }
         Type::List(sub_typ) => {
             let fields = d.list_with(ctx, |ctx, d| decode_constant_with_type(ctx, d, sub_typ))?;
-            let fields = ctx.arena.alloc(fields);
 
-            Ok(Constant::proto_list(ctx.arena, sub_typ, fields))
+            Ok(Constant::proto_list(ctx.arena, sub_typ, fields.into_bump_slice()))
         }
         Type::Array(sub_typ) => {
             let fields = d.list_with(ctx, |ctx, d| decode_constant_with_type(ctx, d, sub_typ))?;
-            let fields = ctx.arena.alloc(fields);
-            Ok(Constant::proto_array(ctx.arena, sub_typ, fields))
+            Ok(Constant::proto_array(ctx.arena, sub_typ, fields.into_bump_slice()))
         }
         Type::Pair(sub_typ1, sub_typ2) => {
             let fst = decode_constant_with_type(ctx, d, sub_typ1)?;
             let snd = decode_constant_with_type(ctx, d, sub_typ2)?;
 
-            Ok(Constant::proto_pair(ctx.arena, sub_typ1, sub_typ2, fst, snd))
+            Ok(Constant::proto_pair(ctx.arena, fst, snd))
         }
-        Type::Data => {
-            let cbor = d.bytes(ctx.arena)?;
-            let data = minicbor::decode_with(&cbor, &mut SimpleCtx { arena: ctx.arena })?;
-
-            Ok(Constant::data(ctx.arena, data))
-        }
+        Type::Data => Ok(Constant::data(ctx.arena, decode_data(ctx, d)?)),
         // BLS12-381 element *values* have no flat encoding: their `Flat` instances fail in the
         // Haskell implementation (plutus #5663), so a script carrying an actual BLS constant is
         // malformed there too. The *types* must still decode (see `type_from_tags`) so that
@@ -320,6 +318,11 @@ fn decode_constant_with_type<'a>(
         }
         Type::Value => decode_value(ctx, d),
     }
+}
+
+fn decode_data<'a>(ctx: &mut Ctx<'a>, d: &mut Decoder<'_>) -> Result<&'a PlutusData<'a>, FlatDecodeError> {
+    let cbor = d.bytes(ctx.arena)?;
+    Ok(minicbor::decode_with(&cbor, &mut SimpleCtx { arena: ctx.arena })?)
 }
 
 fn decode_value<'a>(ctx: &mut Ctx<'a>, d: &mut Decoder<'_>) -> Result<&'a Constant<'a>, FlatDecodeError> {
@@ -336,7 +339,7 @@ fn decode_value<'a>(ctx: &mut Ctx<'a>, d: &mut Decoder<'_>) -> Result<&'a Consta
             return Err(FlatDecodeError::Message("Value key exceeds 32 bytes".into()));
         }
 
-        let ccy: &'a [u8] = arena.alloc(ccy);
+        let ccy: &'a [u8] = ccy.into_bump_slice();
 
         // Currency symbols must be strictly ascending
         if let Some(prev) = prev_ccy
@@ -357,7 +360,7 @@ fn decode_value<'a>(ctx: &mut Ctx<'a>, d: &mut Decoder<'_>) -> Result<&'a Consta
                 return Err(FlatDecodeError::Message("Value token name exceeds 32 bytes".into()));
             }
 
-            let tok: &'a [u8] = arena.alloc(tok);
+            let tok: &'a [u8] = tok.into_bump_slice();
 
             // Token names must be strictly ascending
             if let Some(prev) = prev_tok

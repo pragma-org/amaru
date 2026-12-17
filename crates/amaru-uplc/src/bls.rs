@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use bumpalo::collections::Vec as BumpVec;
 use once_cell::sync::Lazy;
 
 use crate::{
@@ -52,7 +51,7 @@ impl Compressable for blst::blst_p1 {
             blst::blst_p1_compress(&mut out as *mut _, self);
         };
 
-        arena.alloc(BumpVec::from_iter_in(out, arena.as_bump()))
+        arena.alloc(out)
     }
 
     fn uncompress<'a>(arena: &'a Arena, bytes: &[u8]) -> Result<&'a Self, BlsError> {
@@ -92,7 +91,7 @@ impl Compressable for blst::blst_p2 {
             blst::blst_p2_compress(&mut out as *mut _, self);
         };
 
-        arena.alloc(BumpVec::from_iter_in(out, arena.as_bump()))
+        arena.alloc(out)
     }
 
     fn uncompress<'a>(arena: &'a Arena, bytes: &[u8]) -> Result<&'a Self, BlsError> {

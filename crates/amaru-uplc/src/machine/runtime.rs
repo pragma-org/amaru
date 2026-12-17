@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#![expect(clippy::unwrap_used, clippy::expect_used, clippy::wildcard_enum_match_arm)]
+#![expect(clippy::unwrap_used, clippy::expect_used)]
 
 use std::{array::TryFromSliceError, str};
 
@@ -24,10 +24,10 @@ use crate::{
     binder::Eval,
     bls::{Compressable, SCALAR_PERIOD},
     builtin::DefaultFunction,
-    constant::{self, Constant, Integer, Natural},
+    constant::{self, Constant, Integer, Natural, ProtoList},
     data::PlutusData,
     ledger_value::{self, LedgerValue, ValueError},
-    machine::cost_model::cost_argument::{DataNodeCount, FixedSize, ListLength, StringSize, integer_log2},
+    machine::cost_model::cost_argument::{FixedSize, ListLength, StringSize, integer_log2},
     typ::Type,
 };
 
@@ -56,6 +56,45 @@ fn prepare_msm_scalar(arena: &Arena, si: &Integer, scalar_buf: &mut blst::blst_s
         blst::blst_scalar_from_bendian(scalar_buf as *mut _, padded.as_ptr() as *const _);
     }
     scalar_bytes.extend_from_slice(&scalar_buf.b);
+}
+
+/// Validate and collect `(scalar, point)` inputs for BLS12-381 G1/G2 multi-scalar multiplication
+/// in a single O(n) pass, skipping infinity points after checking scalar bounds.
+fn collect_msm_inputs<'a, P: Copy + 'a, V: Eval<'a>>(
+    arena: &'a Arena,
+    scalars: &ProtoList<'a>,
+    points: &ProtoList<'a>,
+    extract_point: impl Fn(&'a Constant<'a>) -> Result<&'a P, MachineError<'a, V>>,
+    is_inf: impl Fn(&P) -> bool,
+) -> Result<(Vec<u8>, Vec<P>), MachineError<'a, V>> {
+    let n = scalars.len().min(points.len());
+    let size_scalar = size_of::<blst::blst_scalar>();
+
+    let mut scalar_bytes = Vec::with_capacity(n * size_scalar);
+    let mut proj_points = Vec::with_capacity(n);
+    let mut scalar_buf = blst::blst_scalar::default();
+
+    for (scalar, point) in scalars.iter(arena).zip(points.iter(arena)) {
+        let Constant::Integer(si) = scalar else {
+            return Err(MachineError::type_mismatch(Type::Integer, scalar));
+        };
+
+        let pi = extract_point(point)?;
+
+        // Validate range even for infinity points.
+        check_multi_scalar_range(si).map_err(MachineError::runtime)?;
+
+        // Skip infinity points: scalar * infinity = identity,
+        // and infinity poisons the batch affine conversion.
+        if is_inf(pi) {
+            continue;
+        }
+
+        prepare_msm_scalar(arena, si, &mut scalar_buf, &mut scalar_bytes);
+        proj_points.push(*pi);
+    }
+
+    Ok((scalar_bytes, proj_points))
 }
 
 #[derive(Debug)]
@@ -165,9 +204,7 @@ where
                 result.extend_from_slice(arg1);
                 result.extend_from_slice(arg2);
 
-                let result = self.arena.alloc(result);
-
-                let value = Value::byte_string(self.arena, result);
+                let value = Value::byte_string(self.arena, result.into_bump_slice());
 
                 Ok(value)
             }
@@ -182,14 +219,12 @@ where
 
                 self.spend_budget(budget)?;
 
-                let mut new = BumpString::new_in(self.arena.as_bump());
+                let mut new = BumpString::with_capacity_in(arg1.len() + arg2.len(), self.arena.as_bump());
 
                 new.push_str(arg1);
                 new.push_str(arg2);
 
-                let new = self.arena.alloc(new);
-
-                let value = Value::string(self.arena, new);
+                let value = Value::string(self.arena, new.into_bump_str());
 
                 Ok(value)
             }
@@ -301,9 +336,7 @@ where
 
                 ret.extend_from_slice(arg2);
 
-                let ret = self.arena.alloc(ret);
-
-                let value = Value::byte_string(self.arena, ret);
+                let value = Value::byte_string(self.arena, ret.into_bump_slice());
 
                 Ok(value)
             }
@@ -321,6 +354,9 @@ where
                 if *typ != Type::Data {
                     return Err(MachineError::type_mismatch(Type::Data, runtime.args[1].unwrap_constant()?));
                 }
+                let Some(fields) = fields.try_into_data_list(self.arena) else {
+                    return Err(MachineError::type_mismatch(Type::Data, runtime.args[1].unwrap_constant()?));
+                };
 
                 // NOTE:
                 // From pv11, Haskell requires the tag to fit in a Word64, so a tag outside
@@ -331,16 +367,7 @@ where
                 // We fail those too, which diverges from Haskell only if a historical pv10 transaction builds such a tag and still succeeds.
                 // No such transaction has been seen, but one could, in theory, exist on a private network.
                 let tag = u64::try_from(tag).map_err(|_| MachineError::constr_tag_out_of_bounds(tag))?;
-                let fields: BumpVec<'_, _> = fields
-                    .iter()
-                    .map(|d| match d {
-                        Constant::Data(d) => *d,
-                        _ => unreachable!(),
-                    })
-                    .collect_in(self.arena.as_bump());
-                let fields = self.arena.alloc(fields);
-
-                let data = PlutusData::constr(self.arena, tag, fields);
+                let data = PlutusData::constr_from_list(self.arena, tag, fields);
 
                 let constant = Constant::data(self.arena, data);
 
@@ -390,15 +417,7 @@ where
 
                 self.spend_budget(budget)?;
 
-                let s_bytes = arg1.as_bytes();
-
-                let mut bytes = BumpVec::with_capacity_in(s_bytes.len(), self.arena.as_bump());
-
-                bytes.extend_from_slice(s_bytes);
-
-                let bytes = self.arena.alloc(bytes);
-
-                let value = Value::byte_string(self.arena, bytes);
+                let value = Value::byte_string(self.arena, arg1.as_bytes());
 
                 Ok(value)
             }
@@ -423,7 +442,7 @@ where
                 let d1 = runtime.args[0].unwrap_constant()?.unwrap_data()?;
                 let d2 = runtime.args[1].unwrap_constant()?.unwrap_data()?;
 
-                let budget = self.costs.builtin_costs.get_cost(DefaultFunction::EqualsData, &[d1.into(), d2.into()]);
+                let budget = self.costs.builtin_costs.equals_data.cost_budgeted(d1, d2, self.remaining_budget());
 
                 self.spend_budget(budget)?;
 
@@ -462,7 +481,7 @@ where
                 Ok(value)
             }
             DefaultFunction::FstPair => {
-                let (_, _, first, second) = runtime.args[0].unwrap_pair()?;
+                let (first, second) = runtime.args[0].unwrap_pair()?;
 
                 let budget = self.costs.builtin_costs.get_cost(DefaultFunction::FstPair, &[(&(first, second)).into()]);
 
@@ -483,7 +502,7 @@ where
                 if list.is_empty() {
                     Err(MachineError::empty_list(list))
                 } else {
-                    let value = Value::con(self.arena, list.first().expect("non-empty list"));
+                    let value = Value::con(self.arena, list.first(self.arena).expect("non-empty list"));
 
                     Ok(value)
                 }
@@ -624,17 +643,11 @@ where
                 if *typ != Type::Data {
                     return Err(MachineError::type_mismatch(Type::Data, runtime.args[0].unwrap_constant()?));
                 }
+                let Some(fields) = fields.try_into_data_list(self.arena) else {
+                    return Err(MachineError::type_mismatch(Type::Data, runtime.args[0].unwrap_constant()?));
+                };
 
-                let fields: BumpVec<'_, _> = fields
-                    .iter()
-                    .map(|d| match d {
-                        Constant::Data(d) => *d,
-                        _ => unreachable!(),
-                    })
-                    .collect_in(self.arena.as_bump());
-                let fields = self.arena.alloc(fields);
-
-                let value = PlutusData::list(self.arena, fields).constant(self.arena).value(self.arena);
+                let value = PlutusData::list_from_list(self.arena, fields).constant(self.arena).value(self.arena);
 
                 Ok(value)
             }
@@ -647,28 +660,18 @@ where
                         runtime.args[0].unwrap_constant()?,
                     ));
                 }
-
                 let budget = self.costs.builtin_costs.get_cost(DefaultFunction::MapData, &[(&ListLength(list)).into()]);
 
                 self.spend_budget(budget)?;
 
-                let mut map = BumpVec::new_in(self.arena.as_bump());
+                let Some(pairs) = list.try_into_data_map(self.arena) else {
+                    return Err(MachineError::type_mismatch(
+                        Type::List(Type::pair(self.arena, Type::data(self.arena), Type::data(self.arena))),
+                        runtime.args[0].unwrap_constant()?,
+                    ));
+                };
 
-                for item in list {
-                    let Constant::ProtoPair(Type::Data, Type::Data, left, right) = item else {
-                        unreachable!("is this really unreachable?")
-                    };
-
-                    let Constant::Data(key) = left else { unreachable!() };
-
-                    let Constant::Data(value) = right else { unreachable!() };
-
-                    map.push((*key, *value));
-                }
-
-                let map = self.arena.alloc(map);
-
-                let value = PlutusData::map(self.arena, map).constant(self.arena).value(self.arena);
+                let value = PlutusData::map_from_list(self.arena, pairs).constant(self.arena).value(self.arena);
 
                 Ok(value)
             }
@@ -687,7 +690,7 @@ where
                     return Err(MachineError::mk_cons_type_mismatch(item));
                 }
 
-                let constant = Constant::proto_list_cons(self.arena, typ, item, list);
+                let constant = Constant::proto_list_cons(self.arena, item, *list);
 
                 let value = constant.value(self.arena);
 
@@ -700,10 +703,7 @@ where
 
                 self.spend_budget(budget)?;
 
-                let list = BumpVec::new_in(self.arena.as_bump());
-                let list = self.arena.alloc(list);
-
-                let constant = Constant::proto_list(self.arena, Type::data(self.arena), list);
+                let constant = Constant::proto_list(self.arena, &Type::Data, &[]);
 
                 let value = Value::con(self.arena, constant);
 
@@ -717,14 +717,7 @@ where
 
                 self.spend_budget(budget)?;
 
-                let list = BumpVec::new_in(self.arena.as_bump());
-                let list = self.arena.alloc(list);
-
-                let constant = Constant::proto_list(
-                    self.arena,
-                    Type::pair(self.arena, Type::data(self.arena), Type::data(self.arena)),
-                    list,
-                );
+                let constant = Constant::proto_list(self.arena, &Type::Pair(&Type::Data, &Type::Data), &[]);
 
                 let value = Value::con(self.arena, constant);
 
@@ -738,13 +731,8 @@ where
 
                 self.spend_budget(budget)?;
 
-                let constant = Constant::proto_pair(
-                    self.arena,
-                    Type::data(self.arena),
-                    Type::data(self.arena),
-                    Constant::data(self.arena, d1),
-                    Constant::data(self.arena, d2),
-                );
+                let constant =
+                    Constant::proto_pair(self.arena, Constant::data(self.arena, d1), Constant::data(self.arena, d2));
 
                 let value = Value::con(self.arena, constant);
 
@@ -837,7 +825,7 @@ where
             DefaultFunction::SerialiseData => {
                 let arg1 = runtime.args[0].unwrap_constant()?.unwrap_data()?;
 
-                let budget = self.costs.builtin_costs.get_cost(DefaultFunction::SerialiseData, &[arg1.into()]);
+                let budget = self.costs.builtin_costs.serialise_data.cost_budgeted(arg1, self.remaining_budget());
 
                 self.spend_budget(budget)?;
 
@@ -915,7 +903,7 @@ where
                 Ok(value)
             }
             DefaultFunction::SndPair => {
-                let (_, _, first, second) = runtime.args[0].unwrap_pair()?;
+                let (first, second) = runtime.args[0].unwrap_pair()?;
 
                 let budget = self.costs.builtin_costs.get_cost(DefaultFunction::SndPair, &[(&(first, second)).into()]);
 
@@ -943,7 +931,7 @@ where
                 Ok(value)
             }
             DefaultFunction::TailList => {
-                let (t1, list) = runtime.args[0].unwrap_list()?;
+                let (_, list) = runtime.args[0].unwrap_list()?;
 
                 let budget =
                     self.costs.builtin_costs.get_cost(DefaultFunction::TailList, &[(&ListLength(list)).into()]);
@@ -954,7 +942,7 @@ where
                     Err(MachineError::empty_list(list))
                 } else {
                     let constant =
-                        Constant::proto_list_from(self.arena, t1, list.tail(self.arena).expect("non-empty list"));
+                        Constant::proto_list_from(self.arena, list.tail(self.arena).expect("non-empty list"));
 
                     let value = Value::con(self.arena, constant);
 
@@ -993,16 +981,10 @@ where
 
                 self.spend_budget(budget)?;
 
-                let list: BumpVec<'_, _> =
-                    fields.iter().map(|d| Constant::data(self.arena, d)).collect_in(self.arena.as_bump());
-                let list = self.arena.alloc(list);
-
                 let constant = Constant::proto_pair(
                     self.arena,
-                    Type::integer(self.arena),
-                    Type::list(self.arena, Type::data(self.arena)),
                     Constant::integer_from(self.arena, *tag as i128),
-                    Constant::proto_list(self.arena, Type::data(self.arena), list),
+                    Constant::proto_list_from(self.arena, ProtoList::from_data_list(fields)),
                 );
 
                 let value = Value::con(self.arena, constant);
@@ -1029,11 +1011,7 @@ where
 
                 self.spend_budget(budget)?;
 
-                let list: BumpVec<'_, _> =
-                    list.iter().map(|d| Constant::data(self.arena, d)).collect_in(self.arena.as_bump());
-                let list = self.arena.alloc(list);
-
-                let constant = Constant::proto_list(self.arena, Type::data(self.arena), list);
+                let constant = Constant::proto_list_from(self.arena, ProtoList::from_data_list(list));
 
                 let value = Value::con(self.arena, constant);
 
@@ -1047,25 +1025,7 @@ where
 
                 self.spend_budget(budget)?;
 
-                let list: BumpVec<'_, _> = map
-                    .iter()
-                    .map(|(k, v)| {
-                        Constant::proto_pair(
-                            self.arena,
-                            Type::data(self.arena),
-                            Type::data(self.arena),
-                            Constant::data(self.arena, k),
-                            Constant::data(self.arena, v),
-                        )
-                    })
-                    .collect_in(self.arena.as_bump());
-                let list = self.arena.alloc(list);
-
-                let constant = Constant::proto_list(
-                    self.arena,
-                    Type::pair(self.arena, Type::data(self.arena), Type::data(self.arena)),
-                    list,
-                );
+                let constant = Constant::proto_list_from(self.arena, ProtoList::from_data_map(map));
 
                 let value = Value::con(self.arena, constant);
 
@@ -1625,9 +1585,7 @@ where
 
                     new_bytes.resize(size_unwrapped, 0);
 
-                    let new_bytes = self.arena.alloc(new_bytes);
-
-                    let value = Value::byte_string(self.arena, new_bytes);
+                    let value = Value::byte_string(self.arena, new_bytes.into_bump_slice());
 
                     return Ok(value);
                 }
@@ -1651,9 +1609,7 @@ where
                     }
                 };
 
-                let bytes = self.arena.alloc(bytes);
-
-                let value = Value::byte_string(self.arena, bytes);
+                let value = Value::byte_string(self.arena, bytes.leak());
 
                 Ok(value)
             }
@@ -1701,8 +1657,7 @@ where
                 } else {
                     left_bytes.iter().zip(right_bytes).map(|(b1, b2)| b1 & b2).collect_in(self.arena.as_bump())
                 };
-                let result = self.arena.alloc(bytes_result);
-                let value = Value::byte_string(self.arena, result);
+                let value = Value::byte_string(self.arena, bytes_result.into_bump_slice());
                 Ok(value)
             }
             DefaultFunction::OrByteString => {
@@ -1730,8 +1685,7 @@ where
                     left_bytes.iter().zip(right_bytes).map(|(b1, b2)| b1 | b2).collect_in(self.arena.as_bump())
                 };
 
-                let result = self.arena.alloc(bytes_result);
-                let value = Value::byte_string(self.arena, result);
+                let value = Value::byte_string(self.arena, bytes_result.into_bump_slice());
 
                 Ok(value)
             }
@@ -1760,8 +1714,7 @@ where
                     left_bytes.iter().zip(right_bytes).map(|(b1, b2)| b1 ^ b2).collect_in(self.arena.as_bump())
                 };
 
-                let result = self.arena.alloc(bytes_result);
-                let value = Value::byte_string(self.arena, result);
+                let value = Value::byte_string(self.arena, bytes_result.into_bump_slice());
 
                 Ok(value)
             }
@@ -1773,9 +1726,8 @@ where
                 self.spend_budget(budget)?;
 
                 let result: BumpVec<'_, u8> = bytes.iter().map(|b| b ^ 255).collect_in(self.arena.as_bump());
-                let result = self.arena.alloc(result);
 
-                Ok(Value::byte_string(self.arena, result))
+                Ok(Value::byte_string(self.arena, result.into_bump_slice()))
             }
             DefaultFunction::ReadBit => {
                 let bytes = runtime.args[0].unwrap_byte_string()?;
@@ -1828,7 +1780,7 @@ where
                 let mut bytes = BumpVec::with_capacity_in(original_bytes.len(), self.arena.as_bump());
                 bytes.extend_from_slice(original_bytes);
 
-                for index in indices {
+                for index in indices.iter(self.arena) {
                     let Constant::Integer(bit_index) = index else { unreachable!("bit_index must be an integer") };
 
                     if bit_index.is_negative() || *bit_index >= &Integer::from(bytes.len() * 8) {
@@ -1847,8 +1799,7 @@ where
                     }
                 }
 
-                let result = self.arena.alloc(bytes);
-                Ok(Value::byte_string(self.arena, result))
+                Ok(Value::byte_string(self.arena, bytes.into_bump_slice()))
             }
             DefaultFunction::ReplicateByte => {
                 let size = runtime.args[0].unwrap_integer()?;
@@ -1897,9 +1848,8 @@ where
 
                 let mut result = BumpVec::with_capacity_in(size, self.arena.as_bump());
                 result.resize(size, byte);
-                let result = self.arena.alloc(result);
 
-                Ok(Value::byte_string(self.arena, result))
+                Ok(Value::byte_string(self.arena, result.into_bump_slice()))
             }
             DefaultFunction::ShiftByteString => {
                 let bytes = runtime.args[0].unwrap_byte_string()?;
@@ -1916,7 +1866,7 @@ where
                 let length = bytes.len();
                 let mut result = BumpVec::with_capacity_in(length, self.arena.as_bump());
                 result.resize(length, 0);
-                let result = self.arena.alloc(result);
+                let result = result.into_bump_slice_mut();
 
                 let shift_abs = shift.unsigned_abs();
 
@@ -2010,7 +1960,7 @@ where
                 let length = bytes.len();
                 let mut result = BumpVec::with_capacity_in(length, self.arena.as_bump());
                 result.extend_from_slice(bytes);
-                let result = self.arena.alloc(result);
+                let result = result.into_bump_slice_mut();
 
                 if bytes.is_empty() {
                     return Ok(Value::byte_string(self.arena, result));
@@ -2142,7 +2092,7 @@ where
             }
             DefaultFunction::DropList => {
                 let elements_to_drop = runtime.args[0].unwrap_integer()?;
-                let (list_type, list) = runtime.args[1].unwrap_list()?;
+                let (_, list) = runtime.args[1].unwrap_list()?;
 
                 let arg0: i64 = i64::try_from(&elements_to_drop.unsigned_abs()).unwrap_or(i64::MAX);
 
@@ -2154,7 +2104,7 @@ where
                 self.spend_budget(budget)?;
 
                 if elements_to_drop.is_negative() {
-                    let constant = Constant::proto_list_from(self.arena, list_type, list);
+                    let constant = Constant::proto_list_from(self.arena, *list);
                     let value = Value::con(self.arena, constant);
                     return Ok(value);
                 }
@@ -2167,7 +2117,7 @@ where
 
                 let remaining_list = list.drop(self.arena, elements_to_drop_usize);
 
-                let constant = Constant::proto_list_from(self.arena, list_type, remaining_list);
+                let constant = Constant::proto_list_from(self.arena, remaining_list);
                 let value = Value::con(self.arena, constant);
 
                 Ok(value)
@@ -2194,7 +2144,7 @@ where
 
                 self.spend_budget(budget)?;
 
-                let array: BumpVec<'_, _> = list.iter().collect_in(self.arena.as_bump());
+                let array: BumpVec<'_, _> = list.iter(self.arena).collect_in(self.arena.as_bump());
                 let constant = Constant::proto_array(self.arena, list_type, array.into_bump_slice());
 
                 let value = Value::con(self.arena, constant);
@@ -2232,47 +2182,27 @@ where
 
                 self.spend_budget(budget)?;
 
-                let n = scalars.len().min(points.len());
-                let size_scalar = size_of::<blst::blst_scalar>();
-
-                let mut scalar_bytes = Vec::with_capacity(n * size_scalar);
-                let mut proj_points = Vec::with_capacity(n);
-                let mut scalar_buf = blst::blst_scalar::default();
-
-                for (scalar, point) in scalars.iter().zip(points.iter()) {
-                    let Constant::Integer(si) = scalar else {
-                        return Err(MachineError::type_mismatch(Type::Integer, scalar));
-                    };
-
-                    let Constant::Bls12_381G1Element(pi) = point else {
-                        return Err(MachineError::type_mismatch(Type::Bls12_381G1Element, point));
-                    };
-
-                    // Validate range even for infinity points.
-                    check_multi_scalar_range(si).map_err(MachineError::runtime)?;
-
-                    // Skip infinity points: scalar * infinity = identity,
-                    // and infinity poisons the batch affine conversion.
-                    if unsafe { blst::blst_p1_is_inf(*pi as *const _) } {
-                        continue;
-                    }
-
-                    prepare_msm_scalar(self.arena, si, &mut scalar_buf, &mut scalar_bytes);
-
-                    proj_points.push(**pi);
-                }
+                let (scalar_bytes, proj_points) = collect_msm_inputs(
+                    self.arena,
+                    scalars,
+                    points,
+                    |point| {
+                        let Constant::Bls12_381G1Element(pi) = point else {
+                            return Err(MachineError::type_mismatch(Type::Bls12_381G1Element, point));
+                        };
+                        Ok(*pi)
+                    },
+                    |pi| unsafe { blst::blst_p1_is_inf(pi as *const _) },
+                )?;
 
                 let result = if proj_points.is_empty() {
-                    let compressed: [u8; 48] = {
-                        let mut buf = [0u8; 48];
-                        buf[0] = 0xc0;
-                        buf
-                    };
+                    let mut compressed = [0u8; 48];
+                    compressed[0] = 0xc0;
 
                     *blst::blst_p1::uncompress(self.arena, &compressed).map_err(MachineError::bls)?
                 } else {
                     let affines = blst::p1_affines::from(&proj_points);
-                    affines.mult(&scalar_bytes, size_scalar * 8)
+                    affines.mult(&scalar_bytes, size_of::<blst::blst_scalar>() * 8)
                 };
 
                 let out = self.arena.alloc(result);
@@ -2294,49 +2224,27 @@ where
 
                 self.spend_budget(budget)?;
 
-                let n = scalars.len().min(points.len());
-                let size_scalar = size_of::<blst::blst_scalar>();
-
-                let mut scalar_bytes = Vec::with_capacity(n * size_scalar);
-                let mut proj_points = Vec::with_capacity(n);
-                let mut scalar_buf = blst::blst_scalar::default();
-
-                for i in 0..n {
-                    let scalar = scalars.get(i).expect("scalar list length must match its cached length");
-                    let Constant::Integer(si) = scalar else {
-                        return Err(MachineError::type_mismatch(Type::Integer, scalar));
-                    };
-
-                    let point = points.get(i).expect("point list length must match its cached length");
-                    let Constant::Bls12_381G2Element(pi) = point else {
-                        return Err(MachineError::type_mismatch(Type::Bls12_381G2Element, point));
-                    };
-
-                    // Validate range even for infinity points.
-                    check_multi_scalar_range(si).map_err(MachineError::runtime)?;
-
-                    // Skip infinity points: scalar * infinity = identity,
-                    // and infinity poisons the batch affine conversion.
-                    if unsafe { blst::blst_p2_is_inf(*pi as *const _) } {
-                        continue;
-                    }
-
-                    prepare_msm_scalar(self.arena, si, &mut scalar_buf, &mut scalar_bytes);
-
-                    proj_points.push(**pi);
-                }
+                let (scalar_bytes, proj_points) = collect_msm_inputs(
+                    self.arena,
+                    scalars,
+                    points,
+                    |point| {
+                        let Constant::Bls12_381G2Element(pi) = point else {
+                            return Err(MachineError::type_mismatch(Type::Bls12_381G2Element, point));
+                        };
+                        Ok(*pi)
+                    },
+                    |pi| unsafe { blst::blst_p2_is_inf(pi as *const _) },
+                )?;
 
                 let result = if proj_points.is_empty() {
-                    let compressed: [u8; 96] = {
-                        let mut buf = [0u8; 96];
-                        buf[0] = 0xc0;
-                        buf
-                    };
+                    let mut compressed = [0u8; 96];
+                    compressed[0] = 0xc0;
 
                     *blst::blst_p2::uncompress(self.arena, &compressed).map_err(MachineError::bls)?
                 } else {
                     let affines = blst::p2_affines::from(&proj_points);
-                    affines.mult(&scalar_bytes, size_scalar * 8)
+                    affines.mult(&scalar_bytes, size_of::<blst::blst_scalar>() * 8)
                 };
 
                 let out = self.arena.alloc(result);
@@ -2454,8 +2362,7 @@ where
             DefaultFunction::UnValueData => {
                 let data = runtime.args[0].unwrap_constant()?.unwrap_data()?;
 
-                let budget =
-                    self.costs.builtin_costs.get_cost(DefaultFunction::UnValueData, &[(&DataNodeCount(data)).into()]);
+                let budget = self.costs.builtin_costs.un_value_data.cost_budgeted(data, self.remaining_budget());
 
                 self.spend_budget(budget)?;
 

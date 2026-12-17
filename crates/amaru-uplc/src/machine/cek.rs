@@ -139,8 +139,7 @@ where
                 self.step_and_maybe_spend(StepKind::Constr)?;
 
                 if let Some((first, terms)) = fields.split_first() {
-                    let empty: &'a [&'a Value<'a, V>] = &[];
-                    let frame = self.push_frame(Frame::Constr(env, *tag, terms, empty));
+                    let frame = self.push_frame(Frame::Constr(env, *tag, terms, None));
 
                     let state = MachineState::compute(frame, env, first);
 
@@ -215,31 +214,33 @@ where
             Frame::AwaitArg(function) => self.apply_evaluate(context, function, value),
             Frame::AwaitFunValue(argument) => self.apply_evaluate(context, value, argument),
             Frame::Force => self.force_evaluate(context, value),
-            Frame::Constr(env, tag, terms, values) => {
-                let mut new_values = BumpVec::with_capacity_in(values.len() + 1, self.arena.as_bump());
+            Frame::Constr(env, tag, terms, values) => match (terms.split_first(), values) {
+                (Some((first, terms)), Some(values)) => {
+                    values.push(value);
+                    let frame = self.push_frame(Frame::Constr(env, tag, terms, Some(values)));
 
-                for value in values.iter() {
-                    new_values.push(*value);
+                    Ok(MachineState::compute(frame, env, first))
                 }
+                (Some((first, terms)), None) => {
+                    let values = self.arena.alloc(BumpVec::new_in(self.arena.as_bump()));
+                    values.push(value);
+                    let frame = self.push_frame(Frame::Constr(env, tag, terms, Some(values)));
 
-                new_values.push(value);
-
-                let values = self.arena.alloc(new_values);
-
-                if let Some((first, terms)) = terms.split_first() {
-                    let frame = self.push_frame(Frame::Constr(env, tag, terms, values));
-
-                    let state = MachineState::compute(frame, env, first);
-
-                    Ok(state)
-                } else {
+                    Ok(MachineState::compute(frame, env, first))
+                }
+                (None, Some(values)) => {
+                    values.push(value);
                     let value = Value::constr(self.arena, tag, values);
 
-                    let state = MachineState::return_(context, value);
-
-                    Ok(state)
+                    Ok(MachineState::return_(context, value))
                 }
-            }
+                (None, None) => {
+                    let single: &'a [&'a Value<'a, V>] = self.arena.alloc([value]);
+                    let value = Value::constr(self.arena, tag, single);
+
+                    Ok(MachineState::return_(context, value))
+                }
+            },
             Frame::Cases(env, branches) => match value {
                 Value::Constr(tag, fields) => {
                     if let Some(branch) = branches.get(*tag) {
@@ -374,7 +375,7 @@ where
                 let tag = usize::try_from(*i).map_err(|_| MachineError::outside_usize_bounds(i))?;
                 Ok((tag, usize::MAX, empty))
             }
-            Constant::ProtoList(ty, items) => match items.first() {
+            Constant::ProtoList(items) => match items.first(self.arena) {
                 None => Ok((1, 2, empty)),
                 Some(head) => {
                     let head = Value::con(self.arena, head);
@@ -382,24 +383,19 @@ where
                         self.arena,
                         Constant::proto_list_from(
                             self.arena,
-                            ty,
                             items.tail(self.arena).unwrap_or_else(|| unreachable!("non-empty list")),
                         ),
                     );
-                    let mut fields = BumpVec::with_capacity_in(2, self.arena.as_bump());
-                    fields.push(head);
-                    fields.push(tail);
-                    Ok((0, 2, self.arena.alloc(fields)))
+                    let fields: &'a [&'a Value<'a, V>] = self.arena.alloc([head, tail]);
+                    Ok((0, 2, fields))
                 }
             },
-            Constant::ProtoPair(_, _, first, second) => {
+            Constant::ProtoPair(first, second) => {
                 let first_val = Value::con(self.arena, first);
                 let second_val = Value::con(self.arena, second);
 
-                let mut fields = BumpVec::with_capacity_in(2, self.arena.as_bump());
-                fields.push(first_val);
-                fields.push(second_val);
-                Ok((0, 1, self.arena.alloc(fields)))
+                let fields: &'a [&'a Value<'a, V>] = self.arena.alloc([first_val, second_val]);
+                Ok((0, 1, fields))
             }
             _ => Err(MachineError::NonConstrScrutinized(Value::con(self.arena, constant))),
         }
@@ -431,6 +427,10 @@ where
         self.unbudgeted_steps[StepKind::LEN] = 0;
 
         Ok(())
+    }
+
+    pub(super) fn remaining_budget(&self) -> ExBudget {
+        self.ex_budget
     }
 
     pub(super) fn spend_budget(&mut self, spend_budget: ExBudget) -> Result<(), MachineError<'a, V>> {

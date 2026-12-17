@@ -16,8 +16,8 @@ use std::cell::OnceCell;
 
 use crate::{
     binder::Eval,
-    constant::{Constant, Integer, List},
-    data::PlutusData,
+    constant::{Constant, Integer, ProtoList},
+    data::{DataListIter, DataMapIter, PlutusData},
     ledger_value::LedgerValue,
     machine::value::Value,
 };
@@ -57,9 +57,6 @@ impl<'a, T: IntoMachineSize> From<&'a T> for CostArgument<'a> {
 // -------------------------------------------------------------------------------------------------
 // Type Modifiers
 // -------------------------------------------------------------------------------------------------
-
-/// Indicates that data is measured by its number of nodes rather than by its usual data size.
-pub struct DataNodeCount<'a>(pub &'a PlutusData<'a>);
 
 /// Indicates that a list or array is measured by its length rather than by the size of its elements.
 pub struct ListLength<'a, T: ?Sized>(pub &'a T);
@@ -151,9 +148,9 @@ impl IntoMachineSize for Constant<'_> {
             Constant::ByteString(bytes) => bytes.size(),
             Constant::String(string) => string.size(),
             Constant::Unit | Constant::Boolean(_) => 1,
-            Constant::ProtoList(_, items) => items.len() as i64,
-            Constant::ProtoArray(_, items) => items.len() as i64,
-            Constant::ProtoPair(_, _, left, right) => left.size() + right.size(),
+            Constant::ProtoList(items) => items.len() as i64,
+            Constant::ProtoArray(array) => array.values.len() as i64,
+            Constant::ProtoPair(left, right) => left.size() + right.size(),
             Constant::Data(data) => data.size(),
             Constant::Bls12_381G1Element(g1) => g1.size(),
             Constant::Bls12_381G2Element(g2) => g2.size(),
@@ -177,20 +174,95 @@ impl IntoMachineSize for LedgerValue<'_> {
     }
 }
 
-/// FIXME: Lazy sizing of PlutusData
+/// Iterative pre-order walker over a [`PlutusData`] tree.
 ///
-/// This should not size all of deeply nested data upfront: its execution budget may already be
-/// exhausted and walking it can itself be disproportionately expensive.
-impl IntoMachineSize for PlutusData<'_> {
-    fn size(&self) -> i64 {
-        4 + match self {
-            PlutusData::Constr { fields, .. } | PlutusData::List(fields) => {
-                fields.iter().map(|field| field.size()).sum()
-            }
-            PlutusData::Map(items) => items.iter().map(|(key, value)| key.size() + value.size()).sum(),
+/// Keeps stack depth proportional to tree depth (never width) by storing iterators rather than
+/// expanding children onto the stack, and allocates nothing on leaf nodes.
+pub(crate) struct DataWalker<'a> {
+    current: Option<&'a PlutusData<'a>>,
+    stack: Vec<DataFrame<'a>>,
+}
+
+enum DataFrame<'a> {
+    List(DataListIter<'a>),
+    Map(DataMapIter<'a>),
+    Pending(&'a PlutusData<'a>),
+}
+
+impl<'a> DataWalker<'a> {
+    pub(crate) fn new(root: &'a PlutusData<'a>) -> Self {
+        Self { current: Some(root), stack: Vec::new() }
+    }
+
+    /// Advance by one node and return its `ExMemoryUsage` contribution (`4` per node plus leaf size).
+    pub(crate) fn step_memory_usage(&mut self) -> Option<i64> {
+        let node = self.next_node()?;
+        let weight = 4 + match node {
+            PlutusData::Constr { .. } | PlutusData::List(_) | PlutusData::Map(_) => 0,
             PlutusData::Integer(integer) => integer.size(),
             PlutusData::ByteString(bytes) => bytes.size(),
+        };
+        Some(weight)
+    }
+
+    /// Advance by one node for node-count costing.
+    pub(crate) fn step_node_count(&mut self) -> Option<i64> {
+        self.next_node().map(|_| 1)
+    }
+
+    fn next_node(&mut self) -> Option<&'a PlutusData<'a>> {
+        let node = match self.current.take() {
+            Some(node) => node,
+            None => loop {
+                match self.stack.last_mut()? {
+                    DataFrame::List(iter) => {
+                        if let Some(child) = iter.next() {
+                            break child;
+                        }
+                        self.stack.pop();
+                    }
+                    DataFrame::Map(iter) => {
+                        if let Some((key, value)) = iter.next() {
+                            self.stack.push(DataFrame::Pending(value));
+                            break key;
+                        }
+                        self.stack.pop();
+                    }
+                    DataFrame::Pending(_) => {
+                        if let Some(DataFrame::Pending(value)) = self.stack.pop() {
+                            break value;
+                        }
+                    }
+                }
+            },
+        };
+
+        match node {
+            PlutusData::Constr { fields, .. } | PlutusData::List(fields) => {
+                if !fields.is_empty() {
+                    self.stack.push(DataFrame::List(fields.iter()));
+                }
+            }
+            PlutusData::Map(pairs) => {
+                if !pairs.is_empty() {
+                    self.stack.push(DataFrame::Map(pairs.iter()));
+                }
+            }
+            PlutusData::Integer(_) | PlutusData::ByteString(_) => {}
         }
+
+        Some(node)
+    }
+}
+
+impl IntoMachineSize for PlutusData<'_> {
+    fn size(&self) -> i64 {
+        let mut total = 0i64;
+        let mut walker = DataWalker::new(self);
+        while let Some(weight) = walker.step_memory_usage() {
+            total = total.saturating_add(weight);
+        }
+        total
     }
 }
 
@@ -227,32 +299,9 @@ impl<T> IntoMachineSize for ListLength<'_, [T]> {
     }
 }
 
-impl IntoMachineSize for ListLength<'_, List<'_>> {
+impl IntoMachineSize for ListLength<'_, ProtoList<'_>> {
     fn size(&self) -> i64 {
         self.0.len() as i64
-    }
-}
-
-impl IntoMachineSize for DataNodeCount<'_> {
-    fn size(&self) -> i64 {
-        let mut total = 0;
-        let mut stack = vec![self.0];
-
-        while let Some(current) = stack.pop() {
-            total += 1;
-            match current {
-                PlutusData::Constr { fields, .. } | PlutusData::List(fields) => stack.extend(fields.iter()),
-                PlutusData::Map(pairs) => {
-                    for (key, value) in pairs.iter() {
-                        stack.push(key);
-                        stack.push(value);
-                    }
-                }
-                PlutusData::Integer(_) | PlutusData::ByteString(_) => {}
-            }
-        }
-
-        total
     }
 }
 

@@ -22,7 +22,7 @@ use stacksafe::stacksafe;
 use super::tag;
 use crate::{
     binder::Binder,
-    constant::{Constant, List},
+    constant::{Constant, ProtoList, ProtoListRepr},
     ledger_value::LedgerValue,
     program::Program,
     term::Term,
@@ -141,30 +141,29 @@ fn encode_constant<'a>(e: &mut Encoder, constant: &'a Constant<'a>) -> Result<()
 
             encode_data_constant(e, data)?;
         }
-        Constant::ProtoList(typ, list) => {
+        Constant::ProtoList(list) => {
             let mut type_encodings = vec![tag::PROTO_LIST_ONE, tag::PROTO_LIST_TWO];
 
-            encode_type(typ, &mut type_encodings)?;
+            encode_type(list.element_type(), &mut type_encodings)?;
 
             e.list_with(&type_encodings, encode_constant_tag)?;
 
-            encode_constant_list(e, list)?;
+            encode_protolist(e, list)?;
         }
-        Constant::ProtoArray(typ, array) => {
+        Constant::ProtoArray(array) => {
             let mut type_encodings = vec![tag::PROTO_ARRAY_ONE, tag::PROTO_ARRAY_TWO];
 
-            encode_type(typ, &mut type_encodings)?;
+            encode_type(array.inner, &mut type_encodings)?;
 
             e.list_with(&type_encodings, encode_constant_tag)?;
 
-            e.list_with(array, encode_constant_value)?;
+            e.list_with(array.values, encode_constant_value)?;
         }
-        Constant::ProtoPair(fst_type, snd_type, fst, snd) => {
+        Constant::ProtoPair(fst, snd) => {
             let mut type_encodings = vec![tag::PROTO_PAIR_ONE, tag::PROTO_PAIR_TWO, tag::PROTO_PAIR_THREE];
 
-            encode_type(fst_type, &mut type_encodings)?;
-
-            encode_type(snd_type, &mut type_encodings)?;
+            encode_constant_type(fst, &mut type_encodings)?;
+            encode_constant_type(snd, &mut type_encodings)?;
 
             e.list_with(&type_encodings, encode_constant_tag)?;
 
@@ -227,6 +226,37 @@ fn encode_type(typ: &Type<'_>, bytes: &mut Vec<u8>) -> Result<(), FlatEncodeErro
 }
 
 #[stacksafe]
+fn encode_constant_type(constant: &Constant<'_>, type_encodings: &mut Vec<u8>) -> Result<(), FlatEncodeError> {
+    match constant {
+        Constant::Integer(_) => type_encodings.push(tag::INTEGER),
+        Constant::ByteString(_) => type_encodings.push(tag::BYTE_STRING),
+        Constant::String(_) => type_encodings.push(tag::STRING),
+        Constant::Unit => type_encodings.push(tag::UNIT),
+        Constant::Boolean(_) => type_encodings.push(tag::BOOL),
+        Constant::Data(_) => type_encodings.push(tag::DATA),
+        Constant::Value(_) => type_encodings.push(tag::VALUE),
+        Constant::ProtoList(list) => {
+            type_encodings.extend([tag::PROTO_LIST_ONE, tag::PROTO_LIST_TWO]);
+            encode_type(list.element_type(), type_encodings)?;
+        }
+        Constant::ProtoArray(array) => {
+            type_encodings.extend([tag::PROTO_ARRAY_ONE, tag::PROTO_ARRAY_TWO]);
+            encode_type(array.inner, type_encodings)?;
+        }
+        Constant::ProtoPair(fst, snd) => {
+            type_encodings.extend([tag::PROTO_PAIR_ONE, tag::PROTO_PAIR_TWO, tag::PROTO_PAIR_THREE]);
+            encode_constant_type(fst, type_encodings)?;
+            encode_constant_type(snd, type_encodings)?;
+        }
+        Constant::Bls12_381G1Element(_) | Constant::Bls12_381G2Element(_) | Constant::Bls12_381MlResult(_) => {
+            return Err(FlatEncodeError::BlsElementNotSupported);
+        }
+    }
+
+    Ok(())
+}
+
+#[stacksafe]
 fn encode_constant_value(e: &mut Encoder, x: &&Constant<'_>) -> Result<(), FlatEncodeError> {
     match *x {
         Constant::Integer(x) => {
@@ -242,13 +272,13 @@ fn encode_constant_value(e: &mut Encoder, x: &&Constant<'_>) -> Result<(), FlatE
         Constant::Boolean(b) => {
             e.bool(*b);
         }
-        Constant::ProtoList(_, list) => {
-            encode_constant_list(e, list)?;
+        Constant::ProtoList(list) => {
+            encode_protolist(e, list)?;
         }
-        Constant::ProtoArray(_, array) => {
-            e.list_with(array, encode_constant_value)?;
+        Constant::ProtoArray(array) => {
+            e.list_with(array.values, encode_constant_value)?;
         }
-        Constant::ProtoPair(_, _, a, b) => {
+        Constant::ProtoPair(a, b) => {
             encode_constant_value(e, a)?;
 
             encode_constant_value(e, b)?;
@@ -267,10 +297,27 @@ fn encode_constant_value(e: &mut Encoder, x: &&Constant<'_>) -> Result<(), FlatE
     Ok(())
 }
 
-fn encode_constant_list(e: &mut Encoder, list: &List<'_>) -> Result<(), FlatEncodeError> {
-    for item in list {
-        e.one();
-        encode_constant_value(e, &item)?;
+fn encode_protolist(e: &mut Encoder, list: &ProtoList<'_>) -> Result<(), FlatEncodeError> {
+    match list.repr() {
+        ProtoListRepr::Generic(list) => {
+            for constant in list.items.iter() {
+                e.one();
+                encode_constant_value(e, &constant)?;
+            }
+        }
+        ProtoListRepr::Data(items) => {
+            for data in items.iter() {
+                e.one();
+                encode_data_constant(e, data)?;
+            }
+        }
+        ProtoListRepr::DataPairs(pairs) => {
+            for (key, value) in pairs.iter() {
+                e.one();
+                encode_data_constant(e, key)?;
+                encode_data_constant(e, value)?;
+            }
+        }
     }
 
     e.zero();
