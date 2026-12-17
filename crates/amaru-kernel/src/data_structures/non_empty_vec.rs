@@ -112,8 +112,7 @@ where
 /// The envelope a NonEmptyVec was decoded from, kept so it can be re-serialised byte-for-byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EncodingMetadata {
-    /// The raw bytes preceding the first element: the optional set tag head, then the array head.
-    /// Only the first `head_len` bytes are meaningful.
+    /// The CBOR bytes before the first element, zero-padded past `head_len`.
     head: [u8; EncodingMetadata::MAX_HEAD_LEN],
     head_len: u8,
     indefinite: bool,
