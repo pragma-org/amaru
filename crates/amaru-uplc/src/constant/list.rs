@@ -99,21 +99,35 @@ impl<'a, T: Copy> List<'a, T> {
     }
 
     pub fn tail(&'a self, arena: &'a Arena) -> Option<&'a Self> {
-        match self.representation {
-            ListRepr::Flat(values) => values.get(1..).map(|tail| &*arena.alloc(Self::from_slice(tail))),
-            ListRepr::Cons(node) => Some(node.tail),
-        }
+        (!self.is_empty()).then(|| self.drop(arena, 1))
+    }
+
+    pub(crate) fn tail_owned(&self) -> Option<Self> {
+        (!self.is_empty()).then(|| self.drop_owned(1))
     }
 
     pub fn drop(&'a self, arena: &'a Arena, count: usize) -> &'a Self {
+        match self.drop_inner(count) {
+            Ok(existing) => existing,
+            Err(sliced) => arena.alloc(sliced),
+        }
+    }
+
+    pub(crate) fn drop_owned(&self, count: usize) -> Self {
+        match self.drop_inner(count) {
+            Ok(existing) => *existing,
+            Err(sliced) => sliced,
+        }
+    }
+
+    fn drop_inner(&self, mut count: usize) -> Result<&Self, Self> {
         let mut current = self;
-        let mut count = count;
 
         while count > 0 {
             match current.representation {
                 ListRepr::Flat(values) => {
                     let offset = count.min(values.len());
-                    return arena.alloc(Self::from_slice(&values[offset..]));
+                    return Err(Self::from_slice(&values[offset..]));
                 }
                 ListRepr::Cons(node) => {
                     current = node.tail;
@@ -122,7 +136,7 @@ impl<'a, T: Copy> List<'a, T> {
             }
         }
 
-        current
+        Ok(current)
     }
 
     pub fn iter(&'a self) -> ListIter<'a, T> {

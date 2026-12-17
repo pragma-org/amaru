@@ -456,7 +456,7 @@ where
                 Ok(value)
             }
             DefaultFunction::FstPair => {
-                let (_, _, first, second) = runtime.args[0].unwrap_pair()?;
+                let (first, second) = runtime.args[0].unwrap_pair()?;
 
                 let budget = self.costs.builtin_costs.get_cost(DefaultFunction::FstPair, &[(&(first, second)).into()]);
 
@@ -665,7 +665,7 @@ where
                     return Err(MachineError::mk_cons_type_mismatch(item));
                 }
 
-                let constant = Constant::proto_list_cons(self.arena, typ, item, *list);
+                let constant = Constant::proto_list_cons(self.arena, item, *list);
 
                 let value = constant.value(self.arena);
 
@@ -706,13 +706,8 @@ where
 
                 self.spend_budget(budget)?;
 
-                let constant = Constant::proto_pair(
-                    self.arena,
-                    Type::data(self.arena),
-                    Type::data(self.arena),
-                    Constant::data(self.arena, d1),
-                    Constant::data(self.arena, d2),
-                );
+                let constant =
+                    Constant::proto_pair(self.arena, Constant::data(self.arena, d1), Constant::data(self.arena, d2));
 
                 let value = Value::con(self.arena, constant);
 
@@ -883,7 +878,7 @@ where
                 Ok(value)
             }
             DefaultFunction::SndPair => {
-                let (_, _, first, second) = runtime.args[0].unwrap_pair()?;
+                let (first, second) = runtime.args[0].unwrap_pair()?;
 
                 let budget = self.costs.builtin_costs.get_cost(DefaultFunction::SndPair, &[(&(first, second)).into()]);
 
@@ -911,7 +906,7 @@ where
                 Ok(value)
             }
             DefaultFunction::TailList => {
-                let (t1, list) = runtime.args[0].unwrap_list()?;
+                let (_, list) = runtime.args[0].unwrap_list()?;
 
                 let budget =
                     self.costs.builtin_costs.get_cost(DefaultFunction::TailList, &[(&ListLength(list)).into()]);
@@ -922,7 +917,7 @@ where
                     Err(MachineError::empty_list(list))
                 } else {
                     let constant =
-                        Constant::proto_list_from(self.arena, t1, list.tail(self.arena).expect("non-empty list"));
+                        Constant::proto_list_from(self.arena, list.tail(self.arena).expect("non-empty list"));
 
                     let value = Value::con(self.arena, constant);
 
@@ -963,10 +958,8 @@ where
 
                 let constant = Constant::proto_pair(
                     self.arena,
-                    &Type::Integer,
-                    &Type::List(&Type::Data),
                     Constant::integer_from(self.arena, *tag as i128),
-                    Constant::proto_list_from(self.arena, &Type::Data, ProtoList::from_data_list(fields)),
+                    Constant::proto_list_from(self.arena, ProtoList::from_data_list(fields)),
                 );
 
                 let value = Value::con(self.arena, constant);
@@ -993,7 +986,7 @@ where
 
                 self.spend_budget(budget)?;
 
-                let constant = Constant::proto_list_from(self.arena, &Type::Data, ProtoList::from_data_list(list));
+                let constant = Constant::proto_list_from(self.arena, ProtoList::from_data_list(list));
 
                 let value = Value::con(self.arena, constant);
 
@@ -1007,11 +1000,7 @@ where
 
                 self.spend_budget(budget)?;
 
-                let constant = Constant::proto_list_from(
-                    self.arena,
-                    &Type::Pair(&Type::Data, &Type::Data),
-                    ProtoList::from_data_map(map),
-                );
+                let constant = Constant::proto_list_from(self.arena, ProtoList::from_data_map(map));
 
                 let value = Value::con(self.arena, constant);
 
@@ -2088,7 +2077,7 @@ where
             }
             DefaultFunction::DropList => {
                 let elements_to_drop = runtime.args[0].unwrap_integer()?;
-                let (list_type, list) = runtime.args[1].unwrap_list()?;
+                let (_, list) = runtime.args[1].unwrap_list()?;
 
                 let arg0: i64 = i64::try_from(&elements_to_drop.unsigned_abs()).unwrap_or(i64::MAX);
 
@@ -2100,7 +2089,7 @@ where
                 self.spend_budget(budget)?;
 
                 if elements_to_drop.is_negative() {
-                    let constant = Constant::proto_list_from(self.arena, list_type, *list);
+                    let constant = Constant::proto_list_from(self.arena, *list);
                     let value = Value::con(self.arena, constant);
                     return Ok(value);
                 }
@@ -2113,7 +2102,7 @@ where
 
                 let remaining_list = list.drop(self.arena, elements_to_drop_usize);
 
-                let constant = Constant::proto_list_from(self.arena, list_type, remaining_list);
+                let constant = Constant::proto_list_from(self.arena, remaining_list);
                 let value = Value::con(self.arena, constant);
 
                 Ok(value)

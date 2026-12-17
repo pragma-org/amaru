@@ -83,9 +83,7 @@ where
     }
 
     pub fn bool(arena: &'a Arena, b: bool) -> &'a Value<'a, V> {
-        let con = arena.alloc(Constant::Boolean(b));
-
-        Value::con(arena, con)
+        Value::con(arena, Constant::bool(arena, b))
     }
 
     pub fn unwrap_integer(&'a self) -> Result<&'a Integer, MachineError<'a, V>> {
@@ -128,36 +126,34 @@ where
         Ok(*b)
     }
 
-    pub fn unwrap_pair(
-        &'a self,
-    ) -> Result<(&'a Type<'a>, &'a Type<'a>, &'a Constant<'a>, &'a Constant<'a>), MachineError<'a, V>> {
+    pub fn unwrap_pair(&'a self) -> Result<(&'a Constant<'a>, &'a Constant<'a>), MachineError<'a, V>> {
         let inner = self.unwrap_constant()?;
 
-        let Constant::ProtoPair(t1, t2, first, second) = inner else {
+        let Constant::ProtoPair(first, second) = inner else {
             return Err(MachineError::expected_pair(inner));
         };
 
-        Ok((t1, t2, first, second))
+        Ok((first, second))
     }
 
     pub fn unwrap_list(&'a self) -> Result<(&'a Type<'a>, &'a ProtoList<'a>), MachineError<'a, V>> {
         let inner = self.unwrap_constant()?;
 
-        let Constant::ProtoList(t1, list) = inner else {
+        let Constant::ProtoList(list) = inner else {
             return Err(MachineError::expected_list(inner));
         };
 
-        Ok((t1, list))
+        Ok((list.element_type(), list))
     }
 
     pub fn unwrap_array(&'a self) -> Result<(&'a Type<'a>, &'a [&'a Constant<'a>]), MachineError<'a, V>> {
         let inner = self.unwrap_constant()?;
 
-        let Constant::ProtoArray(t1, array) = inner else {
+        let Constant::ProtoArray(array) = inner else {
             return Err(MachineError::expected_array(inner));
         };
 
-        Ok((t1, array))
+        Ok((array.inner, array.values))
     }
 
     pub fn unwrap_constant(&'a self) -> Result<&'a Constant<'a>, MachineError<'a, V>> {
@@ -181,9 +177,12 @@ where
     pub(super) fn unwrap_int_list(&'a self) -> Result<&'a ProtoList<'a>, MachineError<'a, V>> {
         let inner = self.unwrap_constant()?;
 
-        let Constant::ProtoList(Type::Integer, list) = inner else {
+        let Constant::ProtoList(list) = inner else {
             return Err(MachineError::type_mismatch(Type::List(&Type::Integer), inner));
         };
+        if *list.element_type() != Type::Integer {
+            return Err(MachineError::type_mismatch(Type::List(&Type::Integer), inner));
+        }
 
         Ok(list)
     }

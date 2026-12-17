@@ -24,7 +24,8 @@ use crate::{
     arena::Arena,
     binder::{Binder, DeBruijn},
     builtin::DefaultFunction,
-    constant::Constant,
+    constant::{Constant, ProtoList},
+    data::PlutusData,
     ledger_value::{CurrencyEntry, LedgerValue, TokenEntry, check_quantity_range, count_stats},
     machine::MachineVersion,
     program::Program,
@@ -287,6 +288,16 @@ fn decode_constant_with_type<'a>(
             Ok(Constant::string(ctx.arena, s))
         }
         Type::Unit => Ok(Constant::unit(ctx.arena)),
+        Type::List(Type::Data) => {
+            let items = d.list_with(ctx, decode_data)?;
+            let list = ProtoList::from_data_slice(ctx.arena, items.into_bump_slice());
+            Ok(Constant::proto_list_from(ctx.arena, list))
+        }
+        Type::List(Type::Pair(Type::Data, Type::Data)) => {
+            let pairs = d.list_with(ctx, |ctx, d| Ok((decode_data(ctx, d)?, decode_data(ctx, d)?)))?;
+            let list = ProtoList::from_data_pair_slice(ctx.arena, pairs.into_bump_slice());
+            Ok(Constant::proto_list_from(ctx.arena, list))
+        }
         Type::List(sub_typ) => {
             let fields = d.list_with(ctx, |ctx, d| decode_constant_with_type(ctx, d, sub_typ))?;
             let fields = ctx.arena.alloc(fields);
@@ -302,14 +313,9 @@ fn decode_constant_with_type<'a>(
             let fst = decode_constant_with_type(ctx, d, sub_typ1)?;
             let snd = decode_constant_with_type(ctx, d, sub_typ2)?;
 
-            Ok(Constant::proto_pair(ctx.arena, sub_typ1, sub_typ2, fst, snd))
+            Ok(Constant::proto_pair(ctx.arena, fst, snd))
         }
-        Type::Data => {
-            let cbor = d.bytes(ctx.arena)?;
-            let data = minicbor::decode_with(&cbor, &mut SimpleCtx { arena: ctx.arena })?;
-
-            Ok(Constant::data(ctx.arena, data))
-        }
+        Type::Data => Ok(Constant::data(ctx.arena, decode_data(ctx, d)?)),
         // BLS12-381 element *values* have no flat encoding: their `Flat` instances fail in the
         // Haskell implementation (plutus #5663), so a script carrying an actual BLS constant is
         // malformed there too. The *types* must still decode (see `type_from_tags`) so that
@@ -320,6 +326,11 @@ fn decode_constant_with_type<'a>(
         }
         Type::Value => decode_value(ctx, d),
     }
+}
+
+fn decode_data<'a>(ctx: &mut Ctx<'a>, d: &mut Decoder<'_>) -> Result<&'a PlutusData<'a>, FlatDecodeError> {
+    let cbor = d.bytes(ctx.arena)?;
+    Ok(minicbor::decode_with(&cbor, &mut SimpleCtx { arena: ctx.arena })?)
 }
 
 fn decode_value<'a>(ctx: &mut Ctx<'a>, d: &mut Decoder<'_>) -> Result<&'a Constant<'a>, FlatDecodeError> {

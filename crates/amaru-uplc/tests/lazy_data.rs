@@ -178,8 +178,6 @@ fn data_pair_list_constant<'a, const N: usize>(arena: &'a Arena) -> &'a Constant
     let items: [&'a Constant<'a>; N] = std::array::from_fn(|i| {
         Constant::proto_pair(
             arena,
-            data_ty,
-            data_ty,
             Constant::data(arena, PlutusData::integer_from(arena, i as i128)),
             Constant::data(arena, PlutusData::integer_from(arena, (i * 10) as i128)),
         )

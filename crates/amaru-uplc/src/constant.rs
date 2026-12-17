@@ -24,6 +24,18 @@ pub use list::{List, ListIter};
 pub(crate) use proto_list::ProtoListRepr;
 pub use proto_list::{ProtoList, ProtoListIter};
 
+static UNIT_CONSTANT: Constant<'static> = Constant::Unit;
+static TRUE_CONSTANT: Constant<'static> = Constant::Boolean(true);
+static FALSE_CONSTANT: Constant<'static> = Constant::Boolean(false);
+
+/// Arena-allocated payload for [`Constant::ProtoArray`], stored behind a single pointer so
+/// [`Constant`] stays at 24 bytes.
+#[derive(Debug, PartialEq)]
+pub struct ProtoArray<'a> {
+    pub inner: &'a Type<'a>,
+    pub values: &'a [&'a Constant<'a>],
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Constant<'a> {
     Integer(&'a Integer),
@@ -31,9 +43,9 @@ pub enum Constant<'a> {
     String(&'a str),
     Boolean(bool),
     Data(&'a PlutusData<'a>),
-    ProtoList(&'a Type<'a>, ProtoList<'a>),
-    ProtoArray(&'a Type<'a>, &'a [&'a Constant<'a>]),
-    ProtoPair(&'a Type<'a>, &'a Type<'a>, &'a Constant<'a>, &'a Constant<'a>),
+    ProtoList(ProtoList<'a>),
+    ProtoArray(&'a ProtoArray<'a>),
+    ProtoPair(&'a Constant<'a>, &'a Constant<'a>),
     Unit,
     Bls12_381G1Element(&'a blst::blst_p1),
     Bls12_381G2Element(&'a blst::blst_p2),
@@ -66,47 +78,40 @@ impl<'a> Constant<'a> {
         arena.alloc(Constant::String(s))
     }
 
-    pub fn bool(arena: &'a Arena, v: bool) -> &'a Constant<'a> {
-        arena.alloc(Constant::Boolean(v))
+    pub fn bool(_arena: &'a Arena, v: bool) -> &'a Constant<'a> {
+        if v { &TRUE_CONSTANT } else { &FALSE_CONSTANT }
     }
 
     pub fn data(arena: &'a Arena, d: &'a PlutusData<'a>) -> &'a Constant<'a> {
         arena.alloc(Constant::Data(d))
     }
 
-    pub fn unit(arena: &'a Arena) -> &'a Constant<'a> {
-        arena.alloc(Constant::Unit)
+    pub fn unit(_arena: &'a Arena) -> &'a Constant<'a> {
+        &UNIT_CONSTANT
     }
 
     pub fn proto_list(arena: &'a Arena, inner: &'a Type<'a>, values: &'a [&'a Constant<'a>]) -> &'a Constant<'a> {
-        arena.alloc(Constant::ProtoList(inner, ProtoList::from_constants(arena, inner, values)))
+        arena.alloc(Constant::ProtoList(ProtoList::from_constants(arena, inner, values)))
     }
 
-    pub(crate) fn proto_list_from(arena: &'a Arena, inner: &'a Type<'a>, values: ProtoList<'a>) -> &'a Constant<'a> {
-        arena.alloc(Constant::ProtoList(inner, values))
+    pub(crate) fn proto_list_from(arena: &'a Arena, values: ProtoList<'a>) -> &'a Constant<'a> {
+        arena.alloc(Constant::ProtoList(values))
     }
 
-    pub(crate) fn proto_list_cons(
-        arena: &'a Arena,
-        inner: &'a Type<'a>,
-        head: &'a Constant<'a>,
-        tail: ProtoList<'a>,
-    ) -> &'a Constant<'a> {
-        arena.alloc(Constant::ProtoList(inner, ProtoList::cons(arena, head, tail)))
+    pub(crate) fn proto_list_cons(arena: &'a Arena, head: &'a Constant<'a>, tail: ProtoList<'a>) -> &'a Constant<'a> {
+        arena.alloc(Constant::ProtoList(ProtoList::cons(arena, head, tail)))
     }
 
     pub fn proto_array(arena: &'a Arena, inner: &'a Type<'a>, values: &'a [&'a Constant<'a>]) -> &'a Constant<'a> {
-        arena.alloc(Constant::ProtoArray(inner, values))
+        arena.alloc(Constant::ProtoArray(arena.alloc(ProtoArray { inner, values })))
     }
 
     pub fn proto_pair(
         arena: &'a Arena,
-        first_type: &'a Type<'a>,
-        second_type: &'a Type<'a>,
         first_value: &'a Constant<'a>,
         second_value: &'a Constant<'a>,
     ) -> &'a Constant<'a> {
-        arena.alloc(Constant::ProtoPair(first_type, second_type, first_value, second_value))
+        arena.alloc(Constant::ProtoPair(first_value, second_value))
     }
 
     pub fn g1(arena: &'a Arena, g1: &'a blst::blst_p1) -> &'a Constant<'a> {
@@ -143,9 +148,9 @@ impl<'a> Constant<'a> {
             Constant::String(_) => Type::string(arena),
             Constant::Boolean(_) => Type::bool(arena),
             Constant::Data(_) => Type::data(arena),
-            Constant::ProtoList(t, _) => Type::list(arena, t),
-            Constant::ProtoArray(t, _) => Type::array(arena, t),
-            Constant::ProtoPair(t1, t2, _, _) => Type::pair(arena, t1, t2),
+            Constant::ProtoList(list) => Type::list(arena, list.element_type()),
+            Constant::ProtoArray(array) => Type::array(arena, array.inner),
+            Constant::ProtoPair(first, second) => Type::pair(arena, first.type_of(arena), second.type_of(arena)),
             Constant::Unit => Type::unit(arena),
             Constant::Bls12_381G1Element(_) => Type::g1(arena),
             Constant::Bls12_381G2Element(_) => Type::g2(arena),

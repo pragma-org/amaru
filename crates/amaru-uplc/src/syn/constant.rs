@@ -104,7 +104,7 @@ fn check_type<'a>(arena: &'a Arena, con: TempConstant<'a>, expected_type: &'a Ty
                 return (Constant::unit(arena), false);
             }
 
-            Constant::proto_pair(arena, fst_ty, snd_ty, fst, snd)
+            Constant::proto_pair(arena, fst, snd)
         }
 
         (TempConstant::BlsElement(element), Type::Bls12_381G1Element) => {
