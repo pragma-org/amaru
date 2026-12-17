@@ -109,11 +109,32 @@ where
     }
 }
 
-/// Some information that helps re-serialising a NonEmptyVec back to its original shape.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// The envelope a NonEmptyVec was decoded from, kept so it can be re-serialised byte-for-byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EncodingMetadata {
-    has_set_tag: bool,
+    /// The raw bytes preceding the first element: the optional set tag head, then the array head.
+    /// Only the first `head_len` bytes are meaningful.
+    head: [u8; EncodingMetadata::MAX_HEAD_LEN],
+    head_len: u8,
     indefinite: bool,
+}
+
+impl EncodingMetadata {
+    /// A CBOR head is one initial byte and at most 8 argument bytes; the envelope holds up to two.
+    const MAX_HEAD_LEN: usize = 18;
+
+    fn new(head: &[u8], indefinite: bool) -> Self {
+        let mut buffer = [0; Self::MAX_HEAD_LEN];
+        let (Some(slot), Ok(head_len)) = (buffer.get_mut(..head.len()), u8::try_from(head.len())) else {
+            unreachable!("a tag head and an array head span at most {} bytes", Self::MAX_HEAD_LEN)
+        };
+        slot.copy_from_slice(head);
+        Self { head: buffer, head_len, indefinite }
+    }
+
+    fn head(&self) -> &[u8] {
+        &self.head[..usize::from(self.head_len)]
+    }
 }
 
 impl<T: Eq + Debug> NonEmptyVec<T> {
@@ -126,14 +147,14 @@ impl<T: Eq + Debug> NonEmptyVec<T> {
     where
         T: Eq + cbor::Encode<C>,
     {
-        if metadata.has_set_tag {
-            e.tag(cbor::TAG_SET_258)?;
+        e.writer_mut().write_all(metadata.head()).map_err(cbor::encode::Error::write)?;
+
+        for item in self.iter() {
+            e.encode_with(item, ctx)?;
         }
 
         if metadata.indefinite {
-            cbor::encode_indefinite_array(e, self.iter(), ctx)?;
-        } else {
-            e.encode_with(&self.0, ctx)?;
+            e.end()?;
         }
 
         Ok(())
@@ -146,7 +167,7 @@ impl<T: Eq + Debug> NonEmptyVec<T> {
     where
         T: cbor::Decode<'b, C>,
     {
-        let mut metadata = EncodingMetadata::default();
+        let start = d.position();
 
         // NOTE: Set tag for non-empty vectors
         //
@@ -159,14 +180,26 @@ impl<T: Eq + Debug> NonEmptyVec<T> {
             if found_tag != expected_tag {
                 return Err(cbor::decode::Error::tag_mismatch(expected_tag));
             }
-            metadata.has_set_tag = true;
         }
 
         let position = d.position();
 
-        metadata.indefinite = d.datatype()? == cbor::Type::ArrayIndef;
+        let len = d.array()?;
+        let metadata = EncodingMetadata::new(&d.input()[start..d.position()], len.is_none());
 
-        let vec: Vec<T> = d.decode_with(ctx)?;
+        let mut vec: Vec<T> = Vec::new();
+        match len {
+            Some(n) => {
+                for _ in 0..n {
+                    vec.push(d.decode_with(ctx)?);
+                }
+            }
+            None => {
+                while !cbor::decode_break(d, None)? {
+                    vec.push(d.decode_with(ctx)?);
+                }
+            }
+        }
 
         let non_empty_vec = Self::try_from(vec).map_err(|e| cbor::decode::Error::message(e).at(position))?;
 

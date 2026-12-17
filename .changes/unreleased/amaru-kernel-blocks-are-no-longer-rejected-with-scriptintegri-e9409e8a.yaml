@@ -1,0 +1,5 @@
+kind: Fixed
+body: Transaction witnesses keep their original encoding more faithfully when re-serialised.
+time: 2026-12-17T16:34:14.878012-05:00
+custom:
+    Area: amaru-kernel

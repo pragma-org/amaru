@@ -375,11 +375,7 @@ impl<C> cbor::Encode<C> for BoundedBytes {
 // PlutusDataSet
 // ---------------------------------------------------------------------------------------------
 
-// FIXME: Bytes duplication
-//
-// This type duplicates bytes from all `PlutusData`; which is not necessary. To reconstruct
-// the original bytes, we only need to store the original envelope, and defer to the `inner` plutus
-// data for each item original bytes.
+/// The datums of a witness set, re-serialised to the exact bytes they were decoded from.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PlutusDataSet {
     encoding_metadata: non_empty_vec::EncodingMetadata,
@@ -851,5 +847,30 @@ mod tests {
         fn ordering(left: PlutusData, right: PlutusData) -> Ordering {
             left.cmp(&right)
         }
+    }
+}
+
+#[cfg(test)]
+mod plutus_data_set {
+    use test_case::test_case;
+
+    use super::PlutusDataSet;
+    use crate::{from_cbor_no_leftovers, to_cbor};
+
+    #[test_case("81D87980"; "minimal")]
+    #[test_case("9801D87980"; "length on 1 byte")]
+    #[test_case("990001D87980"; "length on 2 bytes")]
+    #[test_case("9A00000001D87980"; "length on 4 bytes")]
+    #[test_case("9B0000000000000001D87980"; "length on 8 bytes")]
+    #[test_case("9FD87980FF"; "indefinite")]
+    #[test_case("D9010281D87980"; "tagged")]
+    #[test_case("DA000001029801D87980"; "tag on 4 bytes")]
+    #[test_case("DB00000000000001029FD87980FF"; "tag on 8 bytes, indefinite")]
+    #[test_case("82D87980D8799F01FF"; "items keep their own encoding")]
+    fn original_bytes_are_the_decoded_bytes(s: &str) {
+        let bytes = hex::decode(s).unwrap();
+        let set = from_cbor_no_leftovers::<PlutusDataSet>(&bytes).unwrap();
+        assert_eq!(hex::encode_upper(set.original_bytes()), s);
+        assert_eq!(hex::encode_upper(to_cbor(&set)), s);
     }
 }
