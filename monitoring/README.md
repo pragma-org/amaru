@@ -78,9 +78,31 @@ AMARU_LOG=info,amaru::blockperf=debug
 
 The four `amaru::blockperf` lines are always debug, while syncing and while live. `tip.adopt` is limited to one info line per second while the adopted chain is more than 60 seconds from the wall clock; the rest are debug and counted in `suppressed`. Once the adopted tip is within 60 seconds, every new tip is one info line. At startup, `node.run` on target `amaru::node` names this binary's version, the node-to-node versions offered, the network, and the node-to-node listen addresses. `submit_api` is the address that API bound, and is omitted when the API is disabled. The `amaru::cli` span `node.run` remains the full configuration dump. A change between sync and live is logged at info as `tip.mode`. `chainsync.chain_lagging` is logged when near-now headers keep arriving for a minute and the adopted tip is not getting closer to the wall clock. It stays quiet while sync is still adopting faster than 10 blocks per second, and during the minute in which sync is finishing. It also stays quiet when the adopted tip has reached the height of the header seen at the previous check, so long gaps between blocks are not reported.
 
+### OpenBlockPerf
+
+An OpenBlockPerf client reads events that sit on five targets and at several levels. They carry the `obpf` tag, and one directive turns them all on up to the given level, whatever the other directives say:
+
+```bash
+AMARU_LOG=error,amaru=info,amaru::obpf=debug
+```
+
+`AMARU_LOG=off,amaru::obpf=debug` prints only those events, and `amaru::obpf=info` leaves out the debug ones. The directive works the same in `AMARU_TRACE` and in a `--log-export` filter. The tagged events are:
+
+| target             | events                                                                                                                                                                                                                                                                        |
+|--------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `amaru::blockperf` | `header.announced`, `block.requested`, `block.received`, `block.adopted`                                                                                                                                                                                                      |
+| `amaru::consensus` | `tip.adopt`, `tip.mode`                                                                                                                                                                                                                                                       |
+| `amaru::node`      | `run`                                                                                                                                                                                                                                                                         |
+| `amaru::setup`     | `lifecycle.shutdown`                                                                                                                                                                                                                                                          |
+| `amaru::protocols` | `manager.peer.handshake_completed`, `manager.peer.connected`, `manager.peer.local_use_applied`, `manager.peer.connection_died_handled`, `manager.peer.disconnecting`, `peer_selection.peer.remote_use`, `peer_selection.peer.demoted`, `connection.child_died`, `mux.failed` |
+
+With OpenTelemetry, a filter that enables only these events exports them as logs. They are attached to traces only when the spans around them are enabled too.
+
+`docs/traces-schema.json` lists the tags of every trace.
+
 ### By tag
 
-Spans can carry functional tags, declared with `tags: <name>, ...` in the schema definitions (see `crates/amaru-observability/src/schemas.rs`). Each tag is recorded on the span as a boolean `amaru.tag.<name>` attribute. The tags currently in use are `cpu`, `setup`, `bootstrap`, and `io`.
+Spans can carry functional tags, declared with `tags: <name>, ...` in the schema definitions (see `crates/amaru-observability/src/schemas.rs`). Each tag is recorded on the span as a boolean `amaru.tag.<name>` attribute. The tags currently in use are `cpu`, `setup`, `bootstrap`, and `io`. The `obpf` tag marks events instead of spans and has no attribute; select it with `amaru::obpf=<level>` as described above.
 
 To select the spans carrying a given tag, match on the attribute value:
 
