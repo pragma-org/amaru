@@ -58,6 +58,45 @@ fn prepare_msm_scalar(arena: &Arena, si: &Integer, scalar_buf: &mut blst::blst_s
     scalar_bytes.extend_from_slice(&scalar_buf.b);
 }
 
+/// Validate and collect `(scalar, point)` inputs for BLS12-381 G1/G2 multi-scalar multiplication
+/// in a single O(n) pass, skipping infinity points after checking scalar bounds.
+fn collect_msm_inputs<'a, P: Copy + 'a, V: Eval<'a>>(
+    arena: &'a Arena,
+    scalars: &ProtoList<'a>,
+    points: &ProtoList<'a>,
+    extract_point: impl Fn(&'a Constant<'a>) -> Result<&'a P, MachineError<'a, V>>,
+    is_inf: impl Fn(&P) -> bool,
+) -> Result<(Vec<u8>, Vec<P>), MachineError<'a, V>> {
+    let n = scalars.len().min(points.len());
+    let size_scalar = size_of::<blst::blst_scalar>();
+
+    let mut scalar_bytes = Vec::with_capacity(n * size_scalar);
+    let mut proj_points = Vec::with_capacity(n);
+    let mut scalar_buf = blst::blst_scalar::default();
+
+    for (scalar, point) in scalars.iter(arena).zip(points.iter(arena)) {
+        let Constant::Integer(si) = scalar else {
+            return Err(MachineError::type_mismatch(Type::Integer, scalar));
+        };
+
+        let pi = extract_point(point)?;
+
+        // Validate range even for infinity points.
+        check_multi_scalar_range(si).map_err(MachineError::runtime)?;
+
+        // Skip infinity points: scalar * infinity = identity,
+        // and infinity poisons the batch affine conversion.
+        if is_inf(pi) {
+            continue;
+        }
+
+        prepare_msm_scalar(arena, si, &mut scalar_buf, &mut scalar_bytes);
+        proj_points.push(*pi);
+    }
+
+    Ok((scalar_bytes, proj_points))
+}
+
 #[derive(Debug)]
 pub struct Runtime<'a, V>
 where
@@ -2143,47 +2182,27 @@ where
 
                 self.spend_budget(budget)?;
 
-                let n = scalars.len().min(points.len());
-                let size_scalar = size_of::<blst::blst_scalar>();
-
-                let mut scalar_bytes = Vec::with_capacity(n * size_scalar);
-                let mut proj_points = Vec::with_capacity(n);
-                let mut scalar_buf = blst::blst_scalar::default();
-
-                for (scalar, point) in scalars.iter(self.arena).zip(points.iter(self.arena)) {
-                    let Constant::Integer(si) = scalar else {
-                        return Err(MachineError::type_mismatch(Type::Integer, scalar));
-                    };
-
-                    let Constant::Bls12_381G1Element(pi) = point else {
-                        return Err(MachineError::type_mismatch(Type::Bls12_381G1Element, point));
-                    };
-
-                    // Validate range even for infinity points.
-                    check_multi_scalar_range(si).map_err(MachineError::runtime)?;
-
-                    // Skip infinity points: scalar * infinity = identity,
-                    // and infinity poisons the batch affine conversion.
-                    if unsafe { blst::blst_p1_is_inf(*pi as *const _) } {
-                        continue;
-                    }
-
-                    prepare_msm_scalar(self.arena, si, &mut scalar_buf, &mut scalar_bytes);
-
-                    proj_points.push(**pi);
-                }
+                let (scalar_bytes, proj_points) = collect_msm_inputs(
+                    self.arena,
+                    scalars,
+                    points,
+                    |point| {
+                        let Constant::Bls12_381G1Element(pi) = point else {
+                            return Err(MachineError::type_mismatch(Type::Bls12_381G1Element, point));
+                        };
+                        Ok(*pi)
+                    },
+                    |pi| unsafe { blst::blst_p1_is_inf(pi as *const _) },
+                )?;
 
                 let result = if proj_points.is_empty() {
-                    let compressed: [u8; 48] = {
-                        let mut buf = [0u8; 48];
-                        buf[0] = 0xc0;
-                        buf
-                    };
+                    let mut compressed = [0u8; 48];
+                    compressed[0] = 0xc0;
 
                     *blst::blst_p1::uncompress(self.arena, &compressed).map_err(MachineError::bls)?
                 } else {
                     let affines = blst::p1_affines::from(&proj_points);
-                    affines.mult(&scalar_bytes, size_scalar * 8)
+                    affines.mult(&scalar_bytes, size_of::<blst::blst_scalar>() * 8)
                 };
 
                 let out = self.arena.alloc(result);
@@ -2205,49 +2224,27 @@ where
 
                 self.spend_budget(budget)?;
 
-                let n = scalars.len().min(points.len());
-                let size_scalar = size_of::<blst::blst_scalar>();
-
-                let mut scalar_bytes = Vec::with_capacity(n * size_scalar);
-                let mut proj_points = Vec::with_capacity(n);
-                let mut scalar_buf = blst::blst_scalar::default();
-
-                for i in 0..n {
-                    let scalar = scalars.get(self.arena, i).expect("scalar list length must match its cached length");
-                    let Constant::Integer(si) = scalar else {
-                        return Err(MachineError::type_mismatch(Type::Integer, scalar));
-                    };
-
-                    let point = points.get(self.arena, i).expect("point list length must match its cached length");
-                    let Constant::Bls12_381G2Element(pi) = point else {
-                        return Err(MachineError::type_mismatch(Type::Bls12_381G2Element, point));
-                    };
-
-                    // Validate range even for infinity points.
-                    check_multi_scalar_range(si).map_err(MachineError::runtime)?;
-
-                    // Skip infinity points: scalar * infinity = identity,
-                    // and infinity poisons the batch affine conversion.
-                    if unsafe { blst::blst_p2_is_inf(*pi as *const _) } {
-                        continue;
-                    }
-
-                    prepare_msm_scalar(self.arena, si, &mut scalar_buf, &mut scalar_bytes);
-
-                    proj_points.push(**pi);
-                }
+                let (scalar_bytes, proj_points) = collect_msm_inputs(
+                    self.arena,
+                    scalars,
+                    points,
+                    |point| {
+                        let Constant::Bls12_381G2Element(pi) = point else {
+                            return Err(MachineError::type_mismatch(Type::Bls12_381G2Element, point));
+                        };
+                        Ok(*pi)
+                    },
+                    |pi| unsafe { blst::blst_p2_is_inf(pi as *const _) },
+                )?;
 
                 let result = if proj_points.is_empty() {
-                    let compressed: [u8; 96] = {
-                        let mut buf = [0u8; 96];
-                        buf[0] = 0xc0;
-                        buf
-                    };
+                    let mut compressed = [0u8; 96];
+                    compressed[0] = 0xc0;
 
                     *blst::blst_p2::uncompress(self.arena, &compressed).map_err(MachineError::bls)?
                 } else {
                     let affines = blst::p2_affines::from(&proj_points);
-                    affines.mult(&scalar_bytes, size_scalar * 8)
+                    affines.mult(&scalar_bytes, size_of::<blst::blst_scalar>() * 8)
                 };
 
                 let out = self.arena.alloc(result);
