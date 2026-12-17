@@ -1,0 +1,6 @@
+kind: Changed
+body: From the Dijkstra era (protocol version 12), reward withdrawals no longer require the stake credential to have delegated to a DRep (CIP-181). Earlier protocol versions keep rejecting such withdrawals.
+time: 2026-12-09T12:00:00.000000+01:00
+custom:
+    Area: amaru-ledger
+    Issues: "1774"
