@@ -1,5 +1,0 @@
-kind: Fixed
-body: the node no longer rejects a transaction when an output carries a Plutus reference script whose program version number does not fit in 64 bits.
-time: 2026-12-15T17:11:29.181881-05:00
-custom:
-    Area: amaru-uplc, amaru-ledger

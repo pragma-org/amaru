@@ -1,5 +1,0 @@
-kind: Fixed
-body: Memory used by an unusually large Plutus script evaluation is now freed once the script finishes.
-time: 2026-12-15T10:47:13.128048-05:00
-custom:
-    Area: amaru-uplc

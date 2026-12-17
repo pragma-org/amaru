@@ -1,5 +1,0 @@
-kind: Fixed
-body: performance regression due to previous RocksDB tweaks that moved the SST block index into cache; causing the cache shard to overflow and resulting into increased lookup latency.
-time: 2026-12-16T10:57:45.449338+01:00
-custom:
-    Area: amaru-stores

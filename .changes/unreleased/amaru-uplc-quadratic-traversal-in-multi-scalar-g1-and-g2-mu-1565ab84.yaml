@@ -1,5 +1,0 @@
-kind: Fixed
-body: quadratic traversal in multi-scalar G1 and G2 multiplications.
-time: 2026-12-17T11:06:20.479389+01:00
-custom:
-    Area: amaru-uplc
