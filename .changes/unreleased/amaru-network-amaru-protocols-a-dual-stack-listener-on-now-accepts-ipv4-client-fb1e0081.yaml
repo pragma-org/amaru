@@ -1,5 +1,0 @@
-kind: Fixed
-body: a dual-stack listener on `[::]` now accepts IPv4 clients; they arrive as IPv4-mapped IPv6 addresses, which were refused with "invalid input parameter". Share replies on such a bearer advertise the IPv4 address too, instead of the mapped form that receivers refuse.
-time: 2026-12-15T19:33:19.101311+01:00
-custom:
-    Area: amaru-network, amaru-protocols

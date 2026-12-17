@@ -1,5 +1,0 @@
-kind: Fixed
-body: evaluating Plutus constructors with many fields no longer allocates quadratically or reserves storage for unevaluated fields, preventing large memory spikes on wide or recursive constructors.
-time: 2026-12-16T17:16:38.732735+01:00
-custom:
-    Area: amaru-uplc

@@ -1,5 +1,0 @@
-kind: Fixed
-body: cost accounting for `equalsData`, `serialiseData`, and `unValueData` now walks `Data` trees iteratively and aborts as soon as the remaining budget is exceeded, preventing unbounded CPU work and stack overflows on deeply nested inputs.
-time: 2026-12-16T17:16:38.743067+01:00
-custom:
-    Area: amaru-uplc
