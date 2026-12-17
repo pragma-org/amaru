@@ -139,8 +139,12 @@ impl<'a, T: Copy> List<'a, T> {
         Ok(current)
     }
 
-    pub fn iter(&'a self) -> ListIter<'a, T> {
-        ListIter { current: Some(self), flat: None, remaining: self.len() }
+    pub fn iter(&self) -> ListIter<'a, T> {
+        let repr = match self.representation {
+            ListRepr::Flat(values) => ListIterRepr::Flat(values.iter()),
+            ListRepr::Cons(node) => ListIterRepr::Cons(node),
+        };
+        ListIter { repr }
     }
 }
 
@@ -166,38 +170,37 @@ impl<'a, T: Copy> IntoIterator for &'a List<'a, T> {
 }
 
 pub struct ListIter<'a, T> {
-    current: Option<&'a List<'a, T>>,
-    flat: Option<std::slice::Iter<'a, T>>,
-    remaining: usize,
+    repr: ListIterRepr<'a, T>,
+}
+
+enum ListIterRepr<'a, T> {
+    Flat(std::slice::Iter<'a, T>),
+    Cons(&'a ConsNode<'a, T>),
 }
 
 impl<'a, T: Copy> Iterator for ListIter<'a, T> {
     type Item = T;
 
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if let Some(flat) = self.flat.as_mut() {
-                if let Some(&item) = flat.next() {
-                    self.remaining -= 1;
-                    return Some(item);
-                }
-                self.flat = None;
-            }
-
-            let current = self.current.take()?;
-            match current.representation {
-                ListRepr::Flat(values) => self.flat = Some(values.iter()),
-                ListRepr::Cons(node) => {
-                    self.current = Some(node.tail);
-                    self.remaining -= 1;
-                    return Some(node.head);
-                }
+        match &mut self.repr {
+            ListIterRepr::Flat(iter) => iter.next().copied(),
+            ListIterRepr::Cons(node) => {
+                let head = node.head;
+                self.repr = match node.tail.representation {
+                    ListRepr::Flat(values) => ListIterRepr::Flat(values.iter()),
+                    ListRepr::Cons(next) => ListIterRepr::Cons(next),
+                };
+                Some(head)
             }
         }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.remaining, Some(self.remaining))
+        let len = match &self.repr {
+            ListIterRepr::Flat(iter) => iter.len(),
+            ListIterRepr::Cons(node) => node.len,
+        };
+        (len, Some(len))
     }
 }
 

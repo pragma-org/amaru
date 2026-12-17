@@ -184,8 +184,6 @@ pub(crate) struct DataWalker<'a> {
 }
 
 enum DataFrame<'a> {
-    Slice(std::slice::Iter<'a, &'a PlutusData<'a>>),
-    PairSlice(std::slice::Iter<'a, (&'a PlutusData<'a>, &'a PlutusData<'a>)>),
     List(DataListIter<'a>),
     Map(DataMapIter<'a>),
     Pending(&'a PlutusData<'a>),
@@ -217,19 +215,6 @@ impl<'a> DataWalker<'a> {
             Some(node) => node,
             None => loop {
                 match self.stack.last_mut()? {
-                    DataFrame::Slice(iter) => {
-                        if let Some(&child) = iter.next() {
-                            break child;
-                        }
-                        self.stack.pop();
-                    }
-                    DataFrame::PairSlice(iter) => {
-                        if let Some(&(key, value)) = iter.next() {
-                            self.stack.push(DataFrame::Pending(value));
-                            break key;
-                        }
-                        self.stack.pop();
-                    }
                     DataFrame::List(iter) => {
                         if let Some(child) = iter.next() {
                             break child;
@@ -255,20 +240,12 @@ impl<'a> DataWalker<'a> {
         match node {
             PlutusData::Constr { fields, .. } | PlutusData::List(fields) => {
                 if !fields.is_empty() {
-                    if let Some(slice) = fields.as_slice() {
-                        self.stack.push(DataFrame::Slice(slice.iter()));
-                    } else {
-                        self.stack.push(DataFrame::List(fields.iter()));
-                    }
+                    self.stack.push(DataFrame::List(fields.iter()));
                 }
             }
             PlutusData::Map(pairs) => {
                 if !pairs.is_empty() {
-                    if let Some(slice) = pairs.as_slice() {
-                        self.stack.push(DataFrame::PairSlice(slice.iter()));
-                    } else {
-                        self.stack.push(DataFrame::Map(pairs.iter()));
-                    }
+                    self.stack.push(DataFrame::Map(pairs.iter()));
                 }
             }
             PlutusData::Integer(_) | PlutusData::ByteString(_) => {}
