@@ -125,16 +125,23 @@ where
         }
     }
 
-    fn find_historical_intersect(&self, point: NetworkPoint) -> Result<Option<Point>, StoreError> {
+    fn find_historical_intersect(
+        &self,
+        point: NetworkPoint,
+        candidates: &[NetworkPoint],
+    ) -> Result<Option<Point>, StoreError> {
         let NetworkPoint::Specific(slot, _) = point else { return Ok(None) };
         let key = historical_block_key(slot);
         let Some(bytes) = self.db.get_pinned(&key, ReadOptions::default())? else {
             return Ok(None);
         };
-        if !self.historical_slot(&key, &bytes)?.any(|(stored, _)| stored == point) {
+        let mut points = self.historical_slot(&key, &bytes)?;
+        if !points.any(|(stored, _)| stored == point) {
             return Ok(None);
         }
-        self.read_historical_header(point).map(|(point, _)| Some(point))
+        // A Byron boundary block may precede a regular block in the same slot.
+        let latest = points.find(|(stored, _)| candidates.contains(stored)).map_or(point, |(stored, _)| stored);
+        self.read_historical_header(latest).map(|(point, _)| Some(point))
     }
 
     fn next_historical_header(&self, pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError> {

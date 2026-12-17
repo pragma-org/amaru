@@ -111,7 +111,11 @@ impl BaseReadChainStore for InMemoryChainStore {
         inner.headers.get(hash).cloned().map(|header| header_addressed_by(header, hash))
     }
 
-    fn find_historical_intersect(&self, _point: NetworkPoint) -> Result<Option<Point>, StoreError> {
+    fn find_historical_intersect(
+        &self,
+        _point: NetworkPoint,
+        _candidates: &[NetworkPoint],
+    ) -> Result<Option<Point>, StoreError> {
         Ok(None)
     }
 
@@ -333,7 +337,11 @@ impl BaseReadChainStore for InMemConsensusSnapshot {
         self.headers.get(hash).cloned().map(|header| header_addressed_by(header, hash))
     }
 
-    fn find_historical_intersect(&self, _point: NetworkPoint) -> Result<Option<Point>, StoreError> {
+    fn find_historical_intersect(
+        &self,
+        _point: NetworkPoint,
+        _candidates: &[NetworkPoint],
+    ) -> Result<Option<Point>, StoreError> {
         Ok(None)
     }
 

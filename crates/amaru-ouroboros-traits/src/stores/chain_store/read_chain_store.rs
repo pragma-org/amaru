@@ -258,7 +258,7 @@ pub trait ReadChainStore: BaseReadChainStore {
         let snapshot = self.snapshot();
         points.sort_unstable_by_key(|p| Reverse(*p));
         points.dedup();
-        points.into_iter().find_map(|point| resolve_point(&*snapshot, point, None).transpose()).transpose()
+        points.iter().find_map(|&point| resolve_point(&*snapshot, point, &points, None).transpose()).transpose()
     }
 
     /// Return a sparse sample of points from the best chain, starting at the tip, with
@@ -449,12 +449,13 @@ fn block_points_in_range_on<'a>(
 fn resolve_point(
     snapshot: &dyn BaseReadChainStore,
     point: NetworkPoint,
+    candidates: &[NetworkPoint],
     allow_forks_after: Option<&Point>,
 ) -> Result<Option<Point>, StoreError> {
     if allow_forks_after.is_some_and(|anchor| point > anchor.to_network_point()) || snapshot.is_on_best_chain(point) {
         Ok(snapshot.load_point(&point.hash()).filter(|stored| stored.to_network_point() == point))
     } else {
-        snapshot.find_historical_intersect(point)
+        snapshot.find_historical_intersect(point, candidates)
     }
 }
 
@@ -468,14 +469,14 @@ fn resolve_block_range(
         return Ok(None);
     }
 
-    let Some(start) = resolve_point(snapshot, from, Some(anchor))? else { return Ok(None) };
+    let Some(start) = resolve_point(snapshot, from, &[], Some(anchor))? else { return Ok(None) };
     let end = if from == to {
         Some(start)
     } else if start.slot() == to.slot_or_default() {
         // Only a Byron boundary block and its immediate successor can share a slot.
         snapshot.next_historical_header(start)?.map(|(point, _)| point).filter(|point| point.to_network_point() == to)
     } else {
-        resolve_point(snapshot, to, Some(anchor))?
+        resolve_point(snapshot, to, &[], Some(anchor))?
     };
     Ok(end.map(|end| (start, end)))
 }
@@ -575,8 +576,12 @@ impl<T: BaseReadChainStore + ?Sized> BaseReadChainStore for Arc<T> {
         self.as_ref().load_header(hash)
     }
 
-    fn find_historical_intersect(&self, point: NetworkPoint) -> Result<Option<Point>, StoreError> {
-        self.as_ref().find_historical_intersect(point)
+    fn find_historical_intersect(
+        &self,
+        point: NetworkPoint,
+        candidates: &[NetworkPoint],
+    ) -> Result<Option<Point>, StoreError> {
+        self.as_ref().find_historical_intersect(point, candidates)
     }
 
     fn next_historical_header(&self, pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError> {

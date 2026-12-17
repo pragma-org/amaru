@@ -95,8 +95,12 @@ impl BaseReadChainStore for OverridingChainStore {
         self.inner.load_header(hash)
     }
 
-    fn find_historical_intersect(&self, point: NetworkPoint) -> Result<Option<Point>, StoreError> {
-        self.inner.find_historical_intersect(point)
+    fn find_historical_intersect(
+        &self,
+        point: NetworkPoint,
+        candidates: &[NetworkPoint],
+    ) -> Result<Option<Point>, StoreError> {
+        self.inner.find_historical_intersect(point, candidates)
     }
 
     fn next_historical_header(&self, pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError> {
@@ -163,8 +167,12 @@ impl BaseReadChainStore for OverridingChainStoreSnapshot<'_> {
         self.inner.load_header(hash)
     }
 
-    fn find_historical_intersect(&self, point: NetworkPoint) -> Result<Option<Point>, StoreError> {
-        self.inner.find_historical_intersect(point)
+    fn find_historical_intersect(
+        &self,
+        point: NetworkPoint,
+        candidates: &[NetworkPoint],
+    ) -> Result<Option<Point>, StoreError> {
+        self.inner.find_historical_intersect(point, candidates)
     }
 
     fn next_historical_header(&self, pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError> {
