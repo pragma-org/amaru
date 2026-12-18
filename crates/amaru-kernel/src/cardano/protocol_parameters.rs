@@ -17,7 +17,7 @@ use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any};
 
 use crate::{
     CostModels, DRepVotingThresholds, ExUnitPrices, ExUnits, Lovelace, MonetaryExpansionRate, PoolVotingThresholds,
-    ProtocolParamUpdate, ProtocolVersion, RationalNumber, TreasuryExpansionRate, cbor,
+    ProtocolParamUpdate, ProtocolVersion, RationalNumber, TreasuryExpansionRate, cbor, cbor::EncoderExt,
 };
 
 mod default;
@@ -326,7 +326,10 @@ mod fixture {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for ProtocolParameters {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the active parameters in a ledger snapshot.
+/// - To decode data stored in the database: as the ledger's saved protocol parameters.
+impl<'b, C: cbor::HasDecodingContext> cbor::decode::Decode<'b, C> for ProtocolParameters {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         d.array()?;
         let min_fee_a = d.u64()?;
@@ -411,11 +414,11 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for ProtocolPa
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for ProtocolParameters {
+impl cbor::encode::Encode<cbor::Storage> for ProtocolParameters {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(31)?;
         e.u64(self.min_fee_a)?;
@@ -427,32 +430,32 @@ impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for ProtocolParameters
         e.u64(self.stake_pool_deposit)?;
         e.u32(self.stake_pool_max_retirement_epoch)?;
         e.u16(self.optimal_stake_pools_count)?;
-        e.encode_with(self.pledge_influence, ctx)?;
-        e.encode_with(self.monetary_expansion_rate, ctx)?;
-        e.encode_with(self.treasury_expansion_rate, ctx)?;
-        e.encode_with(self.protocol_version, ctx)?;
+        e.encode_stored(self.pledge_influence, storage)?;
+        e.encode_stored(self.monetary_expansion_rate, storage)?;
+        e.encode_stored(self.treasury_expansion_rate, storage)?;
+        e.encode_stored(self.protocol_version, storage)?;
         e.u64(self.min_pool_cost)?;
         e.u64(self.lovelace_per_utxo_byte)?;
 
-        e.encode_with(&self.cost_models, ctx)?;
-        e.encode_with(&self.prices, ctx)?;
-        e.encode_with(self.max_tx_ex_units, ctx)?;
-        e.encode_with(self.max_block_ex_units, ctx)?;
+        e.encode_stored(&self.cost_models, storage)?;
+        e.encode_stored(&self.prices, storage)?;
+        e.encode_stored(self.max_tx_ex_units, storage)?;
+        e.encode_stored(self.max_block_ex_units, storage)?;
 
         e.u32(self.max_value_size)?;
         e.u16(self.collateral_percentage)?;
         e.u16(self.max_collateral_inputs)?;
 
-        e.encode_with(&self.pool_voting_thresholds, ctx)?;
-        e.encode_with(&self.drep_voting_thresholds, ctx)?;
+        e.encode_stored(&self.pool_voting_thresholds, storage)?;
+        e.encode_stored(&self.drep_voting_thresholds, storage)?;
 
         e.u16(self.min_committee_size)?;
         e.u32(self.max_committee_term_length)?;
         e.u32(self.gov_action_lifetime)?;
         e.u64(self.gov_action_deposit)?;
         e.u64(self.drep_deposit)?;
-        e.encode_with(self.drep_expiry, ctx)?;
-        e.encode_with(self.min_fee_ref_script_lovelace_per_byte, ctx)?;
+        e.encode_stored(self.drep_expiry, storage)?;
+        e.encode_stored(self.min_fee_ref_script_lovelace_per_byte, storage)?;
 
         Ok(())
     }
@@ -572,11 +575,4 @@ impl Arbitrary for ProtocolParameters {
             })
             .boxed()
     }
-}
-
-#[cfg(all(test, not(target_os = "windows")))]
-mod tests {
-    use crate::{ProtocolParameters, prop_cbor_roundtrip};
-
-    prop_cbor_roundtrip!(ProtocolParameters);
 }

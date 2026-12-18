@@ -17,7 +17,7 @@ use std::fmt;
 #[cfg(any(test, feature = "test-utils"))]
 use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any};
 
-use crate::{Hash, cbor, size::TRANSACTION_BODY};
+use crate::{Hash, cbor, cbor::EncoderExt, size::TRANSACTION_BODY};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, std::hash::Hash, serde::Serialize, serde::Deserialize)]
 pub struct ProposalId {
@@ -38,20 +38,23 @@ impl ProposalId {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for ProposalId {
+impl cbor::Encode<cbor::Storage> for ProposalId {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(2)?;
-        e.encode_with(self.transaction_id, ctx)?;
-        e.encode_with(self.proposal_index, ctx)?;
+        e.encode_stored(self.transaction_id, storage)?;
+        e.encode_stored(self.proposal_index, storage)?;
         Ok(())
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for ProposalId {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the target of a vote in a transaction body.
+/// - To decode data stored in the database: as the key of a proposal row.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for ProposalId {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array_v12(d, ctx, 2, |d, ctx| {
             Ok(Self { transaction_id: d.decode_with(ctx)?, proposal_index: d.decode_with(ctx)? })
@@ -69,12 +72,4 @@ impl Arbitrary for ProposalId {
             .prop_map(|(transaction_id, proposal_index)| ProposalId { transaction_id, proposal_index })
             .boxed()
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ProposalId;
-    use crate::prop_cbor_roundtrip;
-
-    prop_cbor_roundtrip!(ProposalId);
 }

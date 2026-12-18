@@ -21,7 +21,7 @@ use proptest::{
 };
 use serde::ser::SerializeStruct;
 
-use crate::{MaxString128, cardano::fixed_bytes::FixedBytes, cbor};
+use crate::{MaxString128, cardano::fixed_bytes::FixedBytes, cbor, cbor::EncoderExt};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Relay {
@@ -88,7 +88,10 @@ impl fmt::Display for Relay {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for Relay {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as a relay in a pool registration certificate.
+/// - To decode data stored in the database: as part of a pool's relay list.
+impl<'b, C: cbor::HasDecodingContext> cbor::decode::Decode<'b, C> for Relay {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             let variant = d.u16()?;
@@ -111,32 +114,32 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for Relay {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for Relay {
+impl cbor::encode::Encode<cbor::Storage> for Relay {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         match self {
             Self::SingleHostAddr(a, b, c) => {
                 e.array(4)?;
-                e.encode_with(0, ctx)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
-                e.encode_with(c, ctx)?;
+                e.encode_stored(0, storage)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
+                e.encode_stored(c, storage)?;
                 Ok(())
             }
             Self::SingleHostName(a, b) => {
                 e.array(3)?;
-                e.encode_with(1, ctx)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
+                e.encode_stored(1, storage)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
                 Ok(())
             }
             Self::MultiHostName(a) => {
                 e.array(2)?;
-                e.encode_with(2, ctx)?;
-                e.encode_with(a, ctx)?;
+                e.encode_stored(2, storage)?;
+                e.encode_stored(a, storage)?;
                 Ok(())
             }
         }

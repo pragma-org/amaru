@@ -219,7 +219,7 @@ fn ipv6_from_host_words(w: [u32; 4]) -> Ipv6Addr {
 
 #[cfg(test)]
 mod tests {
-    use amaru_kernel::{from_cbor_no_leftovers, prop_cbor_roundtrip, to_cbor};
+    use amaru_kernel::{BytesExt, ToCbor, prop_cbor_roundtrip};
     use proptest::{prelude::*, prop_compose};
 
     use super::*;
@@ -278,21 +278,21 @@ mod tests {
 
     #[test]
     fn share_request_cbor_shape() {
-        let bytes = to_cbor(&Message::ShareRequest { amount: 10 });
+        let bytes = Message::ShareRequest { amount: 10 }.encode();
         // [2, 0, 10] as CBOR: 0x82 0x00 0x0a
         assert_eq!(bytes, vec![0x82, 0x00, 0x0a]);
     }
 
     #[test]
     fn empty_share_peers_uses_definite_empty_array() {
-        let bytes = to_cbor(&Message::SharePeers { peers: vec![] });
+        let bytes = Message::SharePeers { peers: vec![] }.encode();
         // [2, 1, []] : 0x82 0x01 0x80
         assert_eq!(bytes, vec![0x82, 0x01, 0x80]);
     }
 
     #[test]
     fn done_cbor_shape() {
-        let bytes = to_cbor(&Message::Done);
+        let bytes = Message::Done.encode();
         assert_eq!(bytes, vec![0x81, 0x02]);
     }
 
@@ -303,7 +303,7 @@ mod tests {
         bytes.push(0x81); // definite array of 1
         // [0, word32_le(127.0.0.1)=0x0100007f, port 3001]
         bytes.extend_from_slice(&[0x83, 0x00, 0x1a, 0x01, 0x00, 0x00, 0x7f, 0x19, 0x0b, 0xb9]);
-        let msg: Message = from_cbor_no_leftovers(&bytes).unwrap();
+        let msg: Message = bytes.decode_no_leftovers().unwrap();
         assert_eq!(
             msg,
             Message::SharePeers { peers: vec![SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 1), 3001))] }

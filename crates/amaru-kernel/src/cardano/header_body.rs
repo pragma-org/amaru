@@ -12,12 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{
-    Hash, OperationalCert, ProtocolVersion, VerificationKey, VrfCert, cbor, protocol_version::PROTOCOL_VERSION_12, vrf,
-};
+use crate::{Hash, OperationalCert, ProtocolVersion, VerificationKey, VrfCert, cbor, vrf};
 
+/// This data type requires an [EncodingContext](crate::cbor::HasEncodingContext):
+/// - To encode data given a protocol version: as the bytes the block producer signs.
+/// - To encode data stored in the database: as the body of a stored header.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, cbor::Encode)]
-#[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
+#[cbor(context_bound = "crate::cbor::HasEncodingContext")]
 pub struct HeaderBody {
     #[n(0)]
     pub block_number: u64,
@@ -50,20 +51,17 @@ pub struct HeaderBody {
     pub protocol_version: ProtocolVersion,
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for HeaderBody {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the signed body of a peer's block header.
+/// - To decode data stored in the database: as part of a header in the chain store.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for HeaderBody {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        if ctx.protocol_version() < PROTOCOL_VERSION_12 {
-            cbor::heterogeneous_array_definite(d, 10, |d| decode_body(d, ctx))
-        } else {
-            cbor::heterogeneous_array(d, |d, assert_len| {
-                assert_len(10)?;
-                decode_body(d, ctx)
-            })
-        }
+        cbor::heterogeneous_array_v12(d, ctx, 10, decode_body)
     }
 }
 
-fn decode_body<'b, C: cbor::HasProtocolVersion>(
+/// Use the enclosing header context even for fields that precede the declared protocol version.
+fn decode_body<'b, C: cbor::HasDecodingContext>(
     d: &mut cbor::Decoder<'b>,
     ctx: &mut C,
 ) -> Result<HeaderBody, cbor::decode::Error> {

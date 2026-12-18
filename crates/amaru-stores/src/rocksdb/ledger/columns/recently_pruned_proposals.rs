@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use amaru_kernel::cbor::Storage;
 pub use amaru_ledger::store::{
     StoreError,
     columns::recently_pruned_proposals::{Key, Value},
@@ -32,11 +33,12 @@ pub const COLLECTION_NAME: &str = "recently_pruned_proposals";
 
 /// Replace all recently pruned proposals with a new set.
 pub fn replace_all<'iter, DB>(
+    storage: &Storage,
     db: &Transaction<'_, DB>,
     rows: impl IntoIterator<Item = (&'iter Key, Value)>,
 ) -> Result<(), StoreError> {
     trace_span!(stores::ledger::recently_pruned_proposals::REPLACE_ALL).in_scope(|| {
-        with_prefix_iterator::<Key, Value, DB>(db, PREFIX, COLLECTION_NAME, |iterator| {
+        with_prefix_iterator::<Key, Value, DB>(storage, db, PREFIX, COLLECTION_NAME, |iterator| {
             for (_, mut row) in iterator {
                 *row.borrow_mut() = None;
             }

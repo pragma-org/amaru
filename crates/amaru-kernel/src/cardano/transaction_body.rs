@@ -12,16 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::mem;
-
-use amaru_minicbor_extra::encode_optional;
-
-#[cfg(any(test, feature = "test-utils"))]
-use crate::to_cbor;
 use crate::{
-    AuxiliaryData, Bytes, Certificates, Collateral, Hash, Hasher, Lovelace, MemoizedTransactionOutput, Mint,
-    NULL_HASH32, Network, PositiveCoin, Proposals, ReferenceInputs, RequiredSigners, Set, Slot, TransactionInput,
-    ValidityInterval, VotingProcedures, Withdrawals, cbor,
+    AuxiliaryData, Certificates, Collateral, Hash, Hasher, Lovelace, MemoizedTransactionOutput, Mint, Network,
+    NonEmptyBytes, PositiveCoin, Proposals, ProtocolVersion, ReferenceInputs, RequiredSigners, Set, Slot,
+    TransactionInput, ValidityInterval, VotingProcedures, Withdrawals, cbor,
 };
 
 /// A multi-era transaction body. This type is meant to represent all transaction body in eras that
@@ -37,7 +31,7 @@ use crate::{
 pub struct TransactionBody {
     hash: Hash<{ TransactionBody::HASH_SIZE }>,
 
-    original_bytes: Bytes,
+    original_bytes: NonEmptyBytes,
 
     pub inputs: Set<TransactionInput>,
 
@@ -80,6 +74,27 @@ pub struct TransactionBody {
     pub donation: Option<PositiveCoin>,
 }
 
+#[derive(Default)]
+struct OptionalFields {
+    validity_interval_end: Option<Slot>,
+    certificates: Option<Certificates>,
+    withdrawals: Option<Withdrawals>,
+    auxiliary_data_hash: Option<Hash<{ AuxiliaryData::HASH_SIZE }>>,
+    validity_interval_start: Option<Slot>,
+    mint: Option<Mint>,
+    script_data_hash: Option<Hash<32>>,
+    collateral: Option<Collateral>,
+    required_signers: Option<RequiredSigners>,
+    network: Option<Network>,
+    collateral_return: Option<Box<MemoizedTransactionOutput>>,
+    total_collateral: Option<Lovelace>,
+    reference_inputs: Option<ReferenceInputs>,
+    votes: Option<VotingProcedures>,
+    proposals: Option<Proposals>,
+    treasury_value: Option<Lovelace>,
+    donation: Option<PositiveCoin>,
+}
+
 impl TransactionBody {
     // Hash digest size, in bytes.
     pub const HASH_SIZE: usize = 32;
@@ -93,101 +108,79 @@ impl TransactionBody {
 
     #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> u64 {
-        self.original_bytes.len() as u64
+        self.original_bytes.len().get() as u64
     }
 
     pub fn validity_interval(&self) -> ValidityInterval {
         ValidityInterval::new(self.validity_interval_start, self.validity_interval_end)
     }
 
-    /// Artificially construct a transaction from its required constituents; Good enough for
-    /// testing but unsuitable for production.
+    /// Build a test transaction with the same original bytes and ID as a decoded body.
     #[cfg(any(test, feature = "test-utils"))]
+    #[expect(clippy::expect_used)]
     pub fn new(
         inputs: impl IntoIterator<Item = TransactionInput>,
         outputs: impl IntoIterator<Item = MemoizedTransactionOutput>,
         fee: Lovelace,
     ) -> Self {
-        let mut body = Self {
-            inputs: inputs.into_iter().collect(),
-            outputs: outputs.into_iter().collect(),
-            fee,
-            ..Self::default()
-        };
+        use crate::cbor::EncoderExt;
 
-        let bytes = to_cbor(&body);
-
-        body.hash = Hasher::<{ 8 * Self::HASH_SIZE }>::hash(&bytes[..]);
-        body.original_bytes = Bytes::from(bytes);
-
-        body
+        let inputs = inputs.into_iter().collect::<Set<_>>();
+        let outputs = outputs.into_iter().collect::<Vec<_>>();
+        let mut encoder = cbor::Encoder::new(Vec::new());
+        let storage = cbor::Storage;
+        encoder
+            .begin_map()
+            .and_then(|e| e.u8(0)?.encode_stored(&inputs, &storage))
+            .and_then(|e| e.u8(1)?.encode_stored(&outputs, &storage))
+            .and_then(|e| e.u8(2)?.encode_stored(fee, &storage)?.end())
+            .expect("encoding a test transaction body into a Vec");
+        let original_bytes = NonEmptyBytes::new(encoder.into_writer().into()).expect("a CBOR map is non-empty");
+        Self::from_parts(inputs, outputs, fee, OptionalFields::default(), original_bytes)
     }
-}
 
-impl Default for TransactionBody {
-    fn default() -> Self {
+    fn from_parts(
+        inputs: Set<TransactionInput>,
+        outputs: Vec<MemoizedTransactionOutput>,
+        fee: Lovelace,
+        optional: OptionalFields,
+        original_bytes: NonEmptyBytes,
+    ) -> Self {
         Self {
-            hash: NULL_HASH32,
-            original_bytes: Bytes::from(Vec::new()),
-            inputs: Set::default(),
-            outputs: vec![],
-            fee: 0,
-            validity_interval_end: None,
-            certificates: None,
-            withdrawals: None,
-            auxiliary_data_hash: None,
-            validity_interval_start: None,
-            mint: None,
-            script_data_hash: None,
-            collateral: None,
-            required_signers: None,
-            network: None,
-            collateral_return: None,
-            total_collateral: None,
-            reference_inputs: None,
-            votes: None,
-            proposals: None,
-            treasury_value: None,
-            donation: None,
+            hash: Hasher::<{ Self::HASH_SIZE * 8 }>::hash(&original_bytes),
+            original_bytes,
+            inputs,
+            outputs,
+            fee,
+            validity_interval_end: optional.validity_interval_end,
+            certificates: optional.certificates,
+            withdrawals: optional.withdrawals,
+            auxiliary_data_hash: optional.auxiliary_data_hash,
+            validity_interval_start: optional.validity_interval_start,
+            mint: optional.mint,
+            script_data_hash: optional.script_data_hash,
+            collateral: optional.collateral,
+            required_signers: optional.required_signers,
+            network: optional.network,
+            collateral_return: optional.collateral_return,
+            total_collateral: optional.total_collateral,
+            reference_inputs: optional.reference_inputs,
+            votes: optional.votes,
+            proposals: optional.proposals,
+            treasury_value: optional.treasury_value,
+            donation: optional.donation,
         }
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for TransactionBody {
+impl<C> cbor::Encode<C> for TransactionBody {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        _ctx: &mut C,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
-        if !self.original_bytes.is_empty() {
-            return e.writer_mut().write_all(&self.original_bytes[..]).map_err(cbor::encode::Error::write);
-        }
-
-        e.begin_map()?;
-        e.u8(0)?.encode_with(&self.inputs, ctx)?;
-        e.u8(1)?.encode_with(&self.outputs, ctx)?;
-        e.u8(2)?.encode_with(self.fee, ctx)?;
-
-        encode_optional(e, ctx, 3, &self.validity_interval_end)?;
-        encode_optional(e, ctx, 4, &self.certificates)?;
-        encode_optional(e, ctx, 5, &self.withdrawals)?;
-        encode_optional(e, ctx, 7, &self.auxiliary_data_hash)?;
-        encode_optional(e, ctx, 8, &self.validity_interval_start)?;
-        encode_optional(e, ctx, 9, &self.mint)?;
-        encode_optional(e, ctx, 11, &self.script_data_hash)?;
-        encode_optional(e, ctx, 13, &self.collateral)?;
-        encode_optional(e, ctx, 14, &self.required_signers)?;
-        encode_optional(e, ctx, 15, &self.network)?;
-        encode_optional(e, ctx, 16, &self.collateral_return)?;
-        encode_optional(e, ctx, 17, &self.total_collateral)?;
-        encode_optional(e, ctx, 18, &self.reference_inputs)?;
-        encode_optional(e, ctx, 19, &self.votes)?;
-        encode_optional(e, ctx, 20, &self.proposals)?;
-        encode_optional(e, ctx, 21, &self.treasury_value)?;
-        encode_optional(e, ctx, 22, &self.donation)?;
-        e.end()?;
-
-        Ok(())
+        // The transaction ID commits to the exact bytes received from the network.
+        e.writer_mut().write_all(&self.original_bytes).map_err(cbor::encode::Error::write)
     }
 }
 
@@ -204,56 +197,42 @@ impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for TransactionBody {
 //
 // Ultimately, we have to suppose multi-era decoders, and promote transactions into a common
 // model.
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for TransactionBody {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        #[derive(Default)]
-        struct RequiredFields {
-            inputs: Option<Set<TransactionInput>>,
-            outputs: Option<Vec<MemoizedTransactionOutput>>,
-            fee: Option<Lovelace>,
-        }
-
-        #[derive(Default)]
-        struct State {
-            optional: TransactionBody,
-            required: RequiredFields,
-        }
-
-        let original_bytes = d.input();
-        let start_position = d.position();
-
-        let mut state = State::default();
-
-        cbor::heterogeneous_map(
+impl<'b> cbor::Decode<'b, ProtocolVersion> for TransactionBody {
+    fn decode(d: &mut cbor::Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
+        let mut inputs = None;
+        let mut outputs = None;
+        let mut fee = None;
+        let start = d.position();
+        let optional = cbor::heterogeneous_map(
             d,
-            &mut state,
+            OptionalFields::default(),
             |d| d.u64(),
             |d, st, k| {
                 match k {
-                    0 => blanket(&mut st.required.inputs, k, d, ctx)?,
-                    1 => blanket(&mut st.required.outputs, k, d, ctx)?,
-                    2 => blanket(&mut st.required.fee, k, d, ctx)?,
-                    3 => blanket(&mut st.optional.validity_interval_end, k, d, ctx)?,
-                    4 => blanket(&mut st.optional.certificates, k, d, ctx)?,
-                    5 => blanket(&mut st.optional.withdrawals, k, d, ctx)?,
+                    0 => blanket(&mut inputs, k, d, version)?,
+                    1 => blanket(&mut outputs, k, d, version)?,
+                    2 => blanket(&mut fee, k, d, version)?,
+                    3 => blanket(&mut st.validity_interval_end, k, d, version)?,
+                    4 => blanket(&mut st.certificates, k, d, version)?,
+                    5 => blanket(&mut st.withdrawals, k, d, version)?,
                     // 6: governance updates, obsolete in Conway
-                    7 => blanket(&mut st.optional.auxiliary_data_hash, k, d, ctx)?,
-                    8 => blanket(&mut st.optional.validity_interval_start, k, d, ctx)?,
+                    7 => blanket(&mut st.auxiliary_data_hash, k, d, version)?,
+                    8 => blanket(&mut st.validity_interval_start, k, d, version)?,
                     // The emptiness a mint may not have is checked by `Mint` itself.
-                    9 => blanket(&mut st.optional.mint, k, d, ctx)?,
+                    9 => blanket(&mut st.mint, k, d, version)?,
                     // 10: there's no 10, has never been used.
-                    11 => blanket(&mut st.optional.script_data_hash, k, d, ctx)?,
+                    11 => blanket(&mut st.script_data_hash, k, d, version)?,
                     // 12: there's no 12, has never been used.
-                    13 => blanket(&mut st.optional.collateral, k, d, ctx)?,
-                    14 => blanket(&mut st.optional.required_signers, k, d, ctx)?,
-                    15 => blanket(&mut st.optional.network, k, d, ctx)?,
-                    16 => blanket(&mut st.optional.collateral_return, k, d, ctx)?,
-                    17 => blanket(&mut st.optional.total_collateral, k, d, ctx)?,
-                    18 => blanket(&mut st.optional.reference_inputs, k, d, ctx)?,
-                    19 => blanket(&mut st.optional.votes, k, d, ctx)?,
-                    20 => blanket(&mut st.optional.proposals, k, d, ctx)?,
-                    21 => blanket(&mut st.optional.treasury_value, k, d, ctx)?,
-                    22 => blanket(&mut st.optional.donation, k, d, ctx)?,
+                    13 => blanket(&mut st.collateral, k, d, version)?,
+                    14 => blanket(&mut st.required_signers, k, d, version)?,
+                    15 => blanket(&mut st.network, k, d, version)?,
+                    16 => blanket(&mut st.collateral_return, k, d, version)?,
+                    17 => blanket(&mut st.total_collateral, k, d, version)?,
+                    18 => blanket(&mut st.reference_inputs, k, d, version)?,
+                    19 => blanket(&mut st.votes, k, d, version)?,
+                    20 => blanket(&mut st.proposals, k, d, version)?,
+                    21 => blanket(&mut st.treasury_value, k, d, version)?,
+                    22 => blanket(&mut st.donation, k, d, version)?,
                     _ => {
                         let position = d.position();
                         return Err(cbor::decode::Error::message(format!("unrecognised field key: {k}")).at(position));
@@ -264,16 +243,15 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for TransactionBody {
             },
         )?;
 
-        let end_position = d.position();
-
-        Ok(TransactionBody {
-            hash: Hasher::<{ TransactionBody::HASH_SIZE * 8 }>::hash(&original_bytes[start_position..end_position]),
-            original_bytes: Bytes::from(original_bytes[start_position..end_position].to_vec()),
-            inputs: expect_field(mem::take(&mut state.required.inputs), 0, "inputs")?,
-            outputs: expect_field(mem::take(&mut state.required.outputs), 1, "outputs")?,
-            fee: expect_field(mem::take(&mut state.required.fee), 2, "fee")?,
-            ..state.optional
-        })
+        let original_bytes =
+            NonEmptyBytes::from_slice(&d.input()[start..d.position()]).map_err(cbor::decode::Error::message)?;
+        Ok(Self::from_parts(
+            expect_field(inputs, 0, "inputs")?,
+            expect_field(outputs, 1, "outputs")?,
+            expect_field(fee, 2, "fee")?,
+            optional,
+            original_bytes,
+        ))
     }
 }
 
@@ -301,31 +279,61 @@ fn expect_field<T>(decoded: Option<T>, key: u64, name: &str) -> Result<T, cbor::
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
     use test_case::test_case;
 
     use super::TransactionBody;
     use crate::{
-        Block, Transaction, cardano::network_block::NetworkBlock, cbor, from_cbor, hash, include_cbor, to_cbor,
+        BytesExt, Collateral, PROTOCOL_VERSION_11, ReferenceInputs, RequiredSigners, ToVersionedCbor, Transaction,
+        cardano::{network_block::PREPROD_BLOCK_70175999, value::any_mint},
+        cbor,
+        cbor::EncoderExt,
+        hash,
     };
 
     #[test]
+    fn rejects_unknown_network_id() {
+        let body = [0xa4, 0x00, 0x80, 0x01, 0x80, 0x02, 0x00, 0x0f, 0x02];
+        let error = body.decode_versioned_no_leftovers::<TransactionBody>(&PROTOCOL_VERSION_11).unwrap_err();
+        assert!(error.is_unknown_variant());
+        assert_eq!(error.position(), Some(8));
+    }
+
+    proptest! {
+        #[test]
+        fn decodes_optional_transaction_fields(
+            mint in any_mint(),
+            collateral in any::<Collateral>(),
+            signers in any::<RequiredSigners>(),
+            references in any::<ReferenceInputs>(),
+        ) {
+            let mut e = cbor::Encoder::new(Vec::new());
+            e.map(7)?.u8(0)?.array(0)?.u8(1)?.array(0)?.u8(2)?.u8(42)?;
+            e.u8(9)?.encode_stored_default(&mint)?;
+            e.u8(13)?.encode_stored_default(&collateral)?;
+            e.u8(14)?.encode_stored_default(&signers)?;
+            e.u8(18)?.encode_stored_default(&references)?;
+
+            let body: TransactionBody = e.into_writer().decode_versioned_no_leftovers(&PROTOCOL_VERSION_11)?;
+            prop_assert_eq!(body.mint, Some(mint));
+            prop_assert_eq!(body.collateral, Some(collateral));
+            prop_assert_eq!(body.required_signers, Some(signers));
+            prop_assert_eq!(body.reference_inputs, Some(references));
+        }
+    }
+
+    #[test]
     fn body_id_matches_on_chain_hash() {
-        let block: NetworkBlock = include_cbor!(
-            "../../tests/data/cbor.decode/block/b9bef52dd8dedf992837d20c18399a284d80fde0ae9435f2a33649aaee7c5698/sample.cbor"
-        );
-        let block: Block = from_cbor(block.encoded_block()).unwrap();
+        let block = PREPROD_BLOCK_70175999.decode_block().unwrap();
         let (_, tx) = block.into_iter().next().unwrap();
         assert_eq!(tx.body.id(), hash!("43f396b0d5c55e34b507cfe9964672586370cc09912a4790488fba4079f96429"));
     }
 
     #[test]
     fn body_id_preserved_through_cbor_roundtrip() {
-        let block: NetworkBlock = include_cbor!(
-            "../../tests/data/cbor.decode/block/b9bef52dd8dedf992837d20c18399a284d80fde0ae9435f2a33649aaee7c5698/sample.cbor"
-        );
-        let block: Block = from_cbor(block.encoded_block()).unwrap();
+        let block = PREPROD_BLOCK_70175999.decode_block().unwrap();
         let (_, tx) = block.into_iter().next().unwrap();
-        let round_tripped: Transaction = cbor::decode(&to_cbor(&tx)).unwrap();
+        let round_tripped: Transaction = tx.encode_versioned_default().decode_versioned_default_no_leftovers().unwrap();
         assert_eq!(round_tripped.body.id(), tx.body.id());
     }
 
@@ -347,7 +355,7 @@ mod tests {
                 "/",
                 $id,
                 "/sample.cbor",
-            ))
+            ), crate::PROTOCOL_VERSION_11)
         }};
     }
 

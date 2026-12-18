@@ -18,7 +18,7 @@ use std::{
     ops::Deref,
 };
 
-use crate::{Hash, cbor, size::TRANSACTION_BODY};
+use crate::{Hash, ProtocolVersion, cbor, cbor::DecoderExt, size::TRANSACTION_BODY};
 
 /// Identifier for a transaction. This is the hash of the transaction body bytes.
 #[derive(
@@ -65,19 +65,41 @@ impl Deref for TransactionId {
     }
 }
 
-impl cbor::Encode<()> for TransactionId {
+impl<C> cbor::Encode<C> for TransactionId {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut (),
+        ctx: &mut C,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
-        self.deref().encode(e, ctx)
+        self.0.encode(e, ctx)
     }
 }
 
-impl<'b> cbor::Decode<'b, ()> for TransactionId {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
-        d.decode_with(ctx).map(Self)
+impl<'b> cbor::Decode<'b, ProtocolVersion> for TransactionId {
+    fn decode(d: &mut cbor::Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
+        d.decode_versioned(version).map(Self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        BytesExt,
+        protocol_version::{PROTOCOL_VERSION_11, PROTOCOL_VERSION_12},
+    };
+
+    #[test]
+    fn chunked_transaction_id_requires_protocol_version_12() {
+        let mut bytes = vec![0x5f, 0x50];
+        bytes.extend([1; 16]);
+        bytes.push(0x50);
+        bytes.extend([1; 16]);
+        bytes.push(0xff);
+
+        assert!(bytes.decode_versioned_no_leftovers::<TransactionId>(&PROTOCOL_VERSION_11).is_err());
+        let id: TransactionId = bytes.decode_versioned_no_leftovers(&PROTOCOL_VERSION_12).unwrap();
+        assert_eq!(id, TransactionId::new(Hash::new([1; TRANSACTION_BODY])));
     }
 }
 

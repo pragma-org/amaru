@@ -61,6 +61,7 @@ impl SerialisedAsPico {
     }
 }
 
+#[cfg(test)]
 impl<C> cbor::Encode<C> for SerialisedAsPico {
     fn encode<W: cbor::encode::Write>(
         &self,

@@ -14,8 +14,6 @@
 
 use std::{
     fs,
-    fs::File,
-    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -24,9 +22,8 @@ use amaru::{
     bootstrap::{BOOTSTRAP_HEADERS_PER_POINT, fetch_headers_from_points},
     lifecycle::{Runnable, RuntimeKind},
 };
-use amaru_kernel::{Header, IsHeader, NetworkName, NetworkPoint, from_cbor};
+use amaru_kernel::{Header, IsHeader, NetworkName, NetworkPoint, cbor::WithOriginalBytes};
 use amaru_observability::info;
-use anyhow::anyhow;
 use clap::{ArgAction, Parser};
 
 #[derive(Debug, Parser)]
@@ -112,19 +109,35 @@ async fn fetch_headers_for_network(
     write_headers(headers_dir, headers)
 }
 
-fn write_headers(headers_dir: &Path, headers: Vec<Vec<u8>>) -> anyhow::Result<()> {
+fn write_headers(headers_dir: &Path, headers: Vec<WithOriginalBytes<Header>>) -> anyhow::Result<()> {
     fs::create_dir_all(headers_dir)?;
 
     for header in headers {
-        let block_header: Header =
-            from_cbor(&header).ok_or_else(|| anyhow!("failed to decode fetched block header"))?;
-        let hash = block_header.hash();
-        let slot = block_header.slot();
-        let filename = format!("header.{}.{}.cbor", slot, hex::encode(hash));
-        let filepath = headers_dir.join(filename);
-        let mut file = File::create(&filepath)?;
-        file.write_all(&header)?;
+        let filename = format!("header.{}.{}.cbor", header.slot(), hex::encode(header.hash()));
+        fs::write(headers_dir.join(filename), header.as_bytes())?;
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use amaru_kernel::{BytesExt, Hasher, ToVersionedCbor, make_header, protocol_version::PROTOCOL_VERSION_12};
+
+    use super::write_headers;
+
+    #[test]
+    fn writes_original_header_bytes_with_their_slot_and_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bytes = make_header(1, 42, None).encode_versioned_default();
+        // An indefinite-length array would change if the header were re-encoded.
+        assert_eq!(bytes[0], 0x82);
+        bytes[0] = 0x9f;
+        bytes.push(0xff);
+        let header = bytes.decode_versioned_no_leftovers(&PROTOCOL_VERSION_12).unwrap();
+        write_headers(dir.path(), vec![header]).unwrap();
+
+        let hash = hex::encode(Hasher::<256>::hash(&bytes));
+        assert_eq!(std::fs::read(dir.path().join(format!("header.42.{hash}.cbor"))).unwrap(), bytes);
+    }
 }

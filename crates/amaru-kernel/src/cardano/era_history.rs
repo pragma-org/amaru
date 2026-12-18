@@ -21,13 +21,14 @@ use std::{
 };
 
 use anyhow::Context;
+#[cfg(any(test, feature = "test-utils"))]
+use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, prop};
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 use crate::{
     Epoch, EraBound, EraName, EraSummary, MAINNET_GLOBAL_PARAMETERS, PREPROD_GLOBAL_PARAMETERS,
     PREVIEW_GLOBAL_PARAMETERS, Slot,
     cardano::{era_params::EraParams, slot::SlotArithmeticError},
-    cbor,
 };
 
 // A complete history of eras that have taken place.
@@ -380,32 +381,6 @@ pub enum EraHistoryFileError {
     JsonParseError(#[from] serde_json::Error),
 }
 
-impl<C> cbor::Encode<C> for EraHistory {
-    fn encode<W: cbor::encode::Write>(
-        &self,
-        e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
-    ) -> Result<(), cbor::encode::Error<W::Error>> {
-        e.begin_array()?;
-        for s in &self.eras {
-            s.encode(e, ctx)?;
-        }
-        e.end()?;
-        Ok(())
-    }
-}
-
-impl<'b> cbor::Decode<'b, Slot> for EraHistory {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut Slot) -> Result<Self, cbor::decode::Error> {
-        let mut eras = vec![];
-        let eras_iter: cbor::decode::ArrayIter<'_, '_, EraSummary> = d.array_iter()?;
-        for era in eras_iter {
-            eras.push(era?);
-        }
-        Ok(EraHistory { stability_window: *ctx, eras })
-    }
-}
-
 #[derive(Debug, PartialEq, Eq, thiserror::Error, serde::Serialize, serde::Deserialize)]
 pub enum EraHistoryError {
     #[error("slot past time horizon")]
@@ -746,6 +721,42 @@ fn slot_to_epoch(slot: &Slot, era: &EraSummary) -> Result<Epoch, EraHistoryError
     Ok(epoch_number)
 }
 
+#[cfg(any(test, feature = "test-utils"))]
+impl Arbitrary for EraHistory {
+    type Parameters = ();
+    type Strategy = BoxedStrategy<Self>;
+
+    fn arbitrary_with(_: Self::Parameters) -> Self::Strategy {
+        use crate::cardano::era_name::ERA_NAMES;
+
+        let names = &ERA_NAMES[..=EraName::Conway.header_variant() as usize];
+        // Bound each era so its length in slots fits in the u32 used by Duration multiplication.
+        let era = (1u32..=1_000, 1u32..=432_000, 1u64..=20);
+        (prop::collection::vec(era, 1..=names.len()), 1u64..=129_600)
+            .prop_map(move |(durations, window)| {
+                let mut start = EraBound { time: Duration::ZERO, slot: Slot::new(0), epoch: Epoch::new(0) };
+                let mut eras = Vec::with_capacity(durations.len());
+                for ((epochs, slots_per_epoch, seconds), &era_name) in durations.into_iter().zip(names) {
+                    let slot_length = Duration::from_secs(seconds);
+                    let slots = epochs * slots_per_epoch;
+                    let end = EraBound {
+                        time: start.time + slot_length * slots,
+                        slot: start.slot + u64::from(slots),
+                        epoch: start.epoch + u64::from(epochs),
+                    };
+                    let params = EraParams { epoch_size_slots: u64::from(slots_per_epoch), slot_length, era_name };
+                    eras.push(EraSummary { start, end: Some(end.clone()), params });
+                    start = end;
+                }
+                if let Some(last) = eras.last_mut() {
+                    last.end = None;
+                }
+                Self { eras, stability_window: Slot::new(window) }
+            })
+            .boxed()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{env, fs::File, io::Write, path::Path, str::FromStr};
@@ -755,83 +766,11 @@ mod tests {
 
     use super::*;
     use crate::{
-        Epoch, MAINNET_ERA_HISTORY, NetworkName, PREPROD_ERA_HISTORY, PREVIEW_ERA_HISTORY, Slot,
-        from_cbor_no_leftovers_with, to_cbor,
+        BytesExt, Epoch, MAINNET_ERA_HISTORY, NetworkName, PREPROD_ERA_HISTORY, PREVIEW_ERA_HISTORY, Slot, cbor,
     };
-
-    prop_compose! {
-        // Generate an arbitrary list of ordered epochs where we might have a new era
-        fn any_boundaries()(
-            first_epoch in any::<u16>(),
-            era_lengths in prop::collection::vec(1u64..1000, 1usize..32usize),
-        ) -> Vec<u64> {
-            let mut boundaries = vec![first_epoch as u64];
-            for era_length in era_lengths {
-                boundaries.push(boundaries.last().unwrap() + era_length);
-            }
-            boundaries
-        }
-    }
-
-    prop_compose! {
-        fn any_era_history()(
-            boundaries in any_boundaries()
-        )(
-            stability_window in any::<u64>(),
-            era_params in prop::collection::vec(any::<EraParams>(), boundaries.len()),
-            boundaries in Just(boundaries),
-        ) -> EraHistory {
-            let genesis = EraBound {
-                time: Duration::from_secs(0),
-                slot: Slot::new(0),
-                epoch: Epoch::new(0),
-            };
-
-            let mut prev_bound = genesis;
-
-            // For each boundary, compute the time and slot for that epoch based on the era params and
-            // construct a summary from the boundary pair
-            let mut summaries = vec![];
-            for (boundary, prev_era_params) in boundaries.iter().zip(era_params.iter()) {
-                let epochs_elapsed = boundary - prev_bound.epoch.as_u64();
-                let slots_elapsed = epochs_elapsed * prev_era_params.epoch_size_slots;
-                let time_elapsed = prev_era_params.slot_length * slots_elapsed as u32;
-                let new_bound = EraBound {
-                    time: prev_bound.time + time_elapsed,
-                    slot: prev_bound.slot.offset_by(slots_elapsed),
-                    epoch: Epoch::new(*boundary),
-                };
-
-                summaries.push(EraSummary {
-                    start: prev_bound,
-                    end: if *boundary as usize == boundaries.len() {
-                        None
-                    } else {
-                        Some(new_bound.clone())
-                    },
-                    params: prev_era_params.clone(),
-                });
-
-                prev_bound = new_bound;
-            }
-
-            EraHistory::new(&summaries, Slot::from(stability_window))
-        }
-    }
 
     fn default_params() -> EraParams {
         EraParams::new(86400, Duration::from_secs(1), EraName::Conway).unwrap()
-    }
-
-    fn one_era() -> EraHistory {
-        EraHistory {
-            stability_window: Slot::new(25920),
-            eras: vec![EraSummary {
-                start: EraBound { time: Duration::from_secs(0), slot: Slot::new(0), epoch: Epoch::new(0) },
-                end: None,
-                params: default_params(),
-            }],
-        }
     }
 
     fn two_eras() -> EraHistory {
@@ -1176,13 +1115,6 @@ mod tests {
     }
 
     #[test]
-    fn encode_era_history() {
-        let eras = one_era();
-        let buffer = cbor::to_vec(&eras).unwrap();
-        assert_eq!(hex::encode(buffer), "9f9f83000000f6831a000151801903e807ffff");
-    }
-
-    #[test]
     fn can_decode_bounds_with_unbounded_integer_slot() {
         // CBOR encoding for
         // [[[0, 0, 0], [0, 0, 0]],
@@ -1192,7 +1124,7 @@ mod tests {
         //  [[0, 0, 0], [259200000000000000, 259200, 3]],
         //  [[259200000000000000, 259200, 3], [55814400000000000000, 55814400, 646]]]
         let buffer = hex::decode("868283000000830000008283000000830000008283000000830000008283000000830000008283000000831b0398dd06d5c800001a0003f4800382831b0398dd06d5c800001a0003f4800383c2490306949515279000001a0353a900190286").unwrap();
-        let eras: Vec<(EraBound, EraBound)> = cbor::decode(&buffer).unwrap();
+        let eras: Vec<(EraBound, EraBound)> = buffer.decode_no_leftovers().unwrap();
 
         assert_eq!(eras[5].1.time, Duration::from_secs(55814400));
     }
@@ -1203,7 +1135,7 @@ mod tests {
         //   [259200000000000000, 259200, 3]
         let buffer = hex::decode("831b0398dd06d5c800001a0003f48003").unwrap();
         let bound: EraBound =
-            cbor::decode(&buffer).expect("cannot decode '831b0398dd06d5c800001a0003f48003' as a EraBound");
+            buffer.decode_no_leftovers().expect("cannot decode '831b0398dd06d5c800001a0003f48003' as a EraBound");
 
         assert_eq!(bound.time, Duration::from_secs(259200));
     }
@@ -1240,14 +1172,26 @@ mod tests {
 
     proptest! {
         #[test]
-        fn roundtrip_era_history(era_history in any_era_history()) {
-            let buffer = to_cbor(&era_history);
-            let decoded = from_cbor_no_leftovers_with(&buffer, &mut era_history.stability_window.clone()).unwrap();
-            assert_eq!(era_history, decoded);
+        fn era_boundaries_are_contiguous(history in any::<EraHistory>()) {
+            let first = history.eras.first().unwrap();
+            prop_assert_eq!(&first.start, &EraBound { time: Duration::ZERO, slot: Slot::new(0), epoch: Epoch::new(0) });
+            prop_assert!(history.current_era_summary().end.is_none());
+            for (index, era) in history.eras.iter().enumerate() {
+                let start = &era.start;
+                prop_assert_eq!(era.params.era_name.header_variant() as usize, index);
+                prop_assert_eq!(history.slot_to_era_tag(start.slot), Ok(era.params.era_name));
+                prop_assert_eq!(history.slot_to_epoch(start.slot, start.slot), Ok(start.epoch));
+                prop_assert_eq!(history.slot_to_relative_time(start.slot, start.slot), Ok(start.time));
+                prop_assert_eq!(history.relative_time_to_slot(start.time), Ok(start.slot));
+                if let Some(next) = history.eras.get(index + 1) {
+                    prop_assert_eq!(era.end.as_ref(), Some(&next.start));
+                    prop_assert!(next.start.epoch > start.epoch);
+                    let params = EraParams::from_bounds(start, &next.start, era.params.era_name);
+                    prop_assert_eq!(params.as_ref(), Some(&era.params));
+                }
+            }
         }
-    }
 
-    proptest! {
         #[test]
         fn prop_can_parse_pretty_print_network_name(network in any::<NetworkName>()) {
             let name = format!("{}", network);

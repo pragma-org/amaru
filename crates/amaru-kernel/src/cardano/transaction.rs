@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{AuxiliaryData, TransactionBody, TransactionId, TransactionRef, WitnessSet, cbor, cbor::WithSize};
+use crate::{
+    AuxiliaryData, ProtocolVersion, TransactionBody, TransactionId, TransactionRef, WitnessSet, cbor,
+    cbor::{DecoderExt, EncoderExt, WithSize},
+};
 
 // TODO:
 //
@@ -44,34 +47,36 @@ impl Transaction {
 //
 // minicbor omits a trailing 'None' Option when serialising an array, whereas the CDDL
 // explicitly requires the auxiliary_data slot to always be present as a null marker.
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for Transaction {
+impl cbor::Encode<ProtocolVersion> for Transaction {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        version: &mut ProtocolVersion,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
-        e.array(4)?;
-        e.encode_with(&self.body, ctx)?;
-        e.encode_with(&self.witnesses, ctx)?;
-        e.encode_with(self.is_expected_valid, ctx)?;
+        let has_validity_flag = version.requires_transaction_validity_flag();
+        e.array(if has_validity_flag { 4 } else { 3 })?;
+        e.encode(&self.body)?;
+        e.encode_versioned(&self.witnesses, version)?;
+        if has_validity_flag {
+            e.encode_versioned(self.is_expected_valid, version)?;
+        }
         match &self.auxiliary_data {
-            Some(auxiliary_data) => e.encode_with(auxiliary_data, ctx)?,
+            Some(auxiliary_data) => e.encode(auxiliary_data)?,
             None => e.null()?,
         };
         Ok(())
     }
 }
 
-impl<'d, C: cbor::HasProtocolVersion> cbor::decode::Decode<'d, C> for Transaction {
-    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'d> cbor::decode::Decode<'d, ProtocolVersion> for Transaction {
+    fn decode(d: &mut cbor::Decoder<'d>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
-            let body = d.decode_with(ctx)?;
-            let witnesses = d.decode_with(ctx)?;
-            // Transactions from eras before Alonzo have no `is_valid` element, and are always valid.
-            let has_validity_flag = d.datatype()? == cbor::data::Type::Bool;
+            let has_validity_flag = version.requires_transaction_validity_flag();
             assert_len(if has_validity_flag { 4 } else { 3 })?;
-            let is_expected_valid = if has_validity_flag { d.decode_with(ctx)? } else { true };
-            let auxiliary_data = d.decode_with(ctx)?;
+            let body = d.decode_versioned(version)?;
+            let witnesses = d.decode_versioned(version)?;
+            let is_expected_valid = if has_validity_flag { d.decode_versioned(version)? } else { true };
+            let auxiliary_data = d.decode_versioned(version)?;
             Ok(Self { body, witnesses, is_expected_valid, auxiliary_data })
         })
     }
@@ -94,15 +99,41 @@ impl Transaction {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Transaction, include_cbor, to_cbor};
+    use crate::{
+        BytesExt, PROTOCOL_VERSION_11, ToVersionedCbor, Transaction, include_cbor,
+        protocol_version::{PROTOCOL_VERSION_4 as MARY, PROTOCOL_VERSION_5 as ALONZO},
+    };
+
+    #[test]
+    fn validity_flag_is_required_from_alonzo() {
+        // Empty inputs, outputs and witnesses, zero fee and no auxiliary data.
+        let mary = hex::decode("83a3008001800200a0f6").unwrap();
+        let alonzo = hex::decode("84a3008001800200a0f4f6").unwrap();
+        let indefinite = |bytes: &[u8]| [&[0x9f], &bytes[1..], &[0xff]].concat();
+
+        for bytes in [&mary, &indefinite(&mary)] {
+            let tx: Transaction = bytes.decode_versioned_no_leftovers(&MARY).unwrap();
+            assert!(tx.is_expected_valid);
+            assert_eq!(tx.encode_versioned(&MARY), mary);
+            assert!(bytes.decode_versioned_no_leftovers::<Transaction>(&ALONZO).is_err());
+        }
+        for bytes in [&alonzo, &indefinite(&alonzo)] {
+            let tx: Transaction = bytes.decode_versioned_no_leftovers(&ALONZO).unwrap();
+            assert!(!tx.is_expected_valid);
+            assert_eq!(tx.encode_versioned(&ALONZO), alonzo);
+            assert!(bytes.decode_versioned_no_leftovers::<Transaction>(&MARY).is_err());
+        }
+    }
 
     #[test]
     fn size_without_reencoding() {
         // A transaction constructed using Eternl, whose choice of encoding differs in a few aspects
         // (indefinite vs definite, ...). So it's a good candidate for size/re-encoding validations.
-        let transaction: Transaction =
-            include_cbor!("transaction.len/99949da314af224cff611d22feece9e6f150ad232f6b421e9294c74aae0d5d81.cbor");
+        let transaction: Transaction = include_cbor!(
+            "transaction.len/99949da314af224cff611d22feece9e6f150ad232f6b421e9294c74aae0d5d81.cbor",
+            crate::PROTOCOL_VERSION_11
+        );
         assert_eq!(transaction.len(), 293);
-        assert_eq!(to_cbor(&transaction).len(), 294);
+        assert_eq!(transaction.encode_versioned(&PROTOCOL_VERSION_11).len(), 294);
     }
 }

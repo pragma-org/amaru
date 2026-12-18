@@ -19,6 +19,7 @@ use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any, prop_oneof};
 
 use crate::{
     AddressType, Hash, cbor,
+    cbor::EncoderExt,
     size::{KEY, SCRIPT},
 };
 
@@ -63,7 +64,10 @@ impl fmt::Display for Credential {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for Credential {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as a stake credential in a registration certificate.
+/// - To decode data stored in the database: as the key of an account row.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for Credential {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(2)?;
@@ -78,24 +82,24 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for Credential {
     }
 }
 
-impl<C> cbor::Encode<C> for Credential {
+impl cbor::Encode<cbor::Storage> for Credential {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         match self {
             Credential::KeyHash(a) => {
                 e.array(2)?;
-                e.encode_with(0, ctx)?;
-                e.encode_with(a, ctx)?;
+                e.encode_stored(0, storage)?;
+                e.encode_stored(a, storage)?;
 
                 Ok(())
             }
             Credential::ScriptHash(a) => {
                 e.array(2)?;
-                e.encode_with(1, ctx)?;
-                e.encode_with(a, ctx)?;
+                e.encode_stored(1, storage)?;
+                e.encode_stored(a, storage)?;
 
                 Ok(())
             }

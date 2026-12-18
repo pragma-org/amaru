@@ -1,0 +1,5 @@
+kind: Changed
+body: The submit API now refuses a transaction that has no validity flag and that can't be decoded to the current protocol version.
+time: 2026-12-18T17:39:44.900757+01:00
+custom:
+    Area: amaru-node

@@ -86,7 +86,7 @@ pub(crate) fn is_bignum_tag(d: &cbor::Decoder<'_>) -> bool {
     matches!(d.input().get(d.position()), Some(&(POSITIVE_BIGNUM_HEAD | NEGATIVE_BIGNUM_HEAD)))
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for BigInt {
+impl<'b, C> cbor::Decode<'b, C> for BigInt {
     #[expect(clippy::wildcard_enum_match_arm)]
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let datatype = d.datatype()?;
@@ -119,7 +119,7 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for BigInt {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for BigInt {
+impl<C> cbor::Encode<C> for BigInt {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,

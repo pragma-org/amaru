@@ -34,8 +34,10 @@ pub(crate) mod test {
     macro_rules! include_header {
         ($name:ident, $slot:expr) => {
             static $name: std::sync::LazyLock<Header> = std::sync::LazyLock::new(|| {
+                use amaru_kernel::{BytesExt, PROTOCOL_VERSION_11};
+
                 let data = include_bytes!(concat!("../tests/data/headers/preprod_", $slot, ".cbor"));
-                amaru_kernel::from_cbor(data.as_slice()).expect("invalid header")
+                data.decode_versioned(&PROTOCOL_VERSION_11).expect("invalid header")
             });
         };
     }

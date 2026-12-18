@@ -14,7 +14,7 @@
 
 use std::collections::BTreeSet;
 
-use amaru_kernel::{BallotId, Credential, ProposalId, Voter, cbor};
+use amaru_kernel::{BallotId, Credential, ProposalId, Voter, cbor, cbor::Storage};
 pub use amaru_ledger::store::{
     StoreError,
     columns::votes::{Key, Row, Value},
@@ -61,12 +61,13 @@ pub fn add<DB>(
 
 #[expect(clippy::expect_used)]
 pub fn iter_by_proposal<DB>(
+    storage: &Storage,
     db: &Transaction<'_, DB>,
     proposal: &ProposalId,
 ) -> Result<impl Iterator<Item = Key>, StoreError> {
     let mut prefix = Vec::new();
     prefix.extend_from_slice(&PREFIX);
-    BallotId::encode_prefix(proposal, &mut cbor::encode::Encoder::new(&mut prefix))
+    BallotId::encode_prefix(proposal, &mut cbor::encode::Encoder::new(&mut prefix), storage)
         .unwrap_or_else(|_| unreachable!("encoding to a mutable Vec cannot fail"));
 
     let lo = prefix.clone();
@@ -86,7 +87,7 @@ pub fn iter_by_proposal<DB>(
             db.iterator_opt(mode, opts)
         },
         prefix,
-        |key, _| from_store(&key[PREFIX_LEN..]),
+        move |key, _| from_store(&key[PREFIX_LEN..], storage),
     )
 }
 

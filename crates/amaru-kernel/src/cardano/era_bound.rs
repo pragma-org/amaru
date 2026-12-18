@@ -28,6 +28,7 @@ pub struct EraBound {
     pub epoch: Epoch,
 }
 
+#[cfg(test)]
 impl<C> cbor::Encode<C> for EraBound {
     fn encode<W: cbor::encode::Write>(
         &self,
@@ -46,8 +47,8 @@ impl<'b, C> cbor::Decode<'b, C> for EraBound {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(3)?;
-            let time = From::<SerialisedAsPico>::from(d.decode()?);
-            let slot = d.decode()?;
+            let time = From::<SerialisedAsPico>::from(d.decode_with(ctx)?);
+            let slot = d.decode_with(ctx)?;
             let epoch = d.decode_with(ctx)?;
             Ok(EraBound { time, slot, epoch })
         })

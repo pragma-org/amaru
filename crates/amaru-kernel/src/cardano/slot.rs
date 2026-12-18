@@ -110,9 +110,9 @@ impl<C> Encode<C> for Slot {
     fn encode<W: minicbor::encode::Write>(
         &self,
         e: &mut minicbor::Encoder<W>,
-        ctx: &mut C,
+        _ctx: &mut C,
     ) -> Result<(), minicbor::encode::Error<W::Error>> {
-        self.0.encode(e, ctx)
+        e.u64(self.0)?.ok()
     }
 }
 

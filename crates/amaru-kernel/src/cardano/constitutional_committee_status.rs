@@ -17,7 +17,10 @@ use std::fmt;
 #[cfg(any(test, feature = "test-utils"))]
 use proptest::prelude::{Arbitrary, BoxedStrategy, Just, Strategy, any, prop_oneof};
 
-use crate::{RationalNumber, cbor};
+use crate::{
+    RationalNumber, cbor,
+    cbor::{DecoderExt, EncoderExt},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConstitutionalCommitteeStatus {
@@ -34,11 +37,11 @@ impl fmt::Display for ConstitutionalCommitteeStatus {
     }
 }
 
-impl<C> cbor::encode::Encode<C> for ConstitutionalCommitteeStatus {
+impl cbor::encode::Encode<cbor::Storage> for ConstitutionalCommitteeStatus {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         match self {
             Self::NoConfidence => {
@@ -48,15 +51,15 @@ impl<C> cbor::encode::Encode<C> for ConstitutionalCommitteeStatus {
             Self::Trusted { threshold } => {
                 e.array(2)?;
                 e.u8(1)?;
-                e.encode_with(threshold, ctx)?;
+                e.encode_stored(threshold, storage)?;
             }
         };
         Ok(())
     }
 }
 
-impl<'d, C> cbor::decode::Decode<'d, C> for ConstitutionalCommitteeStatus {
-    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'d> cbor::decode::Decode<'d, cbor::Storage> for ConstitutionalCommitteeStatus {
+    fn decode(d: &mut cbor::Decoder<'d>, storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| match d.u8()? {
             0 => {
                 assert_len(1)?;
@@ -64,7 +67,7 @@ impl<'d, C> cbor::decode::Decode<'d, C> for ConstitutionalCommitteeStatus {
             }
             1 => {
                 assert_len(2)?;
-                let threshold = d.decode_with(ctx)?;
+                let threshold = d.decode_stored(storage)?;
                 Ok(Self::Trusted { threshold })
             }
             t => Err(cbor::decode::Error::message(format!(
@@ -86,12 +89,4 @@ impl Arbitrary for ConstitutionalCommitteeStatus {
         ]
         .boxed()
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ConstitutionalCommitteeStatus;
-    use crate::prop_cbor_roundtrip;
-
-    prop_cbor_roundtrip!(ConstitutionalCommitteeStatus);
 }

@@ -14,16 +14,17 @@
 
 use std::collections::BTreeMap;
 
-use amaru_kernel::{PoolId, cbor, cbor as minicbor};
+use amaru_kernel::{PoolId, ProtocolVersion, cbor, cbor::DecoderExt};
 
-#[derive(
-    Debug, PartialEq, Eq, PartialOrd, Ord, Clone, serde::Serialize, serde::Deserialize, cbor::Encode, cbor::Decode,
-)]
-#[cbor(context_bound = "cbor::HasProtocolVersion")]
-#[cbor(transparent)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, serde::Serialize, serde::Deserialize)]
 pub struct OpcertSequenceNumbers {
-    #[n(0)]
     sequence_numbers: BTreeMap<PoolId, u64>,
+}
+
+impl<'b> cbor::Decode<'b, ProtocolVersion> for OpcertSequenceNumbers {
+    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
+        Ok(Self { sequence_numbers: d.decode_versioned(ctx)? })
+    }
 }
 
 impl OpcertSequenceNumbers {

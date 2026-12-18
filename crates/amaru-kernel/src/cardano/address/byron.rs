@@ -16,7 +16,7 @@ use std::ops::Deref;
 
 use sha3::{Digest, Sha3_256};
 
-use crate::{BootstrapWitness, Hash, Hasher, Network, cbor, hash};
+use crate::{BootstrapWitness, BytesExt, Hash, Hasher, Network, ToCbor, cbor, hash};
 
 const CRC: crc::Crc<u32> = crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC);
 
@@ -36,7 +36,7 @@ impl Deref for ByronAddress {
 
 impl ByronAddress {
     pub fn from_bytes(value: &[u8]) -> Option<Self> {
-        cbor::from_cbor_no_leftovers(value).ok()
+        value.decode_no_leftovers().ok()
     }
 
     /// Re-compute an address (verification key) root from a transaction witness.
@@ -75,7 +75,7 @@ impl ByronAddress {
     }
 
     pub fn to_vec(&self) -> Vec<u8> {
-        cbor::to_cbor(self)
+        self.encode()
     }
 
     /// According to the Byron address specification, the attributes can optionally contain a u32
@@ -113,15 +113,15 @@ impl ByronAddress {
     }
 }
 
-impl<C> cbor::Encode<C> for ByronAddress {
+impl cbor::Encode<()> for ByronAddress {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        _ctx: &mut C,
+        _: &mut (),
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(2)?;
         e.tag(cbor::IanaTag::Cbor)?;
-        let payload = cbor::to_cbor(&self.0);
+        let payload = ToCbor::encode(&self.0);
         let crc = CRC.checksum(&payload);
         e.bytes(&payload)?;
         e.u32(crc)?;
@@ -129,8 +129,8 @@ impl<C> cbor::Encode<C> for ByronAddress {
     }
 }
 
-impl<'b, C> cbor::Decode<'b, C> for ByronAddress {
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'b> cbor::Decode<'b, ()> for ByronAddress {
+    fn decode(d: &mut cbor::Decoder<'b>, _: &mut ()) -> Result<Self, cbor::decode::Error> {
         if d.array()? != Some(2) {
             return Err(cbor::decode::Error::message("Byron address must be a definite-length array of 2"));
         }
@@ -151,7 +151,8 @@ impl<'b, C> cbor::Decode<'b, C> for ByronAddress {
         }
 
         Ok(Self(
-            cbor::from_cbor_no_leftovers(payload)
+            payload
+                .decode_no_leftovers()
                 .map_err(|e| cbor::decode::Error::message(format!("invalid Byron address payload: {e}")))?,
         ))
     }
@@ -184,21 +185,20 @@ pub struct AddressPayload {
 
 impl AddressPayload {
     pub fn new(address_type: AddressType, spending_data: &SpendingData, attributes: AddressAttributes) -> Self {
-        let root = Self::root(address_type, spending_data, &cbor::to_cbor(&attributes));
+        let root = Self::root(address_type, spending_data, &attributes.encode());
         Self { root, attributes, address_type }
     }
 
     pub fn root(address_type: AddressType, spending_data: &SpendingData, raw_attributes: &[u8]) -> Hash<28> {
-        Self::root_from_raw(address_type, &cbor::to_cbor(spending_data), raw_attributes)
+        Self::root_from_raw(address_type, &spending_data.encode(), raw_attributes)
     }
 
     fn root_from_raw(address_type: AddressType, raw_spending_data: &[u8], raw_attributes: &[u8]) -> Hash<28> {
         let mut sha3 = Sha3_256::new();
 
-        // This is fundamentally to_cbor((address_type, spending_data, attributes)); but with the
-        // spending data and attributes pre-serialised.
+        // Hash the three-element CBOR array using the original spending data and attribute bytes.
         sha3.update([0x83]);
-        sha3.update(cbor::to_cbor(&address_type));
+        sha3.update(address_type.encode());
         sha3.update(raw_spending_data);
         sha3.update(raw_attributes);
 
@@ -206,26 +206,24 @@ impl AddressPayload {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for AddressPayload {
+impl cbor::Encode<()> for AddressPayload {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        _: &mut (),
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(3)?;
 
-        e.encode_with(self.root, ctx)?;
-
-        e.encode_with(&self.attributes, ctx)?;
-
-        e.encode_with(self.address_type, ctx)?;
+        e.encode(self.root)?;
+        e.encode(&self.attributes)?;
+        e.encode(self.address_type)?;
 
         Ok(())
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for AddressPayload {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'b> cbor::Decode<'b, ()> for AddressPayload {
+    fn decode(d: &mut cbor::Decoder<'b>, _: &mut ()) -> Result<Self, cbor::decode::Error> {
         // Conformance: the Haskell node reads this triple with `decodeListLenOf`, which accepts a length written
         // with a longer head than needed, but not an indefinite-length array.
         if d.array()? != Some(3) {
@@ -235,8 +233,8 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for AddressPayload {
         #[allow(clippy::disallowed_methods)]
         let root = hash::try_from_slice(d.bytes()?)
             .ok_or_else(|| cbor::decode::Error::message("invalid Byron address root size"))?;
-        let attributes = d.decode_with(ctx)?;
-        let address_type = d.decode_with(ctx)?;
+        let attributes = d.decode()?;
+        let address_type = d.decode()?;
 
         Ok(Self { root, attributes, address_type })
     }
@@ -259,11 +257,11 @@ impl Deref for AddressAttributes {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for AddressAttributes {
+impl cbor::Encode<()> for AddressAttributes {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        _ctx: &mut C,
+        _: &mut (),
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.map(self.0.len() as u64)?;
 
@@ -276,8 +274,8 @@ impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for AddressAttributes {
     }
 }
 
-impl<'b, C> cbor::Decode<'b, C> for AddressAttributes {
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'b> cbor::Decode<'b, ()> for AddressAttributes {
+    fn decode(d: &mut cbor::Decoder<'b>, _: &mut ()) -> Result<Self, cbor::decode::Error> {
         let Some(len) = d.map()? else {
             return Err(cbor::decode::Error::message("Byron address attributes must be a definite-length map"));
         };
@@ -289,10 +287,7 @@ impl<'b, C> cbor::Decode<'b, C> for AddressAttributes {
                 return Err(cbor::decode::Error::message("Byron address attribute keys must be strictly increasing"));
             }
 
-            // Conformance: the Haskell node decodes every attribute value as a bytestring
-            // with cborg's `decodeBytes`, which rejects indefinite-length byte strings, so we
-            // reject them too.
-            #[allow(clippy::disallowed_methods)]
+            #[expect(clippy::disallowed_methods, reason = "Byron requires definite-length byte strings")]
             let bytes = d.bytes()?.to_vec();
             attributes.push((
                 k,
@@ -382,11 +377,11 @@ pub enum AddressType {
     RedemptionVoucher,
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for AddressType {
+impl<C> cbor::Encode<C> for AddressType {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        _ctx: &mut C,
+        _: &mut C,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.u8(match self {
             Self::VerificationKey => 0,
@@ -400,8 +395,8 @@ impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for AddressType {
 }
 
 impl<'b, C> cbor::Decode<'b, C> for AddressType {
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        match decode_single_byte(d, |d| d.u8())? {
+    fn decode(d: &mut cbor::Decoder<'b>, _: &mut C) -> Result<Self, cbor::decode::Error> {
+        match decode_single_byte(d, cbor::Decoder::u8)? {
             0 => Ok(AddressType::VerificationKey),
             2 => Ok(AddressType::RedemptionVoucher),
             _ => Err(cbor::decode::Error::message("invalid legacy address type")),
@@ -421,26 +416,11 @@ pub enum SpendingData {
     RedemptionVoucher([u8; 32]),
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for SpendingData {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        cbor::heterogeneous_array(d, |d, assert_len| {
-            assert_len(2)?;
-            match d.u8()? {
-                0 => Ok(Self::VerificationKey(*d.decode_with::<_, cbor::bytes::ByteArray<64>>(ctx)?.deref())),
-                // 1 was for Script, never used, and eventually removed after the Byron reboot. No
-                // longer parsable today.
-                2 => Ok(Self::RedemptionVoucher(*d.decode_with::<_, cbor::bytes::ByteArray<32>>(ctx)?.deref())),
-                _ => Err(cbor::decode::Error::message("unknown variant id for spending data")),
-            }
-        })
-    }
-}
-
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for SpendingData {
+impl cbor::Encode<()> for SpendingData {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        _ctx: &mut C,
+        _: &mut (),
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(2)?;
 
@@ -459,55 +439,35 @@ impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for SpendingData {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use test_case::test_case;
+#[cfg(any(test, feature = "test-utils"))]
+pub(super) mod fixtures {
+    use proptest::prelude::*;
 
-    use super::{AddressPayload, ByronAddress, CRC};
-    use crate::{BootstrapWitness, Bytes, ChainCode, cardano::fixed_bytes::FixedBytes, cbor, hash};
+    use super::ByronAddress;
+    #[cfg(test)]
+    use super::cbor;
 
-    #[test]
-    fn root_hashes_a_short_chain_code_as_is() {
-        let witness = BootstrapWitness {
-            public_key: FixedBytes::from([0x11; 32]),
-            signature: FixedBytes::zeroes(),
-            chain_code: ChainCode::from(vec![0x22; 31]),
-            attributes: Bytes::from(vec![0xa0]),
-        };
+    impl Arbitrary for ByronAddress {
+        type Parameters = ();
+        type Strategy = BoxedStrategy<Self>;
 
-        assert_eq!(ByronAddress::root(&witness), hash!("d8f63978917c31cb9b692d6441a434f56e29779e86af070c564d1f71"));
+        fn arbitrary_with(_: Self::Parameters) -> Self::Strategy {
+            prop::sample::select(TEST_VECTORS.to_vec())
+                .prop_filter_map("valid Byron address", ByronAddress::from_base58)
+                .boxed()
+        }
     }
 
-    const TEST_VECTORS: [&str; 3] = [
+    pub const TEST_VECTORS: [&str; 3] = [
         "37btjrVyb4KDXBNC4haBVPCrro8AQPHwvCMp3RFhhSVWwfFmZ6wwzSK6JK1hY6wHNmtrpTf1kdbva8TCneM2YsiXT7mrzT21EacHnPpz5YyUdj64na",
         "DdzFFzCqrht7PQiAhzrn6rNNoADJieTWBt8KeK9BZdUsGyX9ooYD9NpMCTGjQoUKcHN47g8JMXhvKogsGpQHtiQ65fZwiypjrC6d3a4Q",
         "Ae2tdPwUPEZLs4HtbuNey7tK4hTKrwNwYtGqp7bDfCy2WdR3P6735W5Yfpe",
     ];
 
-    #[test]
-    fn roundtrip_base58() {
-        for vector in TEST_VECTORS {
-            let addr = ByronAddress::from_base58(vector).unwrap();
-            let ours = addr.to_base58();
-            assert_eq!(vector, ours);
-        }
-    }
-
-    #[test]
-    fn roundtrip_cbor() {
-        for vector in TEST_VECTORS {
-            let addr = ByronAddress::from_base58(vector).unwrap();
-            let bytes = cbor::to_cbor(&addr);
-            let addr = cbor::from_cbor::<ByronAddress>(&bytes).unwrap();
-            let ours = addr.to_base58();
-            assert_eq!(vector, ours);
-        }
-    }
-
-    #[test]
-    fn reject_indefinite_length_payload() {
+    #[cfg(test)]
+    pub fn address_with_indefinite_payload() -> Vec<u8> {
         let addr = ByronAddress::from_base58(TEST_VECTORS[0]).unwrap();
-        let encoded = cbor::to_cbor(&addr);
+        let encoded = addr.to_vec();
 
         let mut d = cbor::Decoder::new(&encoded);
         d.array().unwrap();
@@ -524,34 +484,71 @@ mod tests {
         e.array(2).unwrap().tag(cbor::IanaTag::Cbor).unwrap().begin_bytes().unwrap();
         e.bytes(head).unwrap().bytes(tail).unwrap().end().unwrap();
         e.u32(crc).unwrap();
+        lenient
+    }
+}
 
-        assert!(cbor::from_cbor::<ByronAddress>(&lenient).is_none());
+#[cfg(test)]
+mod tests {
+    use test_case::test_case;
+
+    use super::{
+        AddressAttributes, AddressPayload, AddressType, ByronAddress, CRC, SpendingData,
+        fixtures::{TEST_VECTORS, address_with_indefinite_payload},
+    };
+    use crate::{BootstrapWitness, Bytes, BytesExt, ChainCode, cardano::fixed_bytes::FixedBytes, cbor, hash};
+
+    #[test]
+    fn redemption_voucher_root_matches_byron_encoding() {
+        let payload = AddressPayload::new(
+            AddressType::RedemptionVoucher,
+            &SpendingData::RedemptionVoucher([0x11; 32]),
+            AddressAttributes(vec![]),
+        );
+        assert_eq!(payload.root, hash!("57fa3d3fb69c0cc72e5ed31ba4836edc0ee637c49903a122e9bfb209"));
+    }
+
+    #[test]
+    fn root_hashes_a_short_chain_code_as_is() {
+        let witness = BootstrapWitness {
+            public_key: FixedBytes::from([0x11; 32]),
+            signature: FixedBytes::zeroes(),
+            chain_code: ChainCode::from(vec![0x22; 31]),
+            attributes: Bytes::from(vec![0xa0]),
+        };
+
+        assert_eq!(ByronAddress::root(&witness), hash!("d8f63978917c31cb9b692d6441a434f56e29779e86af070c564d1f71"));
+    }
+
+    #[test]
+    fn roundtrip_base58() {
+        for vector in TEST_VECTORS {
+            let addr = ByronAddress::from_base58(vector).unwrap();
+            let ours = addr.to_base58();
+            assert_eq!(vector, ours);
+        }
+    }
+
+    #[test]
+    fn reject_indefinite_length_payload() {
+        let lenient = address_with_indefinite_payload();
+        assert!(ByronAddress::from_bytes(&lenient).is_none());
     }
 
     #[test]
     fn well_formed_envelope_with_invalid_payload() {
-        let bytes = hex::decode("82D818582082581C8518129A3C0DF8E33C40E04B8D26AD3B0422D0FA9CA9255806A3F38B001AE781CD5B")
-            .unwrap();
-        assert!(dbg!(ByronAddress::from_bytes(&bytes)).is_none())
+        let missing_attributes = payload(&[0x82], &root(), &[], &[0x00]);
+        let bytes = envelope(&[0x82], &missing_attributes, &[]);
+        let error = bytes.decode_no_leftovers::<ByronAddress>().unwrap_err();
+        assert!(error.to_string().contains("array of 3"), "{error}");
     }
 
-    fn root() -> Vec<u8> {
-        [vec![0x58, 0x1c], vec![0x11; 28]].concat()
-    }
-
-    fn chunked_root() -> Vec<u8> {
-        [vec![0x5f, 0x4e], vec![0x11; 14], vec![0x4e], vec![0x11; 14], vec![0xff]].concat()
-    }
-
-    fn payload(head: &[u8], root: &[u8], attributes: &[u8], address_type: &[u8]) -> Vec<u8> {
-        [head, root, attributes, address_type].concat()
-    }
-
-    fn envelope(head: &[u8], payload: &[u8], tail: &[u8]) -> Vec<u8> {
-        let mut inner = Vec::new();
-        let mut e = cbor::Encoder::new(&mut inner);
-        e.tag(cbor::IanaTag::Cbor).unwrap().bytes(payload).unwrap().u32(CRC.checksum(payload)).unwrap();
-        [head, inner.as_slice(), tail].concat()
+    #[test]
+    fn rejects_invalid_checksum() {
+        let mut bytes = envelope(&[0x82], &payload(&[0x83], &root(), &[0xa0], &[0x00]), &[]);
+        *bytes.last_mut().unwrap() ^= 1;
+        let error = bytes.decode_no_leftovers::<ByronAddress>().unwrap_err();
+        assert!(error.to_string().contains("invalid Byron address checksum"), "{error}");
     }
 
     #[test_case(payload(&[0x83], &root(), &[0xa0], &[0x00]) => matches Ok(_))]
@@ -566,8 +563,8 @@ mod tests {
     #[test_case(payload(&[0x83], &root(), &[0xa0], &[0x18, 0x00]) => matches Err(e) if e.to_string().contains("non-canonical"))]
     #[test_case(payload(&[0x83], &root(), &[0xa0], &[0x01]) => matches Err(e) if e.to_string().contains("invalid legacy address type"))]
     #[test_case(payload(&[0x83], &root(), &[0xa0], &[0x00, 0x00]) => matches Err(e) if e.to_string().contains("leftovers"))]
-    fn decode_payload(bytes: Vec<u8>) -> Result<AddressPayload, cbor::decode::Error> {
-        cbor::from_cbor_no_leftovers(&bytes)
+    fn decode_payload(bytes: Vec<u8>) -> Result<ByronAddress, cbor::decode::Error> {
+        envelope(&[0x82], &bytes, &[]).decode_no_leftovers()
     }
 
     /// The derivation path (key 1) and the network magic (key 2) hold CBOR in a byte string. The
@@ -590,14 +587,35 @@ mod tests {
     #[test_case(&[0x03, 0x41, 0xff] => true                                      ; "unknown attribute")]
     fn decode_attribute(attribute: &[u8]) -> bool {
         let attributes = [&[0xa1], attribute].concat();
-        cbor::from_cbor_no_leftovers::<AddressPayload>(&payload(&[0x83], &root(), &attributes, &[0x00])).is_ok()
+        let bytes = payload(&[0x83], &root(), &attributes, &[0x00]);
+        ByronAddress::from_bytes(&envelope(&[0x82], &bytes, &[])).is_some()
     }
 
     #[test_case(envelope(&[0x82], &payload(&[0x83], &root(), &[0xa0], &[0x00]), &[]) => matches Ok(_))]
     #[test_case(envelope(&[0x9f], &payload(&[0x83], &root(), &[0xa0], &[0x00]), &[0xff]) => matches Err(e) if e.to_string().contains("array of 2"))]
     #[test_case(envelope(&[0x82], &payload(&[0x83], &root(), &[0xa0], &[0x00]), &[0x00]) => matches Err(e) if e.to_string().contains("leftovers"))]
-    #[test_case(envelope(&[0x82], &payload(&[0x83], &root(), &[0xbf, 0xff], &[0x00]), &[]) => matches Err(e) if e.to_string().contains("definite-length map"))]
     fn decode_address(bytes: Vec<u8>) -> Result<ByronAddress, cbor::decode::Error> {
-        cbor::from_cbor_no_leftovers(&bytes)
+        bytes.decode_no_leftovers()
+    }
+
+    // HELPERS
+
+    fn root() -> Vec<u8> {
+        [vec![0x58, 0x1c], vec![0x11; 28]].concat()
+    }
+
+    fn chunked_root() -> Vec<u8> {
+        [vec![0x5f, 0x4e], vec![0x11; 14], vec![0x4e], vec![0x11; 14], vec![0xff]].concat()
+    }
+
+    fn payload(head: &[u8], root: &[u8], attributes: &[u8], address_type: &[u8]) -> Vec<u8> {
+        [head, root, attributes, address_type].concat()
+    }
+
+    fn envelope(head: &[u8], payload: &[u8], tail: &[u8]) -> Vec<u8> {
+        let mut inner = Vec::new();
+        let mut e = cbor::Encoder::new(&mut inner);
+        e.tag(cbor::IanaTag::Cbor).unwrap().bytes(payload).unwrap().u32(CRC.checksum(payload)).unwrap();
+        [head, inner.as_slice(), tail].concat()
     }
 }

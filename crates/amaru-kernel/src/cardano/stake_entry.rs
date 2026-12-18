@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Address, Credential, Lovelace, Value, cbor, cbor::HasProtocolVersion};
+use crate::{Address, Credential, Lovelace, Value, cbor, cbor::Storage};
 
 /// A stake distribution entry corresponding to a single key/value mapping between a stake
 /// credential and an amount. This is decoded from a UTxO but in a way that circumvent allocations
@@ -23,8 +23,8 @@ pub struct StakeEntry {
     pub lovelace: Lovelace,
 }
 
-impl<'d, C: HasProtocolVersion> cbor::Decode<'d, C> for StakeEntry {
-    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'d> cbor::Decode<'d, Storage> for StakeEntry {
+    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut Storage) -> Result<Self, cbor::decode::Error> {
         let data_type = d.datatype()?;
 
         Ok(if matches!(data_type, cbor::Type::MapIndef | cbor::Type::Map) {
@@ -37,10 +37,7 @@ impl<'d, C: HasProtocolVersion> cbor::Decode<'d, C> for StakeEntry {
     }
 }
 
-fn decode_modern<C: HasProtocolVersion>(
-    d: &mut cbor::Decoder<'_>,
-    ctx: &mut C,
-) -> Result<StakeEntry, cbor::decode::Error> {
+fn decode_modern(d: &mut cbor::Decoder<'_>, ctx: &mut Storage) -> Result<StakeEntry, cbor::decode::Error> {
     let (credential, lovelace) = cbor::heterogeneous_map_unique_keys(
         d,
         (None, None),
@@ -63,10 +60,7 @@ fn decode_modern<C: HasProtocolVersion>(
     })
 }
 
-fn decode_legacy<C: HasProtocolVersion>(
-    d: &mut cbor::Decoder<'_>,
-    ctx: &mut C,
-) -> Result<StakeEntry, cbor::decode::Error> {
+fn decode_legacy(d: &mut cbor::Decoder<'_>, ctx: &mut Storage) -> Result<StakeEntry, cbor::decode::Error> {
     let len = d.array()?;
 
     let credential = Credential::from_raw_address(&cbor::decode_bytes_v12(d, ctx)?);
@@ -93,7 +87,7 @@ mod tests {
     use proptest::{prelude::*, prop_oneof};
 
     use crate::{
-        Address, MemoizedTransactionOutput, OutputFormat, StakeEntry, StakeReference, from_cbor, to_cbor,
+        Address, BytesExt, MemoizedTransactionOutput, OutputFormat, StakeEntry, StakeReference, ToStoredCbor,
         traits::has_lovelace::HasLovelace,
     };
 
@@ -105,7 +99,7 @@ mod tests {
                 any_with::<MemoizedTransactionOutput>(OutputFormat::Legacy),
             ]
         ) {
-            let StakeEntry { credential, lovelace } = from_cbor(&to_cbor(&output)).unwrap();
+            let StakeEntry { credential, lovelace } = output.encode_stored_default().decode_stored_default().unwrap();
 
             assert_eq!(lovelace, output.lovelace());
 

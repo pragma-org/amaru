@@ -14,17 +14,12 @@
 
 //! Forgive the `#6.258` set tag on the fields of a transaction witness set.
 //!
-//! Below protocol version 12 the tag is optional on those fields: the Haskell decoder accepts a bare array
-//! just as it accepts a tagged one, and both denote the same witnesses. The node reproduces whichever form
-//! it read, because it keeps a witness set in a `MemoBytes`; amaru rebuilds from the decoded value and
-//! always writes the tagged form. Dropping the tag from both sides before comparing forgives that choice
-//! and nothing else.
+//! Both tagged and untagged arrays are valid. Amaru omits optional tags when rebuilding witness
+//! collections to avoid increasing the minimum fee. It preserves the original datum set bytes
+//! because the script integrity hash covers them.
 //!
-//! The scope is deliberately narrow. Transaction and block samples only lose tags on witness-set
-//! fields. Certificate and proposal samples are walked recursively because their set-valued fields
-//! are nested inside the value being tested. The tag becomes mandatory at protocol version 12, and
-//! the unit tests in `amaru-kernel` pin that amaru writes it, so forgiving it here does not let a
-//! missing tag through unnoticed.
+//! Transaction and block samples only lose tags on witness-set fields. Certificate and proposal
+//! samples are walked recursively because their set-valued fields are nested inside the value.
 
 use amaru_kernel::cbor::{self, data::Type};
 

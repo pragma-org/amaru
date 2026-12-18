@@ -5,7 +5,8 @@ the file as the `cbor-conformance-report` artifact, so a run can be read, diffed
 over time without re-running the suite.
 
 ```text
-AMARU_TEST_REPORT_DIRECTORY=tests/results cargo test -p amaru-kernel --test test_cbor_dataset -- --nocapture
+AMARU_TEST_REPORT_DIRECTORY=tests/results \
+  cargo test -p amaru-kernel --features test-utils --test test_cbor_dataset -- --nocapture
 ```
 
 The file is named `amaru-latest.json`, the name the corpus gives an implementation's own report, and the site that

@@ -75,6 +75,10 @@ sysinfo.workspace = true
 getrandom = { workspace = true, features = ["wasm_js"] }
 
 
+[[test]]
+name = "test_cbor_dataset"
+required-features = ["test-utils"]
+
 [[bench]]
 name = "cbor_encoding"
 harness = false

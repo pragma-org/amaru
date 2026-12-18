@@ -21,8 +21,9 @@ use std::{
 };
 
 use amaru_kernel::{
-    Credential, Epoch, GlobalParameters, Hash, Header, HeaderHash, IsHeader, NetworkName, NetworkPoint, Point,
-    RawBlock, Slot, extract_block_header_cbor, from_cbor,
+    BytesExt, Credential, Epoch, EraName, GlobalParameters, Hash, Header, HeaderHash, IsHeader, NetworkName,
+    NetworkPoint, Point, RawBlock, Slot,
+    cbor::WithOriginalBytes,
     num::{CheckedAdd, CheckedSub},
     utils::string::display_collection,
 };
@@ -272,7 +273,7 @@ pub async fn fetch_headers_from_points(
     network: NetworkName,
     points: &[NetworkPoint],
     headers_per_point: usize,
-) -> anyhow::Result<Vec<Vec<u8>>> {
+) -> anyhow::Result<Vec<WithOriginalBytes<Header>>> {
     if points.is_empty() || headers_per_point == 0 {
         return Ok(Vec::new());
     }
@@ -290,7 +291,7 @@ async fn fetch_headers_from_point(
     network: NetworkName,
     point: NetworkPoint,
     headers_per_point: usize,
-) -> anyhow::Result<Vec<Vec<u8>>> {
+) -> anyhow::Result<Vec<WithOriginalBytes<Header>>> {
     let peer_client =
         PeerClient::connect(peer_address, network.to_network_magic().as_u64()).await.inspect_err(|err| {
             error!(bootstrap::peer::FAILED_TO_CONNECT, peer = peer_address, reason = err.to_string());
@@ -332,10 +333,15 @@ async fn fetch_headers_from_point(
 
         match next {
             NextResponse::RollForward(content, tip) => {
-                let block_header: Header =
-                    from_cbor(&content.cbor).ok_or_else(|| anyhow!("failed to decode fetched block header"))?;
+                let era = EraName::from_header_variant(content.variant)?;
+                let version =
+                    era.supported_protocol_version().ok_or_else(|| anyhow!("unsupported header era: {era}"))?;
+                let block_header: WithOriginalBytes<Header> = content
+                    .cbor
+                    .decode_versioned_no_leftovers(&version)
+                    .map_err(|err| anyhow!("failed to decode fetched block header: {err}"))?;
                 let slot = u64::from(block_header.slot());
-                headers.push(content.cbor);
+                headers.push(block_header);
 
                 if headers.len() >= headers_per_point || slot == tip.0.slot_or_default() {
                     break;
@@ -653,10 +659,9 @@ fn load_packaged_block_from_snapshot(snapshot_path: &Path, expected_point: &str)
         )
     })?;
 
-    let block = hex::decode(hex_block)?;
-    let header_cbor = extract_block_header_cbor(&block)?;
-    let header: Header =
-        from_cbor(header_cbor).ok_or_else(|| anyhow!("failed to decode packaged bootstrap block header"))?;
+    let block = RawBlock::from(hex::decode(hex_block)?.into_boxed_slice());
+    let header =
+        block.decode_header().map_err(|err| anyhow!("failed to decode packaged bootstrap block header: {err}"))?;
     let expected_point = NetworkPoint::try_from(expected_point).map_err(anyhow::Error::msg)?;
     if header.point().to_network_point() != expected_point {
         return Err(anyhow!(
@@ -665,7 +670,7 @@ fn load_packaged_block_from_snapshot(snapshot_path: &Path, expected_point: &str)
         ));
     }
 
-    Ok((header, RawBlock::from(block.into_boxed_slice())))
+    Ok((header, block))
 }
 
 pub(crate) struct ChainState {
@@ -793,21 +798,13 @@ fn import_node_snapshot_archive_data(
                 cancellation,
             )?);
         } else if snapshot_archive_entry_matches(&path, Path::new(SNAPSHOT_UTXO_FILE_NAME)) {
-            let (epoch, point, era_history, chain_state) = imported_state.take().ok_or_else(|| {
+            let (epoch, snapshot, chain_state) = imported_state.take().ok_or_else(|| {
                 anyhow!(
                     "snapshot archive {} contains {SNAPSHOT_UTXO_FILE_NAME} before {SNAPSHOT_STATE_FILE_NAME}",
                     archive_path.display()
                 )
             })?;
-            import_utxo_from_tvar(
-                &mut entry,
-                db,
-                &BootstrapProgressFactory,
-                &point,
-                &era_history,
-                network,
-                cancellation,
-            )?;
+            import_utxo_from_tvar(&mut entry, db, &BootstrapProgressFactory, &snapshot, network, cancellation)?;
 
             return Ok(ImportedSnapshot { epoch, chain_state });
         }

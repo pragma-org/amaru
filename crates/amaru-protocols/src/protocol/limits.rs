@@ -164,7 +164,7 @@ pub fn early_mini_protocol_buffers(peer_sharing: bool) -> Vec<(ProtocolId<Erased
 
 #[cfg(test)]
 mod tests {
-    use amaru_kernel::{HeaderHash, NetworkPoint, Slot, to_cbor};
+    use amaru_kernel::{HeaderHash, NetworkPoint, Slot, ToCbor};
 
     use super::*;
     use crate::{
@@ -180,17 +180,17 @@ mod tests {
 
     #[test]
     fn encoded_opening_requests_match_the_budgets() {
-        assert_eq!(to_cbor(&max_point()).len(), NETWORK_POINT_MAX_BYTES);
+        assert_eq!(max_point().encode().len(), NETWORK_POINT_MAX_BYTES);
 
         let range: BlockFetch = RequestRange { from: max_point(), through: max_point() }.into();
-        let range_bytes = to_cbor(&range);
+        let range_bytes = range.encode();
         assert_eq!(range_bytes.len(), REQUEST_RANGE_MAX_BYTES);
         assert!(BLOCKFETCH_REQUEST_PIPELINE * range_bytes.len() <= BLOCK_FETCH_REQUEST_INGRESS);
         assert_eq!(safety(BLOCKFETCH_REQUEST_PIPELINE * range_bytes.len()), BLOCK_FETCH_REQUEST_INGRESS);
 
-        assert!(to_cbor(&TxSubmission::Init).len() <= OPENING_REQUEST_INGRESS);
-        assert!(to_cbor(&KeepAlive::KeepAlive(Cookie::from(u16::MAX))).len() <= OPENING_REQUEST_INGRESS);
-        assert!(to_cbor(&PeerShare::ShareRequest { amount: u8::MAX }).len() <= OPENING_REQUEST_INGRESS);
+        assert!(TxSubmission::Init.encode().len() <= OPENING_REQUEST_INGRESS);
+        assert!(KeepAlive::KeepAlive(Cookie::from(u16::MAX)).encode().len() <= OPENING_REQUEST_INGRESS);
+        assert!(PeerShare::ShareRequest { amount: u8::MAX }.encode().len() <= OPENING_REQUEST_INGRESS);
     }
 
     #[test]

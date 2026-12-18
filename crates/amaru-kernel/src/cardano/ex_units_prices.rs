@@ -17,20 +17,34 @@ use std::fmt;
 #[cfg(any(test, feature = "test-utils"))]
 use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any};
 
-use crate::{RationalNumber, cbor};
+use crate::{RationalNumber, cbor, cbor::EncoderExt};
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, cbor::Encode)]
-#[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExUnitPrices {
-    #[n(0)]
     pub mem_price: RationalNumber,
 
-    #[n(1)]
     pub step_price: RationalNumber,
 }
 
+impl cbor::Encode<cbor::Storage> for ExUnitPrices {
+    fn encode<W: cbor::encode::Write>(
+        &self,
+        e: &mut cbor::Encoder<W>,
+        storage: &mut cbor::Storage,
+    ) -> Result<(), cbor::encode::Error<W::Error>> {
+        e.array(2)?;
+        e.encode_stored(self.mem_price, storage)?;
+        e.encode_stored(self.step_price, storage)?;
+        Ok(())
+    }
+}
+
 /// Decoded as a fixed-size record, so indefinite-length encodings are rejected before protocol version V12.
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for ExUnitPrices {
+///
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as execution prices in a ledger snapshot.
+/// - To decode data stored in the database: as part of the ledger's protocol parameters.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for ExUnitPrices {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array_v12(d, ctx, 2, |d, ctx| {
             Ok(ExUnitPrices { mem_price: d.decode_with(ctx)?, step_price: d.decode_with(ctx)? })

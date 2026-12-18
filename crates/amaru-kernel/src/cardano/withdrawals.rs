@@ -12,9 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use minicbor::{Decode, Decoder, Encode, decode, encode};
+use minicbor::{Decode, Decoder, decode};
+#[cfg(any(test, feature = "test-utils"))]
+use minicbor::{Encode, encode};
 
-use crate::{Lovelace, NonEmptyKeyValuePairs, RewardAccount, cbor::HasProtocolVersion};
+#[cfg(any(test, feature = "test-utils"))]
+use crate::cbor::EncoderExt;
+use crate::{Lovelace, NonEmptyKeyValuePairs, ProtocolVersion, RewardAccount, cbor::DecoderExt};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Withdrawals(NonEmptyKeyValuePairs<RewardAccount, Lovelace>);
@@ -28,20 +32,20 @@ impl IntoIterator for Withdrawals {
     }
 }
 
-impl<'b, C: HasProtocolVersion> Decode<'b, C> for Withdrawals {
-    fn decode(d: &mut Decoder<'b>, ctx: &mut C) -> Result<Self, decode::Error> {
-        let withdrawals = NonEmptyKeyValuePairs::<RewardAccount, Lovelace>::decode(d, ctx)?;
-        Ok(Self(withdrawals))
+impl<'b> Decode<'b, ProtocolVersion> for Withdrawals {
+    fn decode(d: &mut Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, decode::Error> {
+        d.decode_versioned(version).map(Self)
     }
 }
 
-impl<C: HasProtocolVersion> Encode<C> for Withdrawals {
+#[cfg(any(test, feature = "test-utils"))]
+impl Encode<ProtocolVersion> for Withdrawals {
     fn encode<W: minicbor::encode::Write>(
         &self,
         e: &mut minicbor::Encoder<W>,
-        ctx: &mut C,
+        version: &mut ProtocolVersion,
     ) -> Result<(), encode::Error<W::Error>> {
-        self.0.encode(e, ctx)
+        e.encode_versioned(&self.0, version)?.ok()
     }
 }
 

@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use amaru_kernel::{
     Epoch, EraBound, EraHistory, EraName, EraParams, EraSummary, GlobalParameters, HeaderHash, Nonce, Point,
+    ProtocolVersion, cbor::DecoderExt,
 };
 use amaru_observability::warn;
 use amaru_ouroboros::{Nonces, OpcertSequenceNumbers};
@@ -30,6 +31,7 @@ pub(super) struct StateSnapshotPrefix {
     pub point: Point,
     pub era_history: EraHistory,
     pub ledger_data_begin: usize,
+    pub snapshot_version: ProtocolVersion,
 }
 
 pub(super) fn parse_state_snapshot_prefix(
@@ -68,6 +70,7 @@ pub(super) fn extract_snapshot_chain_state_after_ledger(
     point: Point,
     epoch: Epoch,
     tail: HeaderHash,
+    snapshot_version: &ProtocolVersion,
 ) -> anyhow::Result<ChainState> {
     d.skip()?;
     d.skip()?;
@@ -99,19 +102,19 @@ pub(super) fn extract_snapshot_chain_state_after_ledger(
     d.array()?;
     d.skip()?;
     d.u64()?;
-    let opcert_sequence_numbers: OpcertSequenceNumbers = d.decode()?;
+    let opcert_sequence_numbers: OpcertSequenceNumbers = d.decode_versioned(snapshot_version)?;
 
     d.array()?;
     d.skip()?;
-    let evolving: Nonce = d.decode()?;
+    let evolving: Nonce = d.decode_versioned(snapshot_version)?;
 
     d.array()?;
     d.skip()?;
-    let candidate: Nonce = d.decode()?;
+    let candidate: Nonce = d.decode_versioned(snapshot_version)?;
 
     d.array()?;
     d.skip()?;
-    let active: Nonce = d.decode()?;
+    let active: Nonce = d.decode_versioned(snapshot_version)?;
 
     d.skip()?;
     d.skip()?;
@@ -155,13 +158,19 @@ fn decode_current_era(
     d.array()?;
     let slot = d.u64()?;
     let block_height = d.u64()?.into();
-    let hash: HeaderHash = d.decode()?;
+    let snapshot_version = current_era.snapshot_protocol_version()?;
+    let hash: HeaderHash = d.decode_versioned(&snapshot_version)?;
 
     let ledger_data_begin = d.position();
 
     let era_history = EraHistory::new(&eras, global_parameters.stability_window());
 
-    Ok(StateSnapshotPrefix { point: Point::Specific(slot.into(), hash, block_height), era_history, ledger_data_begin })
+    Ok(StateSnapshotPrefix {
+        point: Point::Specific(slot.into(), hash, block_height),
+        era_history,
+        ledger_data_begin,
+        snapshot_version,
+    })
 }
 
 fn decode_partial_era_summary(d: &mut minicbor::Decoder<'_>, era_tag: u8) -> anyhow::Result<EraSummary> {

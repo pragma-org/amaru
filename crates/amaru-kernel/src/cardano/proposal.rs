@@ -15,7 +15,7 @@
 #[cfg(any(test, feature = "test-utils"))]
 use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any};
 
-use crate::{Anchor, GovernanceAction, Lovelace, ProposalId, RewardAccount, cbor};
+use crate::{Anchor, GovernanceAction, Lovelace, ProposalId, RewardAccount, cbor, cbor::EncoderExt};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Proposal {
@@ -39,7 +39,10 @@ impl Proposal {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for Proposal {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as a proposal in a transaction body.
+/// - To decode data stored in the database: as the proposal in a governance proposal row.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for Proposal {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array_v12(d, ctx, 4, |d, ctx| {
             Ok(Self {
@@ -52,18 +55,18 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for Proposal {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for Proposal {
+impl cbor::Encode<cbor::Storage> for Proposal {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(4)?;
 
-        e.encode_with(self.deposit, ctx)?;
-        e.encode_with(self.reward_account, ctx)?;
-        e.encode_with(&self.gov_action, ctx)?;
-        e.encode_with(&self.anchor, ctx)?;
+        e.encode_stored(self.deposit, storage)?;
+        e.encode_stored(self.reward_account, storage)?;
+        e.encode_stored(&self.gov_action, storage)?;
+        e.encode_stored(&self.anchor, storage)?;
 
         Ok(())
     }

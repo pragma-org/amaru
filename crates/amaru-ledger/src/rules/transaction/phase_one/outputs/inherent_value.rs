@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use amaru_kernel::{HasLovelace, MemoizedTransactionOutput, ProtocolParameters, cbor};
+use amaru_kernel::{HasLovelace, MemoizedTransactionOutput, ProtocolParameters, ToVersionedCbor};
 
 use super::InvalidOutput;
 
@@ -34,7 +34,7 @@ pub fn execute(
     }
 
     let max_value_size = protocol_parameters.max_value_size;
-    let given_val_size = cbor::count_bytes(&output.value);
+    let given_val_size = output.value.count_bytes_versioned(&protocol_parameters.protocol_version);
 
     // This conversion is safe because max_value_size will never be big enough to cause a problem
     if given_val_size > max_value_size as usize {
@@ -50,9 +50,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use amaru_kernel::{
-        Address, AssetName, Assets, Hash, MemoizedDatum, MemoizedTransactionOutput, Multiasset,
-        PREPROD_DEFAULT_PROTOCOL_PARAMETERS, PositiveCoin, ProtocolParameters, Value, cbor::count_bytes, from_cbor,
-        to_cbor, utils::tests::random_bytes,
+        Address, AssetName, Assets, BytesExt, Hash, MemoizedDatum, MemoizedTransactionOutput, Multiasset,
+        PREPROD_DEFAULT_PROTOCOL_PARAMETERS, PositiveCoin, ProtocolParameters, Value, utils::tests::random_bytes,
     };
 
     use super::*;
@@ -81,18 +80,18 @@ mod tests {
     fn large_maps_with_indefinite_length_headers_are_valid_with_the_cardano_node_encoding() {
         // Up to 23 entries the node writes a definite-length header, and an indefinite one above,
         // which is what the ledger-side measurement counts.
-        let small = to_cbor(&multiassets_of(20));
+        let small = multiassets_of(20).encode_versioned_default();
         assert_eq!(small[0], 0xb4, "20 policies are written with a definite-length header");
-        assert_eq!(count_bytes(&multiassets_of(20)), small.len());
+        assert_eq!(multiassets_of(20).count_bytes_versioned_default(), small.len());
 
-        let large = to_cbor(&multiassets_of(324));
+        let large = multiassets_of(324).encode_versioned_default();
         assert_eq!(large[0], 0xbf, "324 policies are written with an indefinite-length header");
         assert_eq!(large[large.len() - 1], 0xff, "an indefinite-length map ends with a break");
-        assert_eq!(count_bytes(&multiassets_of(324)), large.len());
+        assert_eq!(multiassets_of(324).count_bytes_versioned_default(), large.len());
 
         let multiassets = multiassets_of(324);
-        let bytes = to_cbor(&(2000000, &multiassets));
-        let output = output_with(from_cbor(&bytes).expect("valid value"));
+        let bytes = (2000000, &multiassets).encode_versioned_default();
+        let output = output_with(bytes.decode_versioned_default().expect("valid value"));
         let result = execute(&protocol_parameters_with_max_size(10700), &output);
         assert!(result.is_ok(), "the value should have been accepted {}", result.unwrap_err());
     }
@@ -104,8 +103,11 @@ mod tests {
         // The value of output #1 of the preprod transaction 96ae78f7... (block b2c00c16..., epoch
         // 303): 358 assets across 6 policies, one of them holding 324 assets. The network
         // accepted it at exactly maxValueSize=5000 while our the amaru encoding originally returned 5001.
-        let value: Value = amaru_kernel::include_cbor!("phase-one/preprod/b2c00c16/output-1-value.cbor");
-        let ledger_size = count_bytes(&value) as u32;
+        let value: Value = amaru_kernel::include_cbor!(
+            "phase-one/preprod/b2c00c16/output-1-value.cbor",
+            amaru_kernel::PROTOCOL_VERSION_11
+        );
+        let ledger_size = value.count_bytes_versioned_default() as u32;
         assert_eq!(ledger_size, 5000, "the ledger-side size must be 5000 bytes");
 
         let output = output_with(value);
@@ -121,7 +123,7 @@ mod tests {
     fn non_canonical_value(coin: u32) -> Value {
         let mut bytes = vec![0x1b];
         bytes.extend_from_slice(&u64::from(coin).to_be_bytes());
-        from_cbor(&bytes).expect("valid non-minimal CBOR value")
+        bytes.decode_versioned_default().expect("valid non-minimal CBOR value")
     }
 
     /// A value carrying `assets` distinct single-unit assets under one policy.

@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use amaru_kernel::{HeaderHash, IsHeader as _};
+use amaru_kernel::{HeaderHash, IsHeader as _, cbor::Storage};
 use amaru_ouroboros_traits::{BaseReadChainStore, StoreError};
 use rocksdb::{DB, WriteBatch};
 
@@ -44,6 +44,7 @@ fn is_absent_or_empty_dir(path: &Path) -> bool {
 pub struct RocksDBStore<T: DbOps = DB> {
     pub basedir: PathBuf,
     pub db: T,
+    pub storage: Storage,
 }
 
 impl RocksDBStore<DB> {
@@ -54,7 +55,7 @@ impl RocksDBStore<DB> {
     /// * the DB exists but with an incompatible version
     pub fn open(config: &RocksDbConfig) -> Result<Self, StoreError> {
         let (basedir, db) = open_db(config)?;
-        let store = Self { db, basedir };
+        let store = Self { db, basedir, storage: config.storage };
         check_db_version(&store)?;
         Ok(store)
     }
@@ -77,7 +78,7 @@ impl RocksDBStore<DB> {
         }
 
         let (_, db) = open_or_create_db(&config)?;
-        let store = Self { db, basedir };
+        let store = Self { db, basedir, storage: config.storage };
         set_version(&store, CHAIN_DB_VERSION)?;
 
         Ok(store)
@@ -97,7 +98,7 @@ impl RocksDBStore<DB> {
         }
 
         let (basedir, db) = open_db(config)?;
-        let store = Self { db, basedir };
+        let store = Self { db, basedir, storage: config.storage };
 
         migrate_db(&store)?;
 
@@ -109,7 +110,7 @@ impl RocksDBStore<DB> {
         let opts = chain_readonly_opts(config);
         let db = DB::open_for_read_only(&opts, &basedir, false)
             .map_err(|e| StoreError::OpenError { error: e.to_string() })?;
-        Ok(Self { db, basedir })
+        Ok(Self { db, basedir, storage: config.storage })
     }
 
     /// Runs the provided closure with a fresh `WriteBatch`, then commits it atomically.

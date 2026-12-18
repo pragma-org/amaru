@@ -12,7 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use amaru_uplc::{arena::Arena, binder::DeBruijn, machine::MachineVersion, program::Program, term::Term};
+use amaru_kernel::{PROTOCOL_VERSION_11, PlutusVersion};
+use amaru_uplc::{
+    arena::Arena,
+    binder::DeBruijn,
+    machine::{CostModel, ExBudget, MachineVersion},
+    program::Program,
+    term::Term,
+};
 use ouroboros::self_referencing;
 
 #[self_referencing]
@@ -28,7 +35,8 @@ impl BenchState {
     pub fn exec(&self) {
         self.with_program(|program| {
             self.with_arena(|arena| {
-                let _ = program.eval_default(arena);
+                let cost_model = CostModel::default_for(PlutusVersion::V3, PROTOCOL_VERSION_11);
+                let _ = program.eval(arena, cost_model, ExBudget::default());
             });
         });
     }

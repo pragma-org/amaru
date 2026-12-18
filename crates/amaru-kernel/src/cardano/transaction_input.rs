@@ -17,31 +17,28 @@ use std::fmt;
 #[cfg(any(test, feature = "test-utils"))]
 use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any};
 
-use crate::{Hash, cbor, hash};
+use crate::{Hash, cbor, cbor::EncoderExt, hash};
 
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    std::hash::Hash,
-    cbor::Encode,
-    serde::Serialize,
-    serde::Deserialize,
-)]
-#[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, std::hash::Hash, serde::Serialize, serde::Deserialize)]
 pub struct TransactionInput {
-    #[n(0)]
     pub transaction_id: Hash<{ hash::size::TRANSACTION_BODY }>,
-
-    #[n(1)]
     pub index: u16,
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for TransactionInput {
+impl cbor::Encode<cbor::Storage> for TransactionInput {
+    fn encode<W: cbor::encode::Write>(
+        &self,
+        e: &mut cbor::Encoder<W>,
+        storage: &mut cbor::Storage,
+    ) -> Result<(), cbor::encode::Error<W::Error>> {
+        e.encode_stored((self.transaction_id, self.index), storage)?.ok()
+    }
+}
+
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as an input in a transaction body.
+/// - To decode data stored in the database: as the key of a UTxO entry.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for TransactionInput {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(2)?;

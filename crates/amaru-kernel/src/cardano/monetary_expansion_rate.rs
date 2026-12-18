@@ -17,13 +17,12 @@ use std::fmt;
 #[cfg(any(test, feature = "test-utils"))]
 use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any};
 
-use crate::{RationalNumber, UnitRationalNumber, cbor};
+use crate::{RationalNumber, UnitRationalNumber, cbor, cbor::EncoderExt};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, cbor::Encode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
-#[cbor(transparent)]
 #[repr(transparent)]
-pub struct MonetaryExpansionRate(#[n(0)] UnitRationalNumber);
+pub struct MonetaryExpansionRate(UnitRationalNumber);
 
 impl MonetaryExpansionRate {
     pub fn new(numerator: u64, denominator: u64) -> Result<Self, String> {
@@ -49,7 +48,20 @@ impl fmt::Display for MonetaryExpansionRate {
     }
 }
 
-impl<'b, C> cbor::decode::Decode<'b, C> for MonetaryExpansionRate {
+impl cbor::Encode<cbor::Storage> for MonetaryExpansionRate {
+    fn encode<W: cbor::encode::Write>(
+        &self,
+        e: &mut cbor::Encoder<W>,
+        storage: &mut cbor::Storage,
+    ) -> Result<(), cbor::encode::Error<W::Error>> {
+        e.encode_stored(self.0, storage)?.ok()
+    }
+}
+
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the monetary expansion rate in a parameter update.
+/// - To decode data stored in the database: as part of the current protocol parameters.
+impl<'b, C: cbor::HasDecodingContext> cbor::decode::Decode<'b, C> for MonetaryExpansionRate {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         Ok(Self(d.decode_with(ctx)?))
     }

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use amaru_kernel::cbor::Storage;
 use amaru_ledger::store::{
     StoreError,
     columns::{
@@ -29,18 +30,23 @@ pub const PREFIX: [u8; PREFIX_LEN] = [0x43, 0x4F, 0x4D, 0x4D];
 
 /// Retrieve a single constitutional committee member
 pub fn get<'a>(
+    storage: &Storage,
     db_get: impl Fn(&[u8]) -> Result<Option<DBPinnableSlice<'a>>, rocksdb::Error>,
     credential: &Key,
 ) -> Result<Option<Row>, StoreError> {
     trace_span!(stores::ledger::cc_members::GET).in_scope(|| {
         let key = as_key(&PREFIX, credential);
         let bytes = db_get(&key);
-        bytes.map_err(|err| StoreError::Internal(err.into())).map(|opt| opt.map(|d| unsafe_decode::<Row>(&d)))
+        bytes.map_err(|err| StoreError::Internal(err.into())).map(|opt| opt.map(|d| unsafe_decode::<Row>(&d, storage)))
     })
 }
 
 /// Register a new CC Member.
-pub fn upsert<DB>(db: &Transaction<'_, DB>, rows: impl Iterator<Item = (Key, Value)>) -> Result<(), StoreError> {
+pub fn upsert<DB>(
+    storage: &Storage,
+    db: &Transaction<'_, DB>,
+    rows: impl Iterator<Item = (Key, Value)>,
+) -> Result<(), StoreError> {
     trace_span!(stores::ledger::cc_members::UPSERT).in_scope(|| {
         for (cold_credential, (status, valid_until)) in rows {
             let key = as_key(&PREFIX, cold_credential);
@@ -48,7 +54,7 @@ pub fn upsert<DB>(db: &Transaction<'_, DB>, rows: impl Iterator<Item = (Key, Val
             let mut row = db
                 .get_pinned(&key)
                 .map_err(|err| StoreError::Internal(err.into()))?
-                .map(|d| unsafe_decode::<Row>(&d))
+                .map(|d| unsafe_decode::<Row>(&d, storage))
                 // NOTE:
                 // (1) If the registration doesn't exists, but a new cc member is being added,
                 // then we can initialize a default value.

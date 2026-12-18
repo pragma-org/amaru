@@ -470,6 +470,7 @@ impl ExpModCost {
 mod tests {
     use std::cell::Cell;
 
+    use amaru_kernel::{PlutusVersion, protocol_version::PROTOCOL_VERSION_11};
     use test_case::test_case;
 
     use super::{Cost, EqualsDataCosting, LinearSize, MinSize, SerialiseDataCosting, ThreeArguments};
@@ -477,7 +478,7 @@ mod tests {
         arena::Arena,
         data::PlutusData,
         machine::{
-            ExBudget,
+            CostModel, ExBudget,
             cost_model::{
                 builtin_costs::BuiltinCosts,
                 cost_argument::{CostArgument, IntoMachineSize},
@@ -499,6 +500,10 @@ mod tests {
     const CBOR_CONSTR: &str = "d87a8201a141ff820203";
     const CBOR_NESTED: &str = "d87983820102a10343aabbccd87a811864";
     const CBOR_LIST_24: &str = "9818010101010101010101010101010101010101010101010101";
+
+    fn builtin_costs() -> BuiltinCosts {
+        CostModel::default_for(PlutusVersion::V3, PROTOCOL_VERSION_11).builtin_costs
+    }
 
     fn decode_hex<'a>(arena: &'a Arena, cbor_hex: &str) -> &'a PlutusData<'a> {
         let bytes = hex::decode(cbor_hex).expect("valid hex");
@@ -534,7 +539,7 @@ mod tests {
         let arena = Arena::new();
         let left = decode_hex(&arena, left_hex);
         let right = decode_hex(&arena, right_hex);
-        let costing = BuiltinCosts::default().equals_data;
+        let costing = builtin_costs().equals_data;
 
         let naive = costing.cost_for_sizes(naive_memory_usage(left), naive_memory_usage(right));
         let incremental = costing.cost_budgeted(left, right, ExBudget::default());
@@ -558,7 +563,7 @@ mod tests {
     fn serialise_and_un_value_data_cost_match_naive_oracle(cbor_hex: &str) {
         let arena = Arena::new();
         let data = decode_hex(&arena, cbor_hex);
-        let costs = BuiltinCosts::default();
+        let costs = builtin_costs();
 
         assert_eq!(
             costs.serialise_data.cost_budgeted(data, ExBudget::default()),
@@ -574,7 +579,7 @@ mod tests {
     fn incremental_data_costing_diverges_by_aborting_early_when_over_budget() {
         let arena = Arena::new();
         let data = decode_hex(&arena, CBOR_LIST_24);
-        let costs = BuiltinCosts::default();
+        let costs = builtin_costs();
         let full_mem = naive_memory_usage(data);
         let full_nodes = naive_node_count(data);
 

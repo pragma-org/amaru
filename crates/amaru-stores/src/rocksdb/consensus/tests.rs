@@ -22,11 +22,10 @@ use std::{
 
 use amaru_kernel::{
     BlockHeight, EraHistory, Hash, Header, HeaderHash, HeaderParams, IsHeader, NetworkPoint, NonEmptyVec, Nonce,
-    ORIGIN_HASH, Point, PoolId, RawBlock, Slot, any_headers_chain,
+    ORIGIN_HASH, Point, PoolId, RawBlock, Slot, ToStoredCbor, any_headers_chain,
     cardano::network_block::{EncodedTestBlock, make_encoded_chain},
     make_header, make_header_with_op_cert_seq,
     size::HEADER,
-    to_cbor,
     utils::tests::{random_bytes, run_strategy},
 };
 use amaru_ouroboros_traits::{
@@ -94,7 +93,7 @@ fn load_header_with_validity_rejects_blob_under_wrong_hash() {
     let stored = make_header(1, 0, None);
     let requested = make_header(2, 1, None).hash();
 
-    store.db.put([&HEADER_PREFIX[..], &requested[..]].concat(), to_cbor(&stored)).unwrap();
+    store.db.put([&HEADER_PREFIX[..], &requested[..]].concat(), stored.encode_stored_default()).unwrap();
 
     let _ = store.load_header_with_validity(&requested);
 }
@@ -117,7 +116,7 @@ fn load_header_panics_when_blob_is_stored_under_the_wrong_hash() {
     let stored = make_header(1, 0, None);
     let requested = make_header(2, 1, None).hash();
 
-    store.db.put([&HEADER_PREFIX[..], &requested[..]].concat(), to_cbor(&stored)).unwrap();
+    store.db.put([&HEADER_PREFIX[..], &requested[..]].concat(), stored.encode_stored_default()).unwrap();
 
     let _ = store.load_header(&requested);
 }
@@ -155,7 +154,7 @@ fn load_headers_panics_when_a_key_does_not_match_the_header() {
     let stored = make_header(1, 0, None);
     let requested = make_header(2, 1, None).hash();
 
-    store.db.put([&HEADER_PREFIX[..], &requested[..]].concat(), to_cbor(&stored)).unwrap();
+    store.db.put([&HEADER_PREFIX[..], &requested[..]].concat(), stored.encode_stored_default()).unwrap();
 
     let _ = store.load_headers().count();
 }
@@ -1548,7 +1547,7 @@ fn can_convert_v0_sample_db_to_v1() {
     copy_recursively(source, target).unwrap();
 
     let (basedir, db) = open_db(&config).expect("cannot open sample v0 DB");
-    let store = RocksDBStore { db, basedir };
+    let store = RocksDBStore { db, basedir, storage: config.storage };
     migrate_to_v1(&store).expect("Migration should succeed");
 
     let header =
@@ -1570,7 +1569,7 @@ fn can_convert_v1_sample_db_to_v4() {
     copy_recursively(source, target).unwrap();
 
     let (basedir, db) = open_db(&config).expect("cannot open sample v1 DB");
-    let store = RocksDBStore { db, basedir };
+    let store = RocksDBStore { db, basedir, storage: config.storage };
 
     assert_eq!(get_version(&store).unwrap(), 1, "sample DB should be v1");
     migrate_to_v2(&store).expect("Migration to v2 should succeed");

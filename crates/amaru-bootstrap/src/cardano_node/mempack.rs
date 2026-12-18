@@ -15,15 +15,15 @@
 use std::collections::BTreeMap;
 
 use amaru_kernel::{
-    Address, AddressPointer, AssetName, Assets, Bytes, Credential, Hash, MemoizedDatum, MemoizedPlutusData,
-    MemoizedScript, MemoizedTransactionOutput, Multiasset, Network, PlutusScript, PositiveCoin, ShelleyAddress,
-    StakeReference, Value, from_cbor,
+    Address, AddressPointer, AssetName, Assets, Bytes, BytesExt, Credential, Hash, MemoizedDatum, MemoizedPlutusData,
+    MemoizedScript, MemoizedTransactionOutput, Multiasset, Network, PlutusScript, PositiveCoin, ProtocolVersion,
+    ShelleyAddress, StakeReference, Value,
 };
 use anyhow::{Context, anyhow};
 
 const MAX_VARUINT64_BYTES: usize = 10;
 
-pub fn decode_transaction_output(bytes: &[u8]) -> anyhow::Result<MemoizedTransactionOutput> {
+pub fn decode_transaction_output(bytes: &[u8], version: &ProtocolVersion) -> anyhow::Result<MemoizedTransactionOutput> {
     let mut decoder = Decoder::new(bytes);
 
     let tag = decoder.tag()?;
@@ -38,12 +38,12 @@ pub fn decode_transaction_output(bytes: &[u8]) -> anyhow::Result<MemoizedTransac
     let datum = match tag {
         1 => MemoizedDatum::from(decoder.hash32()?),
         3 => MemoizedDatum::from(decoder.packed_hash32()?),
-        4 => MemoizedDatum::from(decode_inline_plutus_data(&mut decoder)?),
-        5 => decode_datum(&mut decoder)?,
+        4 => MemoizedDatum::from(decode_inline_plutus_data(&mut decoder, version)?),
+        5 => decode_datum(&mut decoder, version)?,
         _ => MemoizedDatum::None,
     };
-    let script = (tag == 5).then(|| decode_script(&mut decoder)).transpose()?;
-    Ok(MemoizedTransactionOutput::new(address, value, datum, script))
+    let script = (tag == 5).then(|| decode_script(&mut decoder, version)).transpose()?;
+    Ok(MemoizedTransactionOutput::new_at_version(address, value, datum, script, version))
 }
 
 struct Decoder<'a> {
@@ -194,23 +194,27 @@ fn decode_compact_value(decoder: &mut Decoder<'_>) -> anyhow::Result<Value> {
     }
 }
 
-fn decode_datum(decoder: &mut Decoder<'_>) -> anyhow::Result<MemoizedDatum> {
+fn decode_datum(decoder: &mut Decoder<'_>, version: &ProtocolVersion) -> anyhow::Result<MemoizedDatum> {
     match decoder.tag()? {
         0 => Ok(MemoizedDatum::None),
         1 => Ok(MemoizedDatum::from(decoder.hash32()?)),
-        2 => Ok(MemoizedDatum::from(decode_inline_plutus_data(decoder)?)),
+        2 => Ok(MemoizedDatum::from(decode_inline_plutus_data(decoder, version)?)),
         other => Err(anyhow!("unsupported datum tag {other}")),
     }
 }
 
-fn decode_inline_plutus_data(decoder: &mut Decoder<'_>) -> anyhow::Result<MemoizedPlutusData> {
-    from_cbor(decoder.short_bytes()?).context("failed to decode inline PlutusData from CBOR")
+fn decode_inline_plutus_data(
+    decoder: &mut Decoder<'_>,
+    version: &ProtocolVersion,
+) -> anyhow::Result<MemoizedPlutusData> {
+    decoder.short_bytes()?.decode_versioned(version).context("failed to decode inline PlutusData from CBOR")
 }
 
-fn decode_script(decoder: &mut Decoder<'_>) -> anyhow::Result<MemoizedScript> {
+fn decode_script(decoder: &mut Decoder<'_>, version: &ProtocolVersion) -> anyhow::Result<MemoizedScript> {
     match decoder.tag()? {
         0 => {
-            let native = from_cbor(decoder.short_bytes()?).context("failed to decode native Script from CBOR")?;
+            let native =
+                decoder.short_bytes()?.decode_versioned(version).context("failed to decode native Script from CBOR")?;
             Ok(MemoizedScript::NativeScript(native))
         }
         1 => {
@@ -293,7 +297,7 @@ fn decode_multiasset_rep(rep: &[u8], asset_count: usize) -> anyhow::Result<Multi
 
 #[cfg(test)]
 mod tests {
-    use amaru_kernel::{Address, MemoizedDatum, MemoizedScript, Value, cbor};
+    use amaru_kernel::{Address, MemoizedDatum, MemoizedScript, ToVersionedCbor, Value, protocol_version::DEFAULT};
 
     use super::{Decoder, decode_multiasset_rep, decode_transaction_output};
 
@@ -311,7 +315,7 @@ mod tests {
             bytes.extend_from_slice(&[0, 42]);
             bytes.extend_from_slice(&suffix);
 
-            let output = decode_transaction_output(&bytes).unwrap();
+            let output = decode_transaction_output(&bytes, &DEFAULT).unwrap();
             assert_eq!(output.address, address);
             assert_eq!(output.value, Value::Coin(42));
             match tag {
@@ -324,7 +328,7 @@ mod tests {
             } else {
                 assert!(output.script.is_none());
             }
-            assert_eq!(cbor::to_vec(output).unwrap()[0], head);
+            assert_eq!(output.encode_versioned(&DEFAULT)[0], head);
         }
     }
 
@@ -342,7 +346,7 @@ mod tests {
             let mut bytes = vec![0, compact_address.len() as u8];
             bytes.extend_from_slice(&compact_address);
             bytes.extend_from_slice(&[0, 42]);
-            let output = decode_transaction_output(&bytes);
+            let output = decode_transaction_output(&bytes, &DEFAULT);
             match expected {
                 Some(pointer) => assert_eq!(output.unwrap().address.to_hex(), format!("{prefix}{pointer}")),
                 None => assert!(output.is_err()),

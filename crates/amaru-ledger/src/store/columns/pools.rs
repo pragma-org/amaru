@@ -13,7 +13,10 @@
 // limitations under the License.
 
 use amaru_iter_borrow::IterBorrow;
-use amaru_kernel::{CertificatePointer, Lovelace, PoolId, PoolParams, cbor};
+use amaru_kernel::{
+    CertificatePointer, Lovelace, PoolId, PoolParams, cbor,
+    cbor::{DecoderExt, EncoderExt},
+};
 
 use crate::epoch_transition::pools_updates::{PoolCertificate, PoolCertificates};
 
@@ -46,40 +49,43 @@ impl Row {
     pub fn extend(mut bytes: Vec<u8>, certificate: PoolCertificate) -> Vec<u8> {
         let tail = bytes.split_off(bytes.len() - 1);
         assert_eq!(tail, vec![0xFF], "invalid pool tail");
-        cbor::encode(certificate, &mut bytes).unwrap_or_else(|e| panic!("unable to encode pool params to CBOR: {e:?}"));
+        cbor::Encoder::new(&mut bytes)
+            .encode_stored(certificate, &cbor::Storage)
+            .unwrap_or_else(|e| panic!("unable to encode pool params to CBOR: {e:?}"));
         [bytes, tail].concat()
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for Row {
+impl cbor::encode::Encode<cbor::Storage> for Row {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(4)?;
-        e.encode_with(self.registered_at, ctx)?;
-        e.encode_with(self.deposit, ctx)?;
-        e.encode_with(&self.current_params, ctx)?;
-        e.encode_with(&self.pending_certificates, ctx)?;
+        e.encode_stored(self.registered_at, storage)?;
+        e.encode_stored(self.deposit, storage)?;
+        e.encode_stored(&self.current_params, storage)?;
+        e.encode_stored(&self.pending_certificates, storage)?;
         Ok(())
     }
 }
 
-impl<'a, C: cbor::HasProtocolVersion> cbor::decode::Decode<'a, C> for Row {
-    fn decode(d: &mut cbor::Decoder<'a>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'a> cbor::decode::Decode<'a, cbor::Storage> for Row {
+    fn decode(d: &mut cbor::Decoder<'a>, storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
         d.array()?;
-        let registered_at = d.decode_with(ctx)?;
-        let deposit = d.decode_with(ctx)?;
-        let current_params = d.decode_with(ctx)?;
-        let pending_certificates = d.decode_with(ctx)?;
+        let registered_at = d.decode_stored(storage)?;
+        let deposit = d.decode_stored(storage)?;
+        let current_params = d.decode_stored(storage)?;
+        let pending_certificates = d.decode_stored(storage)?;
         Ok(Row { registered_at, deposit, current_params, pending_certificates })
     }
 }
 
 #[cfg(any(test, feature = "test-utils"))]
 pub mod tests {
-    use amaru_kernel::prop_cbor_roundtrip;
+    #[cfg(test)]
+    use amaru_kernel::BytesExt;
     use proptest::prelude::*;
 
     use super::*;
@@ -99,17 +105,13 @@ pub mod tests {
         )
     }
 
-    prop_cbor_roundtrip!(Row, any_row());
-
     proptest! {
         #[test]
         fn prop_decode_after_extend(row in any_row(), certificate in any_pool_certificate(amaru_kernel::Epoch::from(100))) {
-            let mut bytes = Vec::new();
-            cbor::encode(&row, &mut bytes)
-                .unwrap_or_else(|e| panic!("unable to encode value to CBOR: {e:?}"));
+            use amaru_kernel::ToStoredCbor;
 
-            let bytes_extended = Row::extend(bytes, certificate.clone());
-            let row_extended: Row = cbor::decode(&bytes_extended).unwrap();
+            let bytes_extended = Row::extend(row.encode_stored_default(), certificate.clone());
+            let row_extended: Row = bytes_extended.decode_stored_default_no_leftovers().unwrap();
 
             let mut pending_certificates = row.pending_certificates.clone();
             pending_certificates.append(certificate);

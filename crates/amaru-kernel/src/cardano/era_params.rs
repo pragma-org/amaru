@@ -17,13 +17,12 @@ use std::time::Duration;
 #[cfg(any(test, feature = "test-utils"))]
 use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any};
 
-use crate::{EraBound, EraName, cbor, utils::cbor::SerialisedAsMillis};
+use crate::{EraBound, EraName};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EraParams {
     pub epoch_size_slots: u64,
-    #[serde(deserialize_with = "SerialisedAsMillis::deserialize")]
-    #[serde(serialize_with = "SerialisedAsMillis::serialize")]
+    #[serde(with = "crate::utils::serde::millis")]
     pub slot_length: Duration,
     pub era_name: EraName,
 }
@@ -59,33 +58,6 @@ impl EraParams {
     }
 }
 
-impl<C> cbor::Encode<C> for EraParams {
-    fn encode<W: cbor::encode::Write>(
-        &self,
-        e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
-    ) -> Result<(), cbor::encode::Error<W::Error>> {
-        e.array(3)?;
-        self.epoch_size_slots.encode(e, ctx)?;
-        SerialisedAsMillis::from(self.slot_length).encode(e, ctx)?;
-        self.era_name.encode(e, ctx)?;
-        Ok(())
-    }
-}
-
-impl<'b, C> cbor::Decode<'b, C> for EraParams {
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        let len = d.array()?;
-        if len != Some(3) {
-            return Err(cbor::decode::Error::message(format!("Expected 3 elements in EraParams, got {len:?}")));
-        }
-        let epoch_size_slots = d.decode()?;
-        let slot_length: SerialisedAsMillis = d.decode()?;
-        let era_name = d.decode()?;
-        Ok(EraParams { epoch_size_slots, slot_length: Duration::from(slot_length), era_name })
-    }
-}
-
 #[cfg(any(test, feature = "test-utils"))]
 impl Arbitrary for EraParams {
     type Parameters = ();
@@ -104,8 +76,13 @@ impl Arbitrary for EraParams {
 
 #[cfg(test)]
 mod tests {
-    use super::EraParams;
-    use crate::prop_cbor_roundtrip;
+    use super::*;
 
-    prop_cbor_roundtrip!(EraParams);
+    #[test]
+    fn slot_length_is_serialized_in_milliseconds() {
+        let params = EraParams::new(100, Duration::from_millis(250), EraName::Conway).unwrap();
+        let json = serde_json::to_value(&params).unwrap();
+        assert_eq!(json["slot_length"], 250);
+        assert_eq!(serde_json::from_value::<EraParams>(json).unwrap(), params);
+    }
 }

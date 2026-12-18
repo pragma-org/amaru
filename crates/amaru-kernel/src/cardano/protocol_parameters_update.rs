@@ -25,120 +25,113 @@ use crate::{
     RationalNumber, TreasuryExpansionRate, cbor,
 };
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, cbor::Encode)]
-#[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
-#[cbor(map)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProtocolParamUpdate {
-    #[n(0)]
     pub minfee_a: Option<u64>,
-    #[n(1)]
     pub minfee_b: Option<u64>,
-    #[n(2)]
     pub max_block_body_size: Option<u32>,
-    #[n(3)]
     pub max_transaction_size: Option<u32>,
-    #[n(4)]
     pub max_block_header_size: Option<u16>,
-    #[n(5)]
     pub key_deposit: Option<Lovelace>,
-    #[n(6)]
     pub pool_deposit: Option<Lovelace>,
-    #[n(7)]
     pub maximum_epoch: Option<u32>,
-    #[n(8)]
     pub desired_number_of_stake_pools: Option<u16>,
-    #[n(9)]
     pub pool_pledge_influence: Option<RationalNumber>,
-    #[n(10)]
     pub monetary_expansion_rate: Option<MonetaryExpansionRate>,
-    #[n(11)]
     pub treasury_expansion_rate: Option<TreasuryExpansionRate>,
-    #[n(16)]
     pub min_pool_cost: Option<Lovelace>,
-    #[n(17)]
     pub ada_per_utxo_byte: Option<Lovelace>,
-    #[n(18)]
     pub cost_models_for_script_languages: Option<CostModels>,
-    #[n(19)]
     pub execution_costs: Option<ExUnitPrices>,
-    #[n(20)]
     pub max_tx_ex_units: Option<ExUnits>,
-    #[n(21)]
     pub max_block_ex_units: Option<ExUnits>,
-    #[n(22)]
     pub max_value_size: Option<u32>,
-    #[n(23)]
     pub collateral_percentage: Option<u16>,
-    #[n(24)]
     pub max_collateral_inputs: Option<u16>,
-    #[n(25)]
     pub pool_voting_thresholds: Option<PoolVotingThresholds>,
-    #[n(26)]
     pub drep_voting_thresholds: Option<DRepVotingThresholds>,
-    #[n(27)]
     pub min_committee_size: Option<u16>,
-    #[n(28)]
     pub committee_term_limit: Option<u32>,
-    #[n(29)]
     pub governance_action_validity_period: Option<u32>,
-    #[n(30)]
     pub governance_action_deposit: Option<Lovelace>,
-    #[n(31)]
     pub drep_deposit: Option<Lovelace>,
-    #[n(32)]
     pub drep_inactivity_period: Option<u32>,
-    #[n(33)]
     pub minfee_refscript_cost_per_byte: Option<RationalNumber>,
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for ProtocolParamUpdate {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        cbor::heterogeneous_map_unique_keys(
-            d,
-            ProtocolParamUpdate::default(),
-            |d| d.u64(),
-            |d, st, k| {
-                match k {
-                    0 => st.minfee_a = Some(d.decode_with(ctx)?),
-                    1 => st.minfee_b = Some(d.decode_with(ctx)?),
-                    2 => st.max_block_body_size = Some(d.decode_with(ctx)?),
-                    3 => st.max_transaction_size = Some(d.decode_with(ctx)?),
-                    4 => st.max_block_header_size = Some(d.decode_with(ctx)?),
-                    5 => st.key_deposit = Some(d.decode_with(ctx)?),
-                    6 => st.pool_deposit = Some(d.decode_with(ctx)?),
-                    7 => st.maximum_epoch = Some(d.decode_with(ctx)?),
-                    8 => st.desired_number_of_stake_pools = Some(d.decode_with(ctx)?),
-                    9 => st.pool_pledge_influence = Some(d.decode_with(ctx)?),
-                    10 => st.monetary_expansion_rate = Some(d.decode_with(ctx)?),
-                    11 => st.treasury_expansion_rate = Some(d.decode_with(ctx)?),
-                    16 => st.min_pool_cost = Some(d.decode_with(ctx)?),
-                    17 => st.ada_per_utxo_byte = Some(d.decode_with(ctx)?),
-                    18 => st.cost_models_for_script_languages = Some(d.decode_with(ctx)?),
-                    19 => st.execution_costs = Some(d.decode_with(ctx)?),
-                    20 => st.max_tx_ex_units = Some(d.decode_with(ctx)?),
-                    21 => st.max_block_ex_units = Some(d.decode_with(ctx)?),
-                    22 => st.max_value_size = Some(d.decode_with(ctx)?),
-                    23 => st.collateral_percentage = Some(d.decode_with(ctx)?),
-                    24 => st.max_collateral_inputs = Some(d.decode_with(ctx)?),
-                    25 => st.pool_voting_thresholds = Some(d.decode_with(ctx)?),
-                    26 => st.drep_voting_thresholds = Some(d.decode_with(ctx)?),
-                    27 => st.min_committee_size = Some(d.decode_with(ctx)?),
-                    28 => st.committee_term_limit = Some(d.decode_with(ctx)?),
-                    29 => st.governance_action_validity_period = Some(d.decode_with(ctx)?),
-                    30 => st.governance_action_deposit = Some(d.decode_with(ctx)?),
-                    31 => st.drep_deposit = Some(d.decode_with(ctx)?),
-                    32 => st.drep_inactivity_period = Some(d.decode_with(ctx)?),
-                    33 => st.minfee_refscript_cost_per_byte = Some(d.decode_with(ctx)?),
-                    _ => {
-                        let position = d.position();
-                        return Err(cbor::decode::Error::message(format!("unrecognised field key: {k}")).at(position));
-                    }
-                };
-
+// Keep the sparse map keys in one place for storage encoding and both decoding contexts.
+macro_rules! protocol_parameter_fields {
+    ($($key:literal => $field:ident),+ $(,)?) => {
+        impl cbor::Encode<cbor::Storage> for ProtocolParamUpdate {
+            fn encode<W: cbor::encode::Write>(
+                &self,
+                e: &mut cbor::Encoder<W>,
+                ctx: &mut cbor::Storage,
+            ) -> Result<(), cbor::encode::Error<W::Error>> {
+                let len = 0 $(+ u64::from(self.$field.is_some()))+;
+                e.map(len)?;
+                $(amaru_minicbor_extra::encode_optional(e, ctx, $key, &self.$field)?;)+
                 Ok(())
-            },
-        )
-    }
+            }
+        }
+
+        /// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+        /// - To decode data given a protocol version: as a parameter change in a transaction's proposal.
+        /// - To decode data stored in the database: as part of a pending governance proposal.
+        impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for ProtocolParamUpdate {
+            fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+                cbor::heterogeneous_map_unique_keys(
+                    d,
+                    ProtocolParamUpdate::default(),
+                    |d| d.u64(),
+                    |d, st, k| {
+                        match k {
+                            $($key => st.$field = Some(d.decode_with(ctx)?),)+
+                            _ => {
+                                let position = d.position();
+                                let message = format!("unrecognised field key: {k}");
+                                return Err(cbor::decode::Error::message(message).at(position));
+                            }
+                        }
+                        Ok(())
+                    },
+                )
+            }
+        }
+    };
+}
+
+protocol_parameter_fields! {
+    0 => minfee_a,
+    1 => minfee_b,
+    2 => max_block_body_size,
+    3 => max_transaction_size,
+    4 => max_block_header_size,
+    5 => key_deposit,
+    6 => pool_deposit,
+    7 => maximum_epoch,
+    8 => desired_number_of_stake_pools,
+    9 => pool_pledge_influence,
+    10 => monetary_expansion_rate,
+    11 => treasury_expansion_rate,
+    16 => min_pool_cost,
+    17 => ada_per_utxo_byte,
+    18 => cost_models_for_script_languages,
+    19 => execution_costs,
+    20 => max_tx_ex_units,
+    21 => max_block_ex_units,
+    22 => max_value_size,
+    23 => collateral_percentage,
+    24 => max_collateral_inputs,
+    25 => pool_voting_thresholds,
+    26 => drep_voting_thresholds,
+    27 => min_committee_size,
+    28 => committee_term_limit,
+    29 => governance_action_validity_period,
+    30 => governance_action_deposit,
+    31 => drep_deposit,
+    32 => drep_inactivity_period,
+    33 => minfee_refscript_cost_per_byte,
 }
 
 impl ProtocolParamUpdate {
@@ -434,7 +427,25 @@ mod tests {
     use test_case::test_case;
 
     use super::*;
-    use crate::from_cbor_no_leftovers;
+    use crate::{BytesExt, ToStoredCbor};
+
+    #[test]
+    fn stored_update_preserves_sparse_keys_and_cost_models() {
+        let update = ProtocolParamUpdate {
+            minfee_a: Some(10),
+            cost_models_for_script_languages: Some(CostModels {
+                plutus_v1: Some(vec![1, -1]),
+                ..CostModels::default()
+            }),
+            drep_deposit: Some(42),
+            ..ProtocolParamUpdate::default()
+        };
+        // {0: 10, 18: {0: [1, -1]}, 31: 42}
+        let bytes = hex::decode("a3000a12a100820120181f182a").unwrap();
+        assert_eq!(update.encode_stored_default(), bytes);
+        let decoded: ProtocolParamUpdate = bytes.decode_stored_default_no_leftovers().unwrap();
+        assert_eq!(decoded, update);
+    }
 
     /// The ledger reads this map with `decodeSparseKeyed`, which fails on a key it does not know
     /// and on a key it has already seen. Keys 12 to 15 were never assigned, so they are unknown.
@@ -446,6 +457,6 @@ mod tests {
     #[test_case("a118630a"            => matches Err(_) ; "a key beyond the last one")]
     #[test_case("a2000a18630a"        => matches Err(_) ; "a known key and an unknown one")]
     fn decode_rejects_unknown_and_duplicate_keys(input: &str) -> Result<ProtocolParamUpdate, cbor::decode::Error> {
-        from_cbor_no_leftovers(&hex::decode(input).unwrap())
+        hex::decode(input).unwrap().decode_versioned_default_no_leftovers()
     }
 }

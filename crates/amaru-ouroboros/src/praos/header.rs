@@ -23,9 +23,8 @@ use amaru_kernel::{
     ConsensusParameters, Hash, Hasher, Header, HeaderBody, HeaderHash, IsHeader, KesEvolution, KesPeriod,
     KesPeriodError, Nonce, OperationalCert, Slot, VrfCert, ed25519,
     maths::{ExpOrdering, FixedDecimal},
-    to_cbor,
 };
-use amaru_ouroboros_traits::{PoolSummary, has_stake_distribution::GetPoolError};
+use amaru_ouroboros_traits::{PoolSummary, has_stake_distribution::GetPoolError, kes_message};
 use thiserror::Error;
 
 use crate::{kes, vrf};
@@ -337,7 +336,7 @@ impl AssertKesSignatureError {
             slot_kes_period.evolutions_since(opcert_kes_period, max_kes_evolutions).map_err(Self::InvalidKesPeriod)?;
 
         signature
-            .verify(evolution, public_key, &to_cbor(header_body))
+            .verify(evolution, public_key, &kes_message(header_body))
             .map_err(|error| Self::InvalidKesSignature { period: evolution, reason: error.to_string() })
     }
 }

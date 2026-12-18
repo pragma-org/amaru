@@ -25,9 +25,10 @@ pub type Iter<'a, 'b> = IterBorrow<'a, 'b, Key, Option<Value>>;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod tests {
     use amaru_kernel::{
-        Address, Bytes, Hash, Int, MemoizedDatum, MemoizedPlutusData, MemoizedScript, PlutusData, PlutusScript,
-        ShelleyAddress,
+        Address, AssetName, Assets, ByronAddress, Bytes, Hash, Int, MemoizedDatum, MemoizedPlutusData, MemoizedScript,
+        NativeScript, PlutusData, PlutusScript, PositiveCoin, ShelleyAddress,
         plutus_data::{BigInt, Constr},
+        size::SCRIPT,
     };
     use proptest::{option, prelude::*};
 
@@ -57,7 +58,20 @@ pub mod tests {
     }
 
     pub fn any_value() -> impl Strategy<Value = amaru_kernel::Value> {
-        any::<u64>().prop_map(amaru_kernel::Value::Coin)
+        use amaru_kernel::Value::{Coin, Multiasset};
+        use proptest::collection::{btree_map, vec};
+
+        let name =
+            vec(any::<u8>(), 0..=32).prop_filter_map("valid asset name", |bytes| AssetName::try_from(bytes).ok());
+        let quantity =
+            (1..=u64::MAX).prop_filter_map("positive quantity", |amount| PositiveCoin::try_from(amount).ok());
+        let assets =
+            btree_map(name, quantity, 1..5).prop_filter_map("nonempty assets", |assets| Assets::try_from(assets).ok());
+        let policies = btree_map(any::<Hash<SCRIPT>>(), assets, 1..5);
+        prop_oneof![
+            any::<u64>().prop_map(Coin),
+            (any::<u64>(), policies).prop_map(|(coin, policies)| Multiasset(coin, policies.into())),
+        ]
     }
 
     pub fn any_memoized_inline_datum() -> impl Strategy<Value = MemoizedDatum> {
@@ -74,13 +88,21 @@ pub mod tests {
 
     pub fn any_memoized_transaction_output() -> impl Strategy<Value = MemoizedTransactionOutput> {
         (
-            any::<ShelleyAddress>().prop_map(Address::Shelley),
+            prop_oneof![
+                any::<ShelleyAddress>().prop_map(Address::Shelley),
+                any::<ByronAddress>().prop_map(Address::Byron),
+            ],
             any_value(),
-            option::of(any_memoized_inline_datum()),
-            option::of(any_memoized_plutus_script()),
+            prop_oneof![
+                Just(MemoizedDatum::None),
+                any::<Hash<32>>().prop_map(MemoizedDatum::from),
+                any_memoized_inline_datum()
+            ],
+            option::of(prop_oneof![
+                any::<NativeScript>().prop_map(MemoizedScript::NativeScript),
+                any_memoized_plutus_script(),
+            ]),
         )
-            .prop_map(|(address, value, datum_opt, script)| {
-                MemoizedTransactionOutput::new(address, value, datum_opt.unwrap_or(MemoizedDatum::None), script)
-            })
+            .prop_map(|(address, value, datum, script)| MemoizedTransactionOutput::new(address, value, datum, script))
     }
 }

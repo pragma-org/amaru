@@ -136,7 +136,10 @@ impl<C> cbor::Encode<C> for PoolId {
     }
 }
 
-impl<'a, C: cbor::HasProtocolVersion> cbor::Decode<'a, C> for PoolId {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the operator ID in a pool registration certificate.
+/// - To decode data stored in the database: as the key of a pool row.
+impl<'a, C: cbor::HasDecodingContext> cbor::Decode<'a, C> for PoolId {
     fn decode(d: &mut cbor::Decoder<'a>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         d.decode_with(ctx).map(Self)
     }
@@ -155,6 +158,7 @@ impl Arbitrary for PoolId {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ToCbor;
 
     const HEX: &str = "0f292fcaa02b8b2f9b3c8f9fd8e0bb21abedb692a6d5058df3ef2735";
 
@@ -175,6 +179,6 @@ mod tests {
     #[test]
     fn cbor_matches_inner_hash() {
         let pool = PoolId::from_str(HEX).expect("hex");
-        assert_eq!(crate::to_cbor(&pool), crate::to_cbor(&*pool));
+        assert_eq!(pool.encode(), (*pool).encode());
     }
 }

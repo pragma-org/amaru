@@ -16,7 +16,7 @@ use std::{fmt, ops::Deref, sync::Arc};
 
 use minicbor::decode;
 
-use crate::{Block, cardano::network_block::NetworkBlock, cbor, utils::debug_bytes};
+use crate::{Block, cardano::network_block::BlockDecoder, cbor, utils::debug_bytes};
 
 /// Cheaply cloneable block bytes
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -77,17 +77,14 @@ impl From<Box<[u8]>> for RawBlock {
 }
 
 impl RawBlock {
-    /// Decode the inner Block by first decoding the raw bytes as a NetworkBlock (which contains the
-    /// era tag), then by decoding the Block.
+    /// Decode the block directly from the network envelope.
     pub fn decode(&self) -> Result<Block, decode::Error> {
-        let network_block: NetworkBlock = minicbor::decode(&self.0)?;
-        network_block.decode_block()
+        BlockDecoder::from_raw(self)?.decode_block()
     }
 
-    /// Decode only the header from the stored network-block bytes.
+    /// Read only the header. Use [Self::decode] to validate the rest of the block.
     pub fn decode_header(&self) -> Result<crate::Header, decode::Error> {
-        let network_block: NetworkBlock = minicbor::decode(&self.0)?;
-        network_block.decode_header()
+        BlockDecoder::from_raw(self)?.decode_header()
     }
 }
 
@@ -107,6 +104,36 @@ pub fn extract_block_header_cbor(input: &[u8]) -> Result<&[u8], cbor::decode::Er
 
 #[cfg(test)]
 mod tests {
+    use super::{RawBlock, extract_block_header_cbor};
+    use crate::cardano::network_block::{CONWAY_BLOCK, NETWORK_BLOCK};
+
+    #[test]
+    fn raw_and_owned_blocks_decode_identically() {
+        let raw = RawBlock::from(CONWAY_BLOCK.as_slice());
+        let block = NETWORK_BLOCK.decode_block().unwrap();
+        assert_eq!(raw.decode().unwrap(), block);
+        assert_eq!(raw.decode_header().unwrap(), block.header);
+    }
+
+    #[test]
+    fn reading_the_header_does_not_require_the_body() {
+        let header = extract_block_header_cbor(&CONWAY_BLOCK).unwrap();
+        let raw = RawBlock::from(&CONWAY_BLOCK[..3 + header.len()]);
+        assert_eq!(raw.decode_header().unwrap(), NETWORK_BLOCK.decode_header().unwrap());
+        assert!(raw.decode().is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_envelope_and_block_lengths() {
+        for index in [0, 2] {
+            let mut bytes = CONWAY_BLOCK.clone();
+            bytes[index] = 0x80;
+            let raw = RawBlock::from(bytes.into_boxed_slice());
+            assert!(raw.decode_header().is_err());
+            assert!(raw.decode().is_err());
+        }
+    }
+
     #[test]
     fn json_is_hex_string_and_cbor_is_byte_string() {
         let payload = [0x82u8, 0x07, 0x85];

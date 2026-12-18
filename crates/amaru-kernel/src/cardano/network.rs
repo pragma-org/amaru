@@ -19,27 +19,24 @@ use proptest::prelude::{Arbitrary, BoxedStrategy, Just, Strategy, prop_oneof};
 
 use crate::cbor;
 
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    std::hash::Hash,
-    serde::Serialize,
-    serde::Deserialize,
-    cbor::Encode,
-    cbor::Decode,
-)]
-#[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
-#[cbor(index_only)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, std::hash::Hash, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(any(test, feature = "test-utils"), derive(cbor::Encode), cbor(index_only))]
 pub enum Network {
-    #[n(0)]
+    #[cfg_attr(any(test, feature = "test-utils"), n(0))]
     Testnet,
-    #[n(1)]
+    #[cfg_attr(any(test, feature = "test-utils"), n(1))]
     Mainnet,
+}
+
+impl<'b, C> cbor::Decode<'b, C> for Network {
+    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+        let position = d.position();
+        let id = d.u32()?;
+        u8::try_from(id)
+            .ok()
+            .and_then(|id| Self::try_from(id).ok())
+            .ok_or_else(|| cbor::decode::Error::unknown_variant(id).at(position))
+    }
 }
 
 impl fmt::Display for Network {

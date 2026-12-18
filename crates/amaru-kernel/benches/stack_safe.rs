@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use amaru_kernel::{Metadatum, from_cbor, to_cbor, utils::stack};
+use amaru_kernel::{BytesExt, Metadatum, ToVersionedCbor, utils::stack};
 
 const MAX_DEPTH: usize = 16_384;
 const _512KIB: usize = 524_288;
@@ -32,10 +32,12 @@ fn nested_metadatum_cbor_decode(bencher: divan::Bencher<'_, '_>, stack_size: usi
                 metadatum = Metadatum::array(vec![metadatum]);
                 depth -= 1;
             }
-            to_cbor(&metadatum)
+            metadatum.encode_versioned_default()
         })
         .bench_local_values(|bytes| {
-            stack::with_stack_size(stack_size, move || divan::black_box(from_cbor::<Metadatum>(&bytes).is_some()))
+            stack::with_stack_size(stack_size, move || {
+                divan::black_box(bytes.decode_versioned_default::<Metadatum>().is_ok())
+            })
         })
 }
 

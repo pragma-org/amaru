@@ -19,7 +19,10 @@ use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any, any_with};
 
 #[cfg(any(test, feature = "test-utils"))]
 use crate::SlotUpperBound;
-use crate::{Slot, TransactionPointer, cbor};
+use crate::{
+    Slot, TransactionPointer, cbor,
+    cbor::{DecoderExt, EncoderExt},
+};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default, PartialOrd, serde::Serialize, serde::Deserialize)]
 pub struct CertificatePointer {
@@ -39,24 +42,27 @@ impl fmt::Display for CertificatePointer {
     }
 }
 
-impl<C> cbor::encode::Encode<C> for CertificatePointer {
+impl cbor::encode::Encode<cbor::Storage> for CertificatePointer {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(2)?;
-        e.encode_with(self.transaction, ctx)?;
-        e.encode_with(self.certificate_index, ctx)?;
+        e.encode_stored(self.transaction, storage)?;
+        e.encode_stored(self.certificate_index, storage)?;
         Ok(())
     }
 }
 
-impl<'b, C> cbor::decode::Decode<'b, C> for CertificatePointer {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'b> cbor::decode::Decode<'b, cbor::Storage> for CertificatePointer {
+    fn decode(d: &mut cbor::Decoder<'b>, storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(2)?;
-            Ok(CertificatePointer { transaction: d.decode_with(ctx)?, certificate_index: d.decode_with(ctx)? })
+            Ok(CertificatePointer {
+                transaction: d.decode_stored(storage)?,
+                certificate_index: d.decode_stored(storage)?,
+            })
         })
     }
 }
@@ -78,9 +84,7 @@ mod tests {
     use test_case::test_case;
 
     use super::CertificatePointer;
-    use crate::{Slot, TransactionPointer, prop_cbor_roundtrip};
-
-    prop_cbor_roundtrip!(CertificatePointer);
+    use crate::{Slot, TransactionPointer};
 
     #[test_case((42, 0, 0), (42, 0, 0) => with |(left, right)| assert_eq!(left, right); "reflexivity")]
     #[test_case((42, 0, 0), (43, 0, 0) => with |(left, right)| assert!(left < right); "across slots")]

@@ -14,7 +14,7 @@
 
 use std::ops::Deref;
 
-use crate::{VecSet, cbor};
+use crate::{ProtocolVersion, VecSet, cbor, cbor::EncoderExt};
 
 /// A [`VecSet`] holding at least one element.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
@@ -47,26 +47,52 @@ impl<T: Ord> AsRef<[T]> for NonEmptyVecSet<T> {
     }
 }
 
-impl<C, T> cbor::Encode<C> for NonEmptyVecSet<T>
+impl<T> cbor::Encode<cbor::Storage> for NonEmptyVecSet<T>
 where
-    C: cbor::HasProtocolVersion,
-    T: Ord + cbor::Encode<C>,
+    T: Ord + cbor::Encode<cbor::Storage>,
 {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
-        e.encode_with(&self.0, ctx)?;
-        Ok(())
+        e.encode_stored(&self.0, storage)?.ok()
     }
 }
 
-impl<'b, C, T> cbor::Decode<'b, C> for NonEmptyVecSet<T>
-where
-    T: Ord + cbor::Decode<'b, C>,
-{
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+#[cfg(test)]
+impl<T: Ord + proptest::arbitrary::Arbitrary + 'static> proptest::arbitrary::Arbitrary for NonEmptyVecSet<T> {
+    type Parameters = ();
+    type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+    fn arbitrary_with(_: ()) -> Self::Strategy {
+        use proptest::prelude::*;
+
+        proptest::collection::btree_set(any::<T>(), 1..12).prop_map(|set| Self(set.into())).boxed()
+    }
+}
+
+impl<'b, T: Ord + cbor::Decode<'b, ProtocolVersion>> cbor::Decode<'b, ProtocolVersion> for NonEmptyVecSet<T> {
+    fn decode(d: &mut cbor::Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
+        Self::decode_set(d, version)
+    }
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+impl<'b, T: Ord + cbor::Decode<'b, cbor::Storage>> cbor::Decode<'b, cbor::Storage> for NonEmptyVecSet<T> {
+    fn decode(d: &mut cbor::Decoder<'b>, storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
+        Self::decode_set(d, storage)
+    }
+}
+
+impl<T: Ord> NonEmptyVecSet<T> {
+    fn decode_set<'b, C: cbor::HasDecodingContext>(
+        d: &mut cbor::Decoder<'b>,
+        ctx: &mut C,
+    ) -> Result<Self, cbor::decode::Error>
+    where
+        T: cbor::Decode<'b, C>,
+    {
         let position = d.position();
         let elements: VecSet<T> = d.decode_with(ctx)?;
 
@@ -105,23 +131,36 @@ macro_rules! non_empty_vec_set {
             }
         }
 
-        impl<'b, C: $crate::cbor::HasProtocolVersion> $crate::cbor::Decode<'b, C> for $name {
+        impl<'b> $crate::cbor::Decode<'b, $crate::ProtocolVersion> for $name {
             fn decode(
                 d: &mut $crate::cbor::Decoder<'b>,
-                ctx: &mut C,
+                version: &mut $crate::ProtocolVersion,
             ) -> Result<Self, $crate::cbor::decode::Error> {
-                Ok(Self(d.decode_with(ctx)?))
+                use $crate::cbor::DecoderExt;
+                d.decode_versioned(version).map(Self)
             }
         }
 
-        impl<C: $crate::cbor::HasProtocolVersion> $crate::cbor::Encode<C> for $name {
+        #[cfg(test)]
+        impl proptest::arbitrary::Arbitrary for $name {
+            type Parameters = ();
+            type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+            fn arbitrary_with(_: ()) -> Self::Strategy {
+                use proptest::prelude::*;
+
+                any::<$crate::NonEmptyVecSet<$element>>().prop_map(Self).boxed()
+            }
+        }
+
+        impl $crate::cbor::Encode<$crate::cbor::Storage> for $name {
             fn encode<W: $crate::cbor::encode::Write>(
                 &self,
                 e: &mut $crate::cbor::Encoder<W>,
-                ctx: &mut C,
+                storage: &mut $crate::cbor::Storage,
             ) -> Result<(), $crate::cbor::encode::Error<W::Error>> {
-                e.encode_with(&self.0, ctx)?;
-                Ok(())
+                use $crate::cbor::EncoderExt;
+                e.encode_stored(&self.0, storage)?.ok()
             }
         }
     };
@@ -134,23 +173,22 @@ mod tests {
     use test_case::test_case;
 
     use super::NonEmptyVecSet;
-    use crate::{from_cbor_no_leftovers, to_cbor};
+    use crate::{BytesExt, ToStoredCbor};
 
-    /// However the elements arrived, they are written as an ascending array in the compact form
-    /// used before protocol version 12.
+    /// Storage keeps the elements in ascending order without a set tag.
     #[test_case("83030102"; "out of order")]
     #[test_case("9f030102ff"; "indefinite-length")]
     #[test_case("d9010283010203"; "already tagged and ordered")]
     fn re_encodes_as_an_ascending_compact_set(input: &str) {
-        let set: NonEmptyVecSet<u8> = from_cbor_no_leftovers(&hex::decode(input).unwrap()).unwrap();
+        let set: NonEmptyVecSet<u8> = hex::decode(input).unwrap().decode_versioned_default_no_leftovers().unwrap();
 
-        assert_eq!(hex::encode(to_cbor(&set)), "83010203");
+        assert_eq!(hex::encode(set.encode_stored_default()), "83010203");
     }
 
     #[test_case("80"; "the empty array")]
     #[test_case("d9010280"; "the empty tagged set")]
     #[test_case("830101"; "a repeated element")]
     fn rejects(input: &str) {
-        assert!(from_cbor_no_leftovers::<NonEmptyVecSet<u8>>(&hex::decode(input).unwrap()).is_err());
+        assert!(hex::decode(input).unwrap().decode_versioned_default_no_leftovers::<NonEmptyVecSet<u8>>().is_err());
     }
 }

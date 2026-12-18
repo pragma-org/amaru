@@ -22,7 +22,8 @@ use std::{
 use dashu_int::IBig;
 
 use crate::{
-    AssetName, Assets, Hash, Lovelace, Multiasset, NonZeroInt, PositiveCoin, cbor,
+    AssetName, Assets, Hash, Lovelace, Multiasset, NonZeroInt, PositiveCoin, ProtocolVersion, cbor,
+    cbor::DecoderExt,
     size::{CREDENTIAL, SCRIPT},
 };
 
@@ -50,20 +51,23 @@ impl Value {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for Value {
+/// This data type requires an [EncodingContext](crate::cbor::HasEncodingContext):
+/// - To encode data given a protocol version: to check the ledger's maximum value size.
+/// - To encode data stored in the database: as the coin and assets in a UTxO entry.
+impl<C: cbor::HasEncodingContext> cbor::encode::Encode<C> for Value {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
         ctx: &mut C,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         match self {
-            Value::Coin(coin) => {
-                e.encode_with(coin, ctx)?;
-            }
-            Value::Multiasset(coin, other) => {
+            Value::Multiasset(coin, assets) if !assets.is_empty() => {
                 e.array(2)?;
                 e.encode_with(coin, ctx)?;
-                e.encode_with(other, ctx)?;
+                e.encode_with(assets, ctx)?;
+            }
+            Value::Coin(coin) | Value::Multiasset(coin, _) => {
+                e.encode_with(coin, ctx)?;
             }
         };
 
@@ -71,7 +75,10 @@ impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for Value {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for Value {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the coin and assets in a transaction output.
+/// - To decode data stored in the database: as the value of a UTxO entry, including older empty asset bundles.
+impl<'b, C: cbor::HasDecodingContext> cbor::decode::Decode<'b, C> for Value {
     #[expect(clippy::wildcard_enum_match_arm)]
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         match d.datatype()? {
@@ -84,8 +91,7 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for Value {
                     let multiasset: Multiasset<PositiveCoin> = d.decode_with(ctx)?;
                     // In the Haskell code this normalization of a bare coin only occurs in the
                     // encoder, but arguably it makes more sense to model a multiasset value with
-                    // assets only when they are not empty. From protocol version 12 the bundle
-                    // decoder rejects an empty bundle outright, so this branch is pre-12 only.
+                    // assets only when they are not empty. Storage also accepts older empty bundles.
                     Ok(if multiasset.is_empty() { Value::Coin(coin) } else { Value::Multiasset(coin, multiasset) })
                 })
             }
@@ -132,20 +138,34 @@ impl Mint {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for Mint {
+#[cfg(any(test, feature = "test-utils"))]
+impl cbor::Encode<cbor::Storage> for Mint {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
-        self.0.encode(e, ctx)
+        self.0.encode(e, storage)
     }
 }
 
-impl<'d, C: cbor::HasProtocolVersion> cbor::Decode<'d, C> for Mint {
-    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+#[cfg(test)]
+pub(super) fn any_mint() -> impl proptest::strategy::Strategy<Value = Mint> {
+    use proptest::{
+        collection::{btree_map, vec},
+        prelude::*,
+    };
+
+    let name = vec(any::<u8>(), 0..=32).prop_map(|bytes| AssetName::try_from(bytes.as_slice()).unwrap());
+    let quantity = any::<i64>().prop_filter_map("nonzero quantity", |n| NonZeroInt::try_from(n).ok());
+    let assets = btree_map(name, quantity, 1..5).prop_map(|assets| Assets::try_from(assets).unwrap());
+    btree_map(any::<Hash<SCRIPT>>(), assets, 1..5).prop_map(|policies| Mint(policies.into()))
+}
+
+impl<'d> cbor::Decode<'d, ProtocolVersion> for Mint {
+    fn decode(d: &mut cbor::Decoder<'d>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
         let position = d.position();
-        let policies: Multiasset<NonZeroInt> = d.decode_with(ctx)?;
+        let policies: Multiasset<NonZeroInt> = d.decode_versioned(version)?;
 
         if policies.is_empty() {
             return Err(cbor::decode::Error::message("a mint must carry at least one policy").at(position));
@@ -331,19 +351,34 @@ fn split_value(value: &Value) -> (u64, Option<&Multiasset<PositiveCoin>>) {
 
 #[cfg(test)]
 mod tests {
-    use amaru_minicbor_extra::{from_cbor_no_leftovers_with, to_cbor_with};
+
     use test_case::test_case;
 
     use super::*;
-    use crate::PROTOCOL_VERSION_10;
+    use crate::{BytesExt, PROTOCOL_VERSION_11, ToStoredCbor, ToVersionedCbor, protocol_version::PROTOCOL_VERSION_12};
+
+    #[test]
+    fn empty_multiasset_encodes_as_coin_for_protocol_and_storage() {
+        let value = Value::Multiasset(1, Multiasset::new());
+        for version in [PROTOCOL_VERSION_11, PROTOCOL_VERSION_12] {
+            assert_eq!(value.encode_versioned(&version), [0x01]);
+        }
+        assert_eq!(value.encode_stored_default(), [0x01]);
+    }
 
     /// A value with no assets is the same value as a bare coin, and the ledger re-encodes it as one.
     #[test_case(&[0x82, 0x01, 0xa0]             ; "definite empty multiasset")]
     #[test_case(&[0x82, 0x01, 0xbf, 0xff]       ; "indefinite empty multiasset")]
     fn empty_multiasset_collapses_to_coin(bytes: &[u8]) {
-        let mut version = PROTOCOL_VERSION_10;
-        let value: Value = from_cbor_no_leftovers_with(bytes, &mut version).unwrap();
+        let value: Value = bytes.decode_versioned_no_leftovers(&PROTOCOL_VERSION_11).unwrap();
         assert_eq!(value, Value::Coin(1));
-        assert_eq!(to_cbor_with(&value, &mut version), vec![0x01]);
+
+        assert_eq!(value.encode_versioned(&PROTOCOL_VERSION_11), vec![0x01]);
+
+        // Storage is lenient with decoding empty multi-assets
+        assert_eq!(bytes.decode_stored_default_no_leftovers::<Value>().unwrap(), Value::Coin(1));
+
+        // V12 forbids receiving empty multiassets
+        assert!(bytes.decode_versioned_no_leftovers::<Value>(&PROTOCOL_VERSION_12).is_err());
     }
 }

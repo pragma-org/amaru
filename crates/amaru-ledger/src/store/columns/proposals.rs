@@ -13,7 +13,10 @@
 // limitations under the License.
 
 use amaru_iter_borrow::IterBorrow;
-use amaru_kernel::{Epoch, Proposal, ProposalId, ProposalPointer, cbor};
+use amaru_kernel::{
+    Epoch, Proposal, ProposalId, ProposalPointer, cbor,
+    cbor::{DecoderExt, EncoderExt},
+};
 
 /// Iterator used to browse rows from the proposals column. Meant to be referenced using qualified imports.
 pub type Iter<'a, 'b> = IterBorrow<'a, 'b, Key, Option<Row>>;
@@ -29,24 +32,28 @@ pub struct Row {
     pub proposal: Proposal,
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for Row {
+impl cbor::encode::Encode<cbor::Storage> for Row {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(3)?;
-        e.encode_with(self.proposed_in, ctx)?;
-        e.encode_with(self.valid_until, ctx)?;
-        e.encode_with(&self.proposal, ctx)?;
+        e.encode_stored(self.proposed_in, storage)?;
+        e.encode_stored(self.valid_until, storage)?;
+        e.encode_stored(&self.proposal, storage)?;
         Ok(())
     }
 }
 
-impl<'a, C: cbor::HasProtocolVersion> cbor::decode::Decode<'a, C> for Row {
-    fn decode(d: &mut cbor::Decoder<'a>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'a> cbor::decode::Decode<'a, cbor::Storage> for Row {
+    fn decode(d: &mut cbor::Decoder<'a>, storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
         d.array()?;
-        Ok(Row { proposed_in: d.decode_with(ctx)?, valid_until: d.decode_with(ctx)?, proposal: d.decode_with(ctx)? })
+        Ok(Row {
+            proposed_in: d.decode_stored(storage)?,
+            valid_until: d.decode_stored(storage)?,
+            proposal: d.decode_stored(storage)?,
+        })
     }
 }
 
@@ -56,9 +63,6 @@ pub mod tests {
     use proptest::{prelude::*, prop_compose};
 
     use super::*;
-
-    #[cfg(not(target_os = "windows"))]
-    amaru_kernel::prop_cbor_roundtrip!(prop_cbor_roundtrip_row, Row, any_row(u64::MAX));
 
     prop_compose! {
         pub fn any_row(max_slot: u64)(

@@ -18,7 +18,10 @@ use proptest::{
     prelude::{Arbitrary, BoxedStrategy, Strategy, any},
 };
 
-use crate::{Anchor, Vote, cbor};
+use crate::{
+    Anchor, Vote, cbor,
+    cbor::{DecoderExt, EncoderExt},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Ballot {
@@ -53,24 +56,24 @@ impl Ballot {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for Ballot {
+impl cbor::encode::Encode<cbor::Storage> for Ballot {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(2)?;
-        e.encode_with(self.vote(), ctx)?;
-        e.encode_with(self.anchor(), ctx)?;
+        e.encode_stored(self.vote(), storage)?;
+        e.encode_stored(self.anchor(), storage)?;
         Ok(())
     }
 }
 
-impl<'d, C: cbor::HasProtocolVersion> cbor::decode::Decode<'d, C> for Ballot {
-    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'d> cbor::decode::Decode<'d, cbor::Storage> for Ballot {
+    fn decode(d: &mut cbor::Decoder<'d>, storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(2)?;
-            Ok(Self { vote: d.decode_with(ctx)?, anchor: d.decode_with(ctx)? })
+            Ok(Self { vote: d.decode_stored(storage)?, anchor: d.decode_stored(storage)? })
         })
     }
 }
@@ -83,12 +86,4 @@ impl Arbitrary for Ballot {
     fn arbitrary_with(_: Self::Parameters) -> Self::Strategy {
         (any::<Vote>(), option::of(any::<Anchor>())).prop_map(|(vote, anchor)| Ballot::new(vote, anchor)).boxed()
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Ballot;
-    use crate::prop_cbor_roundtrip;
-
-    prop_cbor_roundtrip!(Ballot);
 }

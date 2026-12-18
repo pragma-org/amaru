@@ -437,10 +437,10 @@ mod tests {
         let bytes = hex::decode("0101003370090011aab9d375498109d8668218809f0001ff0001").unwrap();
         let arena = Arena::new();
         let program: Result<(&Program<'_, DeBruijn>, _), _> =
-            decode(&arena, &bytes, PlutusVersion::V3, PROTOCOL_VERSION_10);
+            decode(&arena, &bytes, PlutusVersion::V3, PROTOCOL_VERSION_11);
         match program {
             Ok((program, _)) => {
-                let eval_result = program.eval_default(&arena);
+                let eval_result = program.eval_version(&arena, PlutusVersion::V3, PROTOCOL_VERSION_11);
                 let term = eval_result.into_term().unwrap();
                 assert_eq!(term, &Term::Constant(&Constant::Integer(&Integer::from(129))));
             }
@@ -472,10 +472,10 @@ mod tests {
             hex::decode("0101003370090011bad357426aae78dd526112d8799fc24c033b2e3c9fd0803ce7ffffffff0001").unwrap();
         let arena = Arena::new();
         let program: Result<(&Program<'_, DeBruijn>, _), _> =
-            decode(&arena, &bytes, PlutusVersion::V3, PROTOCOL_VERSION_10);
+            decode(&arena, &bytes, PlutusVersion::V3, PROTOCOL_VERSION_11);
         match program {
             Ok((program, _)) => {
-                let eval_result = program.eval_default(&arena);
+                let eval_result = program.eval_version(&arena, PlutusVersion::V3, PROTOCOL_VERSION_11);
                 let term = eval_result.into_term().unwrap();
                 assert_eq!(
                     term,
@@ -509,10 +509,10 @@ mod tests {
         let bytes = hex::decode("0101003370490021bad357426ae88dd62601049f070eff0001").unwrap();
         let arena = Arena::new();
         let program: Result<(&Program<'_, DeBruijn>, _), _> =
-            decode(&arena, &bytes, PlutusVersion::V3, PROTOCOL_VERSION_10);
+            decode(&arena, &bytes, PlutusVersion::V3, PROTOCOL_VERSION_11);
         match program {
             Ok((program, _)) => {
-                let eval_result = program.eval_default(&arena);
+                let eval_result = program.eval_version(&arena, PlutusVersion::V3, PROTOCOL_VERSION_11);
                 let term = eval_result.into_term().unwrap();
                 assert_eq!(term, &Term::Constant(&Constant::Integer(&Integer::from(28))));
             }

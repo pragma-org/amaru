@@ -254,7 +254,7 @@ impl ToPlutusData<1> for PlutusDatums<'_> {
 // This test logic is basically 100% duplicated with v3. Should be able to simplify.
 #[cfg(test)]
 mod tests {
-    use amaru_kernel::{PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS, TimeRange, Transaction, cbor, to_cbor};
+    use amaru_kernel::{BytesExt, PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS, TimeRange, ToCbor, Transaction};
     use test_case::test_case;
 
     use super::{
@@ -277,7 +277,11 @@ mod tests {
         // If not, we should fail early.
         assert_eq!(test_vector.meta.plutus_version, PLUTUS_VERSION);
 
-        let transaction: Transaction = cbor::decode(&test_vector.input.transaction_bytes).unwrap();
+        let transaction: Transaction = test_vector
+            .input
+            .transaction_bytes
+            .decode_versioned_no_leftovers(&amaru_kernel::PROTOCOL_VERSION_11)
+            .unwrap();
 
         let utxos = test_vector.input.utxo.clone().into();
         let tx_info = TxInfo::new(
@@ -302,10 +306,9 @@ mod tests {
             .iter()
             .map(|(key, entry)| {
                 let script_context = ScriptContext::new(&tx_info, key, entry);
-                let plutus_data = to_cbor(
-                    &<ScriptContext<'_> as ToPlutusData<1>>::to_plutus_data(&script_context)
-                        .expect("failed to ScriptContext convert to PlutusData"),
-                );
+                let plutus_data = <ScriptContext<'_> as ToPlutusData<1>>::to_plutus_data(&script_context)
+                    .expect("failed to ScriptContext convert to PlutusData")
+                    .encode();
 
                 hex::encode(plutus_data)
             })

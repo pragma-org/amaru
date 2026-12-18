@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use amaru_kernel::{Epoch, Hasher, HeaderHash, Nonce, cbor};
+use amaru_kernel::{
+    Epoch, Hasher, HeaderHash, Nonce, cbor,
+    cbor::{DecoderExt, EncoderExt},
+};
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Nonces {
@@ -38,32 +41,34 @@ impl Nonces {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for Nonces {
+impl cbor::encode::Encode<cbor::Storage> for Nonces {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.begin_array()?;
-        e.encode_with(self.active, ctx)?;
-        e.encode_with(self.evolving, ctx)?;
-        e.encode_with(self.candidate, ctx)?;
-        e.encode_with(self.tail, ctx)?;
-        e.encode_with(self.epoch, ctx)?;
+        e.encode_stored(self.active, storage)?;
+        e.encode_stored(self.evolving, storage)?;
+        e.encode_stored(self.candidate, storage)?;
+        e.encode_stored(self.tail, storage)?;
+        e.encode_stored(self.epoch, storage)?;
         e.end()?;
         Ok(())
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for Nonces {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        d.array()?;
-        Ok(Nonces {
-            active: d.decode_with(ctx)?,
-            evolving: d.decode_with(ctx)?,
-            candidate: d.decode_with(ctx)?,
-            tail: d.decode_with(ctx)?,
-            epoch: d.decode_with(ctx)?,
+impl<'b> cbor::decode::Decode<'b, cbor::Storage> for Nonces {
+    fn decode(d: &mut cbor::Decoder<'b>, storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
+        cbor::heterogeneous_array(d, |d, assert_len| {
+            assert_len(5)?;
+            Ok(Nonces {
+                active: d.decode_stored(storage)?,
+                evolving: d.decode_stored(storage)?,
+                candidate: d.decode_stored(storage)?,
+                tail: d.decode_stored(storage)?,
+                epoch: d.decode_stored(storage)?,
+            })
         })
     }
 }

@@ -150,13 +150,13 @@ mod tests {
     use test_case::test_case;
 
     use super::*;
-    use crate::PlutusVersion::*;
+    use crate::{PlutusVersion::*, ToCbor};
 
     #[test_case(V1, &[0x41, 0x00, 0x41, 0xf6] ; "v1 null params")]
     #[test_case(V2, &[0x01, 0xf6] ; "v2 null params")]
     #[test_case(V3, &[0x02, 0xf6] ; "v3 null params")]
     fn language_view_encodes_null_when_cost_model_missing(language: PlutusVersion, expected: &[u8]) {
         let view = LanguageView { language, cost_model: None };
-        assert_eq!(crate::to_cbor(&view), expected);
+        assert_eq!(view.encode(), expected);
     }
 }

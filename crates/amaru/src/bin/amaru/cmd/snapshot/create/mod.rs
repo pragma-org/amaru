@@ -21,7 +21,8 @@ use std::{
 };
 
 use amaru_kernel::{
-    Epoch, Header, HeaderHash, IsHeader, NetworkName, NetworkPoint, Slot, from_cbor,
+    BytesExt, Epoch, Header, HeaderHash, IsHeader, NetworkName, NetworkPoint, Slot,
+    cbor::Storage,
     num::{CheckedAdd, CheckedSub},
     utils::{self, path::relative_path},
 };
@@ -442,8 +443,10 @@ fn packaged_blocks_from_iter(
             continue;
         }
 
-        let header: Header = from_cbor(&block.header_cbor)
-            .ok_or_else(|| anyhow!("failed to decode target block header {} from immutable blocks", target.hash))?;
+        let header: Header = block
+            .header_cbor
+            .decode_stored_no_leftovers(&Storage)
+            .with_context(|| format!("failed to decode target block header {} from immutable blocks", target.hash))?;
         if header.hash() != target.hash {
             anyhow::bail!("target block header hash mismatch: expected {}, got {}", target.hash, header.hash());
         }
@@ -478,7 +481,7 @@ fn packaged_blocks_from_iter(
 mod tests {
     use std::{fs, path::Path};
 
-    use amaru_kernel::{Epoch, Header, HeaderHash, IsHeader, NetworkPoint, Slot, make_header, to_cbor};
+    use amaru_kernel::{Epoch, Hasher, Header, HeaderHash, IsHeader, NetworkPoint, Slot, ToVersionedCbor, make_header};
     use amaru_mithril::ImmutableBlock;
     use tempfile::TempDir;
 
@@ -492,7 +495,11 @@ mod tests {
     };
 
     fn immutable_block(header: &Header, raw_block: &[u8]) -> ImmutableBlock {
-        ImmutableBlock { hash: header.hash(), header_cbor: to_cbor(header), raw_block: raw_block.to_vec() }
+        ImmutableBlock {
+            hash: header.hash(),
+            header_cbor: header.encode_versioned_default(),
+            raw_block: raw_block.to_vec(),
+        }
     }
 
     fn target_for(header: &Header, parent_point: NetworkPoint) -> EpochTarget {
@@ -582,6 +589,25 @@ mod tests {
 
         assert_eq!(
             packaged_blocks_from_iter(blocks, &target, Path::new("immutable")).unwrap(),
+            vec![hex::encode(b"target")]
+        );
+    }
+
+    #[test]
+    fn packages_immutable_block_with_indefinite_length_header() {
+        let header = make_header(1, 42, None);
+        let mut block = immutable_block(&header, b"target");
+        let mut target = target_for(&header, NetworkPoint::Origin);
+
+        // The immutable store hashes the original header bytes, including the array framing.
+        assert_eq!(block.header_cbor[0], 0x82);
+        block.header_cbor[0] = 0x9f;
+        block.header_cbor.push(0xff);
+        block.hash = Hasher::<256>::hash(&block.header_cbor);
+        target.hash = block.hash;
+
+        assert_eq!(
+            packaged_blocks_from_iter([Ok(block)], &target, Path::new("immutable")).unwrap(),
             vec![hex::encode(b"target")]
         );
     }

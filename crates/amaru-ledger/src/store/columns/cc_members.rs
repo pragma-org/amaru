@@ -13,7 +13,10 @@
 // limitations under the License.
 
 use amaru_iter_borrow::IterBorrow;
-use amaru_kernel::{ConstitutionalCommitteeMemberStatus, Credential, Epoch, cbor};
+use amaru_kernel::{
+    ConstitutionalCommitteeMemberStatus, Credential, Epoch, cbor,
+    cbor::{DecoderExt, EncoderExt},
+};
 
 use crate::state::volatile::Resettable;
 
@@ -33,29 +36,28 @@ pub struct Row {
     pub valid_until: Option<Epoch>,
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for Row {
+impl cbor::encode::Encode<cbor::Storage> for Row {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(2)?;
-        e.encode_with(self.status.as_ref(), ctx)?;
-        e.encode_with(self.valid_until, ctx)?;
+        e.encode_stored(self.status.as_ref(), storage)?;
+        e.encode_stored(self.valid_until, storage)?;
         Ok(())
     }
 }
 
-impl<'a, C: cbor::HasProtocolVersion> cbor::decode::Decode<'a, C> for Row {
-    fn decode(d: &mut cbor::Decoder<'a>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'a> cbor::decode::Decode<'a, cbor::Storage> for Row {
+    fn decode(d: &mut cbor::Decoder<'a>, storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
         d.array()?;
-        Ok(Row { status: d.decode_with(ctx)?, valid_until: d.decode_with(ctx)? })
+        Ok(Row { status: d.decode_stored(storage)?, valid_until: d.decode_stored(storage)? })
     }
 }
 
 #[cfg(any(test, feature = "test-utils"))]
 pub mod tests {
-    use amaru_kernel::prop_cbor_roundtrip;
     use proptest::{option, prelude::*, prop_compose};
 
     use super::*;
@@ -71,6 +73,4 @@ pub mod tests {
             }
         }
     }
-
-    prop_cbor_roundtrip!(Row, any_row());
 }

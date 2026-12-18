@@ -98,15 +98,15 @@ pub enum NoncesError {
 }
 
 #[cfg(test)]
-mod test {
+mod tests {
+    mod storage_roundtrip;
+
     use std::sync::{Arc, LazyLock};
 
     use amaru_kernel::{
-        Epoch, EraHistory, GlobalParameters, Header, IsHeader, PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS,
-        from_cbor, hash, to_cbor,
+        Epoch, EraHistory, GlobalParameters, Header, IsHeader, PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS, hash,
     };
     use amaru_ouroboros_traits::{WriteChainStore, in_memory_chain_store::InMemoryChainStore};
-    use proptest::{prelude::*, prop_compose, proptest};
 
     use super::*;
     use crate::test::include_header;
@@ -214,31 +214,5 @@ mod test {
             ),
             *PREPROD_NONCES_70070464
         )
-    }
-
-    prop_compose! {
-        fn any_nonces()(
-            active in any::<[u8; 32]>(),
-            evolving in any::<[u8; 32]>(),
-            candidate in any::<[u8; 32]>(),
-            tail in any::<[u8; 32]>(),
-            epoch in any::<Epoch>(),
-        ) -> Nonces {
-            Nonces {
-                active: Nonce::from(active),
-                evolving: Nonce::from(evolving),
-                candidate: Nonce::from(candidate),
-                tail: <HeaderHash>::from(tail),
-                epoch,
-            }
-        }
-    }
-
-    proptest! {
-        #[test]
-        fn prop_nonces_roundtrip_cbor(nonces in any_nonces()) {
-            let bytes = to_cbor(&nonces);
-            assert_eq!(Some(nonces), from_cbor::<Nonces>(&bytes))
-        }
     }
 }

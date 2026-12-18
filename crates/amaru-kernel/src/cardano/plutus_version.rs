@@ -14,33 +14,46 @@
 
 use std::fmt;
 
-use crate::{ProtocolVersion, cbor, protocol_version};
+#[cfg(feature = "test-utils")]
+use crate::cbor;
+use crate::{ProtocolVersion, protocol_version};
 
-#[derive(
-    Debug,
-    Default,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    serde::Serialize,
-    serde::Deserialize,
-    cbor::Encode,
-    cbor::Decode,
-)]
-#[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
-#[cbor(index_only)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum PlutusVersion {
-    #[n(0)]
     V1 = 1,
-    #[n(1)]
     V2 = 2,
-    #[n(2)]
     #[default]
     V3 = 3,
+}
+
+#[cfg(feature = "test-utils")]
+impl<'b, C> cbor::Decode<'b, C> for PlutusVersion {
+    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+        let position = d.position();
+        match d.u32()? {
+            0 => Ok(Self::V1),
+            1 => Ok(Self::V2),
+            2 => Ok(Self::V3),
+            id => Err(cbor::decode::Error::unknown_variant(id).at(position)),
+        }
+    }
+}
+
+#[cfg(feature = "test-utils")]
+impl<C> cbor::Encode<C> for PlutusVersion {
+    fn encode<W: cbor::encode::Write>(
+        &self,
+        e: &mut cbor::Encoder<W>,
+        _ctx: &mut C,
+    ) -> Result<(), cbor::encode::Error<W::Error>> {
+        let id = match self {
+            Self::V1 => 0,
+            Self::V2 => 1,
+            Self::V3 => 2,
+        };
+        e.u8(id)?.ok()
+    }
 }
 
 impl fmt::Display for PlutusVersion {

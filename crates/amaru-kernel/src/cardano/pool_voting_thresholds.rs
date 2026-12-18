@@ -17,7 +17,7 @@ use std::fmt;
 #[cfg(any(test, feature = "test-utils"))]
 use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any};
 
-use crate::{UnitRationalNumber, cbor};
+use crate::{UnitRationalNumber, cbor, cbor::EncoderExt};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PoolVotingThresholds {
@@ -52,7 +52,10 @@ impl fmt::Display for PoolVotingThresholds {
     }
 }
 
-impl<'b, C> cbor::Decode<'b, C> for PoolVotingThresholds {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as pool voting thresholds in a parameter update.
+/// - To decode data stored in the database: as part of the current protocol parameters.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for PoolVotingThresholds {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(5)?;
@@ -67,19 +70,19 @@ impl<'b, C> cbor::Decode<'b, C> for PoolVotingThresholds {
     }
 }
 
-impl<C> cbor::Encode<C> for PoolVotingThresholds {
+impl cbor::Encode<cbor::Storage> for PoolVotingThresholds {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(5)?;
 
-        e.encode_with(self.motion_no_confidence, ctx)?;
-        e.encode_with(self.committee_normal, ctx)?;
-        e.encode_with(self.committee_no_confidence, ctx)?;
-        e.encode_with(self.hard_fork_initiation, ctx)?;
-        e.encode_with(self.security_voting_threshold, ctx)?;
+        e.encode_stored(self.motion_no_confidence, storage)?;
+        e.encode_stored(self.committee_normal, storage)?;
+        e.encode_stored(self.committee_no_confidence, storage)?;
+        e.encode_stored(self.hard_fork_initiation, storage)?;
+        e.encode_stored(self.security_voting_threshold, storage)?;
 
         Ok(())
     }

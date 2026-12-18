@@ -154,6 +154,7 @@ impl<const BYTES: usize> FromStr for Hash<BYTES> {
     }
 }
 
+/// A hash always encodes as a definite-length byte string, regardless of the caller's context.
 impl<C, const BYTES: usize> cbor::Encode<C> for Hash<BYTES> {
     fn encode<W: cbor::encode::Write>(
         &self,
@@ -164,7 +165,10 @@ impl<C, const BYTES: usize> cbor::Encode<C> for Hash<BYTES> {
     }
 }
 
-impl<'a, C: cbor::HasProtocolVersion, const BYTES: usize> cbor::Decode<'a, C> for Hash<BYTES> {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the block body hash in a peer's header.
+/// - To decode data stored in the database: as the block body hash in a stored header.
+impl<'a, C: cbor::HasDecodingContext, const BYTES: usize> cbor::Decode<'a, C> for Hash<BYTES> {
     fn decode(d: &mut cbor::Decoder<'a>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let bytes = cbor::decode_bytes_v12(d, ctx)?;
         if bytes.len() == BYTES {

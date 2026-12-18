@@ -18,7 +18,7 @@ use proptest::{
     string::string_regex,
 };
 
-use crate::{Hash, MaxString128, cbor};
+use crate::{Hash, MaxString128, cbor, cbor::EncoderExt};
 
 // NOTE: keep fields in lexicographic order
 //
@@ -29,7 +29,10 @@ pub struct Anchor {
     pub url: MaxString128,
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for Anchor {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the URL and hash in a transaction's proposal.
+/// - To decode data stored in the database: as part of a stored governance proposal.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for Anchor {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array_v12(d, ctx, 2, |d, ctx| {
             Ok(Self { url: d.decode_with(ctx)?, content_hash: d.decode_with(ctx)? })
@@ -37,15 +40,15 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for Anchor {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for Anchor {
+impl cbor::Encode<cbor::Storage> for Anchor {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(2)?;
-        e.encode_with(&self.url, ctx)?;
-        e.encode_with(self.content_hash, ctx)?;
+        e.encode_stored(&self.url, storage)?;
+        e.encode_stored(self.content_hash, storage)?;
         Ok(())
     }
 }

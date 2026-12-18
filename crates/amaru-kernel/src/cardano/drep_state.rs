@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Anchor, Credential, Epoch, Lovelace, VecSet, cbor, utils::cbor::SerialisedAsArray};
+use crate::{
+    Anchor, Credential, Epoch, Lovelace, ProtocolVersion, VecSet, cbor, cbor::DecoderExt,
+    utils::cbor::SerialisedAsArray,
+};
 
 #[derive(Debug)]
 pub struct DRepState {
@@ -22,14 +25,14 @@ pub struct DRepState {
     pub delegators: VecSet<Credential>,
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for DRepState {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'b> cbor::decode::Decode<'b, ProtocolVersion> for DRepState {
+    fn decode(d: &mut cbor::Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
         d.array()?;
         Ok(DRepState {
-            expiry: d.decode_with(ctx)?,
-            anchor: d.decode_with::<_, SerialisedAsArray<_>>(ctx)?.0,
-            deposit: d.decode_with(ctx)?,
-            delegators: d.decode_with(ctx)?,
+            expiry: d.decode_versioned(version)?,
+            anchor: d.decode_versioned::<SerialisedAsArray<_>>(version)?.0,
+            deposit: d.decode_versioned(version)?,
+            delegators: d.decode_versioned(version)?,
         })
     }
 }

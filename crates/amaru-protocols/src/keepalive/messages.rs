@@ -49,19 +49,19 @@ impl From<Cookie> for u16 {
     }
 }
 
-impl<T> cbor::Encode<T> for Cookie {
+impl cbor::Encode<()> for Cookie {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        _ctx: &mut T,
+        _ctx: &mut (),
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.u16(self.0)?;
         Ok(())
     }
 }
 
-impl<'b, T> cbor::Decode<'b, T> for Cookie {
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut T) -> Result<Self, cbor::decode::Error> {
+impl<'b> cbor::Decode<'b, ()> for Cookie {
+    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
         Ok(Self(d.u16()?))
     }
 }
@@ -83,11 +83,11 @@ impl Message {
     }
 }
 
-impl<T> cbor::Encode<T> for Message {
+impl cbor::Encode<()> for Message {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        _ctx: &mut T,
+        _ctx: &mut (),
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         match self {
             Message::KeepAlive(cookie) => {
@@ -107,8 +107,8 @@ impl<T> cbor::Encode<T> for Message {
     }
 }
 
-impl<'b, T> cbor::Decode<'b, T> for Message {
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut T) -> Result<Self, cbor::decode::Error> {
+impl<'b> cbor::Decode<'b, ()> for Message {
+    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
         let len = d.array()?;
         let label = d.u16()?;
 

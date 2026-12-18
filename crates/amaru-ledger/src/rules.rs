@@ -171,9 +171,10 @@ pub(crate) mod tests {
     };
 
     use amaru_kernel::{
-        Credential, DRep, Hash, MemoizedTransactionOutput, NetworkName, PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
+        BytesExt, Credential, DRep, Hash, MemoizedTransactionOutput, NetworkName, PREPROD_DEFAULT_PROTOCOL_PARAMETERS,
         PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS, PoolId, ProtocolParameters, Slot, TransactionInput,
-        cardano::network_block::CONWAY_BLOCK, cbor, hash,
+        cardano::network_block::{CONWAY_BLOCK, NetworkBlock},
+        cbor, hash,
     };
     use amaru_uplc::arena_pool::ArenaPool;
 
@@ -257,7 +258,8 @@ pub(crate) mod tests {
     #[test]
     fn prepare_transaction_requires_every_referenced_entity() {
         let bytes = hex::decode(PREPARE_TRANSACTION_BODY).expect("invalid body hex");
-        let transaction: TransactionBody = cbor::decode(&bytes).expect("failed to decode body");
+        let transaction: TransactionBody =
+            bytes.decode_versioned_default_no_leftovers().expect("failed to decode body");
 
         let mut context = DefaultPreparationContext::new();
         prepare_transaction(&mut context, &transaction);
@@ -307,7 +309,7 @@ pub(crate) mod tests {
     }
 
     fn parse_block(bytes: &[u8]) -> Result<Block, cbor::decode::Error> {
-        let (_, block): (u16, Block) = cbor::decode(bytes)?;
-        Ok(block)
+        let network_block: NetworkBlock = bytes.decode_no_leftovers()?;
+        network_block.decode_block()
     }
 }

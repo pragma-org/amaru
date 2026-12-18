@@ -14,10 +14,28 @@
 
 use crate::{Bytes, cbor};
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, cbor::Encode, cbor::Decode)]
-#[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
-#[cbor(transparent)]
-pub struct PlutusScript<const VERSION: usize>(#[n(0)] pub Bytes);
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PlutusScript<const VERSION: usize>(pub Bytes);
+
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as a Plutus script in a transaction's witness set.
+/// - To decode data stored in the database: as a reference script in a UTxO entry.
+impl<'b, C: cbor::HasDecodingContext, const V: usize> cbor::Decode<'b, C> for PlutusScript<V> {
+    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+        d.decode_with(ctx).map(Self)
+    }
+}
+
+impl<C, const V: usize> cbor::Encode<C> for PlutusScript<V> {
+    fn encode<W: cbor::encode::Write>(
+        &self,
+        e: &mut cbor::Encoder<W>,
+        ctx: &mut C,
+    ) -> Result<(), cbor::encode::Error<W::Error>> {
+        e.encode_with(&self.0, ctx)?;
+        Ok(())
+    }
+}
 
 impl<const V: usize> PlutusScript<V> {
     // Conformance: plutus-ledger-api extracts the flat payload with cborg's `decodeBytes`, which

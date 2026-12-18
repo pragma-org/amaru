@@ -14,7 +14,7 @@
 
 use std::fmt::Display;
 
-use amaru_kernel::{cbor, to_cbor, utils::string::display_collection};
+use amaru_kernel::{ToCbor, cbor, utils::string::display_collection};
 
 use crate::tx_submission::{Blocking, MempoolTransaction, MempoolTransactionId};
 
@@ -62,8 +62,8 @@ impl Ord for Message {
             (Message::RequestTxs(a1), Message::RequestTxs(a2)) => a1.cmp(a2),
             (Message::ReplyTxIds(a1), Message::ReplyTxIds(a2)) => a1.cmp(a2),
             (Message::ReplyTxs(a1), Message::ReplyTxs(a2)) => {
-                let left = to_cbor(a1);
-                let right = to_cbor(a2);
+                let left = a1.encode();
+                let right = a2.encode();
                 left.cmp(&right)
             }
             (Message::Done, Message::Done) => std::cmp::Ordering::Equal,
@@ -276,9 +276,7 @@ impl Display for Message {
 /// Roundtrip property tests for txsubmission messages.
 #[cfg(test)]
 mod tests {
-    use amaru_kernel::{
-        EraName, Hash, TransactionId, decode_era_tag, from_cbor_no_leftovers_with, prop_cbor_roundtrip, to_cbor,
-    };
+    use amaru_kernel::{BytesExt, EraName, Hash, TransactionId, decode_era_tag, prop_cbor_roundtrip};
     use prop::collection::vec;
     use proptest::{prelude::*, prop_compose};
 
@@ -287,7 +285,7 @@ mod tests {
 
     mod tx_id {
         use super::*;
-        prop_cbor_roundtrip!(TransactionId, any_tx_id());
+        prop_cbor_roundtrip!(TransactionId, any_tx_id(); amaru_kernel::protocol_version::DEFAULT);
     }
     mod message {
         use super::*;
@@ -301,7 +299,7 @@ mod tests {
     #[test]
     fn reply_txs_decoding() {
         let message = Message::ReplyTxs(vec![create_transaction(0)]);
-        let encoded = to_cbor(&message);
+        let encoded = message.encode();
 
         let mut d = cbor::Decoder::new(&encoded);
         assert_eq!(d.array().unwrap(), Some(2)); // definite array length
@@ -343,17 +341,17 @@ mod tests {
         e.tag(cbor::IanaTag::Cbor).unwrap().bytes(&tx_bytes).unwrap();
         e.end().unwrap();
 
-        let message: Message = from_cbor_no_leftovers_with(&encoded, &mut ()).expect("decode a reply_txs message");
+        let message: Message = encoded.decode_no_leftovers().expect("decode a reply_txs message");
         let Message::ReplyTxs(txs) = &message else { panic!("expected a reply_txs message, got {message:?}") };
         assert_eq!(txs[0].as_ref(), tx_bytes.as_slice());
-        assert_eq!(to_cbor(&message), encoded);
+        assert_eq!(message.encode(), encoded);
     }
 
     #[test]
     fn reply_tx_ids_decoding() {
         let ids =
             vec![(MempoolTransactionId { era: EraName::Conway, id: TransactionId::new(Hash::new([1u8; 32])) }, 42)];
-        let encoded = to_cbor(&Message::ReplyTxIds(ids));
+        let encoded = Message::ReplyTxIds(ids).encode();
 
         let mut d = cbor::Decoder::new(&encoded);
         assert_eq!(d.array().unwrap(), Some(2)); // outer definite array
@@ -374,7 +372,7 @@ mod tests {
     #[test]
     fn request_txs_decoding() {
         let ids = vec![MempoolTransactionId { era: EraName::Conway, id: TransactionId::new(Hash::new([3u8; 32])) }];
-        let encoded = to_cbor(&Message::RequestTxs(ids));
+        let encoded = Message::RequestTxs(ids).encode();
 
         let mut d = cbor::Decoder::new(&encoded);
         assert_eq!(d.array().unwrap(), Some(2)); // outer definite array
@@ -561,8 +559,8 @@ mod tests {
     }
 
     fn assert_roundtrip(message: Message) {
-        let encoded = to_cbor(&message);
-        let decoded: Message = cbor::decode(&encoded).expect("decoding should succeed");
+        let encoded = message.encode();
+        let decoded: Message = encoded.decode_no_leftovers().expect("decoding should succeed");
         assert_eq!(message, decoded);
     }
 }

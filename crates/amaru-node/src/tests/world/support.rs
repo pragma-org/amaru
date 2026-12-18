@@ -14,7 +14,7 @@
 
 //! Shared trace matchers for `generated` and `real_data` world tests.
 
-use amaru_kernel::IsHeader;
+use amaru_kernel::{BytesExt, IsHeader};
 use amaru_ledger::state::volatile::VolatileFragment;
 use amaru_pure_stage::{
     Effect, TraceMatch, register_data_deserializer, register_effect_deserializer, tm_external_effect_any,
@@ -94,7 +94,7 @@ pub(super) fn tm_chainsync_roll_forward_of(hash: amaru_kernel::HeaderHash) -> Tr
 }
 
 fn header_from_content(content: &amaru_protocols::chainsync::HeaderContent) -> Option<amaru_kernel::Header> {
-    amaru_kernel::from_cbor(&content.cbor)
+    content.cbor.decode_versioned_default().ok()
 }
 
 fn roll_forward_hash_from_result(

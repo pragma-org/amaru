@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{AssetName, CompactMap, Hash, cbor, protocol_version::PROTOCOL_VERSION_12, size::SCRIPT};
+use crate::{AssetName, CompactMap, Hash, cbor, size::SCRIPT};
 
 /// The Haskell node bounds the size of the values it processes, in order to make them
 /// addressable in a memory region with a u16 offset, so the region
@@ -167,7 +167,10 @@ impl<A> IntoIterator for Assets<A> {
 ///  - No repeated asset name is allowed.
 ///  - They cannot be empty.
 ///
-impl<'d, C: cbor::HasProtocolVersion, A> cbor::Decode<'d, C> for Assets<A>
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the assets under one policy in an output.
+/// - To decode data stored in the database: as the assets of a policy in a UTxO entry.
+impl<'d, C: cbor::HasDecodingContext, A> cbor::Decode<'d, C> for Assets<A>
 where
     A: for<'a> cbor::Decode<'a, C>,
 {
@@ -179,7 +182,11 @@ where
 
 /// Write a map the way cardano-ledger does: definite-length up to 23 entries, indefinite-length
 /// (header plus break byte) above.
-impl<C, A: cbor::Encode<C>> cbor::Encode<C> for Assets<A> {
+///
+/// This data type requires an [EncodingContext](crate::cbor::HasEncodingContext):
+/// - To encode data given a protocol version: to count the bytes of each policy's assets for the maximum value size.
+/// - To encode data stored in the database: as the assets of a policy in a UTxO entry.
+impl<C: cbor::HasEncodingContext, A: cbor::Encode<C>> cbor::Encode<C> for Assets<A> {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
@@ -189,7 +196,10 @@ impl<C, A: cbor::Encode<C>> cbor::Encode<C> for Assets<A> {
     }
 }
 
-impl<'d, C: cbor::HasProtocolVersion, A: for<'a> cbor::Decode<'a, C>> cbor::Decode<'d, C> for Multiasset<A> {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the policy map in a transaction output.
+/// - To decode data stored in the database: as the asset bundle in a UTxO entry.
+impl<'d, C: cbor::HasDecodingContext, A: for<'a> cbor::Decode<'a, C>> cbor::Decode<'d, C> for Multiasset<A> {
     fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let policies = cbor::heterogeneous_map_with(
             d,
@@ -208,7 +218,7 @@ impl<'d, C: cbor::HasProtocolVersion, A: for<'a> cbor::Decode<'a, C>> cbor::Deco
         // From protocol version 12 the ledger requires the policy map itself to be non-empty, not
         // just the asset map of each policy. Below that version an empty bundle is only refused
         // where a mint carries it; see [`crate::Mint`].
-        if policies.is_empty() && ctx.protocol_version() >= PROTOCOL_VERSION_12 {
+        if policies.is_empty() && !ctx.allows_empty_multiasset() {
             return Err(cbor::decode::Error::message("multi-asset bundle must carry at least one policy"));
         }
 
@@ -226,7 +236,10 @@ impl<'d, C: cbor::HasProtocolVersion, A: for<'a> cbor::Decode<'a, C>> cbor::Deco
     }
 }
 
-impl<C, A: cbor::Encode<C>> cbor::Encode<C> for Multiasset<A> {
+/// This data type requires an [EncodingContext](crate::cbor::HasEncodingContext):
+/// - To encode data given a protocol version: to include the policy map in the ledger's maximum value size check.
+/// - To encode data stored in the database: as the asset bundle in a UTxO entry.
+impl<C: cbor::HasEncodingContext, A: cbor::Encode<C>> cbor::Encode<C> for Multiasset<A> {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
@@ -241,7 +254,10 @@ mod tests {
     use test_case::test_case;
 
     use super::*;
-    use crate::{NonZeroInt, PositiveCoin, ProtocolVersion, protocol_version::PROTOCOL_VERSION_10};
+    use crate::{
+        BytesExt, NonZeroInt, PositiveCoin, ProtocolVersion,
+        protocol_version::{PROTOCOL_VERSION_10, PROTOCOL_VERSION_12},
+    };
 
     /// The limit is `44n + 28p <= 65535`, so it depends on the number of policies as well as the
     /// number of assets: the last two cases carry the same 1480 assets and differ only in how many
@@ -256,8 +272,8 @@ mod tests {
     fn decode_enforces_the_compact_representation_limit(
         bytes: Vec<u8>,
     ) -> Result<Multiasset<PositiveCoin>, cbor::decode::Error> {
-        let mut version = PROTOCOL_VERSION_10;
-        cbor::from_cbor_no_leftovers_with(&bytes, &mut version)
+        let version = PROTOCOL_VERSION_10;
+        bytes.decode_versioned_no_leftovers(&version)
     }
 
     /// The Haskell decoder is shared between a value's assets and a transaction's mint, and from
@@ -267,10 +283,10 @@ mod tests {
     #[test_case(PROTOCOL_VERSION_12, &[0xa0]       => matches Err(_) ; "definite empty bundle from v12")]
     #[test_case(PROTOCOL_VERSION_12, &[0xbf, 0xff] => matches Err(_) ; "indefinite empty bundle from v12")]
     fn decode_rejects_an_empty_mint_from_version_12(
-        mut version: ProtocolVersion,
+        version: ProtocolVersion,
         bytes: &[u8],
     ) -> Result<Multiasset<NonZeroInt>, cbor::decode::Error> {
-        cbor::from_cbor_no_leftovers_with(bytes, &mut version)
+        bytes.decode_versioned_no_leftovers(&version)
     }
 
     /// A `Mint` redeemer points at a policy by its rank in the sorted set, so decoding has to put
@@ -319,8 +335,8 @@ mod tests {
             }
         }
 
-        let mut version = PROTOCOL_VERSION_10;
-        cbor::from_cbor_no_leftovers_with(&out, &mut version).expect("a valid bundle")
+        let version = PROTOCOL_VERSION_10;
+        out.decode_versioned_no_leftovers(&version).expect("a valid bundle")
     }
 
     fn map_header(len: usize) -> Vec<u8> {

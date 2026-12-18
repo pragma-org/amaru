@@ -14,7 +14,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::{Anchor, ProposalId, Vote, Voter, VotingProcedures, cbor};
+#[cfg(any(test, feature = "test-utils"))]
+use crate::cbor::EncoderExt;
+use crate::{Anchor, ProposalId, ProtocolVersion, Vote, Voter, VotingProcedures, cbor, cbor::DecoderExt};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VotingProcedure {
@@ -22,25 +24,26 @@ pub struct VotingProcedure {
     pub anchor: Option<Anchor>,
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for VotingProcedure {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        cbor::heterogeneous_array_v12(d, ctx, 2, |d, ctx| {
-            let vote = d.decode_with(ctx)?;
-            let anchor = d.decode_with(ctx)?;
+impl<'b> cbor::Decode<'b, ProtocolVersion> for VotingProcedure {
+    fn decode(d: &mut cbor::Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
+        cbor::heterogeneous_array_v12(d, version, 2, |d, version| {
+            let vote = d.decode_versioned(version)?;
+            let anchor = d.decode_versioned(version)?;
             Ok(Self { vote, anchor })
         })
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for VotingProcedure {
+#[cfg(any(test, feature = "test-utils"))]
+impl cbor::Encode<cbor::Storage> for VotingProcedure {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(2)?;
-        e.encode_with(self.vote, ctx)?;
-        e.encode_with(&self.anchor, ctx)?;
+        e.encode_stored(self.vote, storage)?;
+        e.encode_stored(&self.anchor, storage)?;
         Ok(())
     }
 }
