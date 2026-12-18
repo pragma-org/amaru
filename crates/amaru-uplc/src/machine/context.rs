@@ -22,9 +22,9 @@ where
     V: Eval<'a>,
 {
     AwaitArg(&'a Value<'a, V>),
-    AwaitFunTerm(&'a Env<'a, V>, &'a Term<'a, V>),
+    AwaitFunTerm(Env<'a, V>, &'a Term<'a, V>),
     AwaitFunValue(&'a Value<'a, V>),
     Force,
-    Constr(&'a Env<'a, V>, usize, &'a [&'a Term<'a, V>], Option<&'a mut BumpVec<'a, &'a Value<'a, V>>>),
-    Cases(&'a Env<'a, V>, &'a [&'a Term<'a, V>]),
+    Constr(Env<'a, V>, usize, &'a [&'a Term<'a, V>], Option<&'a mut BumpVec<'a, &'a Value<'a, V>>>),
+    Cases(Env<'a, V>, &'a [&'a Term<'a, V>]),
 }
