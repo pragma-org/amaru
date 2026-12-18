@@ -1,0 +1,5 @@
+kind: Fixed
+body: Constitutional committee votes are now counted once per member when several members authorize the same hot credential.
+time: 2026-12-18T11:07:27.18215-05:00
+custom:
+    Area: amaru-ledger
