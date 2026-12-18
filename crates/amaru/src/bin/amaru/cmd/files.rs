@@ -21,16 +21,6 @@ use std::{
 use anyhow::Context;
 use tempfile::NamedTempFile;
 
-pub(super) fn prepare_key(
-    write_raw: impl FnOnce(&mut NamedTempFile) -> io::Result<()>,
-    path: &Path,
-) -> anyhow::Result<NamedTempFile> {
-    let mut file = NamedTempFile::new_in(parent(path))
-        .with_context(|| format!("could not create temporary file for {}", path.display()))?;
-    write_raw(&mut file).with_context(|| format!("could not write file for {}", path.display()))?;
-    Ok(file)
-}
-
 fn parent(path: &Path) -> &Path {
     path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }
@@ -45,7 +35,9 @@ pub(super) fn sync_parent(path: &Path) -> anyhow::Result<()> {
 
 /// Stage bytes beside their destination, with private permissions and flushed contents.
 pub(super) fn prepare_file(path: &Path, bytes: &[u8]) -> anyhow::Result<NamedTempFile> {
-    let file = prepare_key(|file| file.write_all(bytes), path)?;
+    let mut file = NamedTempFile::new_in(parent(path))
+        .with_context(|| format!("could not create temporary file for {}", path.display()))?;
+    file.write_all(bytes).with_context(|| format!("could not write file for {}", path.display()))?;
     file.as_file().sync_all()?;
     Ok(file)
 }

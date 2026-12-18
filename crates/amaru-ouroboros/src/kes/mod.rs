@@ -65,23 +65,17 @@ impl SecretKey {
         Ok(sk)
     }
 
-    /// Load a period-zero key from raw bytes, falling back to a legacy cardano-cli JSON text envelope.
-    ///
-    /// Raw files contain exactly [`Self::SIZE`] bytes, without a period suffix.
+    /// Load a period-zero KES signing key from a cardano-cli text envelope.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, KesError> {
-        envelope::read_key_file::<{ Self::SIZE }, _, _, _>(path.as_ref(), &mut (), |bytes| {
-            Self::from_bytes(bytes.to_vec())
-        })
+        Ok(envelope::read_envelope(path, &mut ())?)
     }
 
-    /// Write the raw period-zero signing key, without a period suffix.
-    ///
-    /// Fails before writing any bytes if the key has evolved, since raw key files do not store the period.
-    pub fn write_raw(&self, mut writer: impl io::Write) -> io::Result<()> {
+    /// The envelope omits the period, so only a fresh key can be exported.
+    pub fn to_envelope(&self) -> io::Result<Zeroizing<Vec<u8>>> {
         if self.bytes[Self::SIZE..] != [0u8; 4] {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "only period-zero KES keys can be exported"));
         }
-        writer.write_all(&self.bytes[..Self::SIZE])
+        envelope::KES_SIGNING_KEY.encode(&self.bytes[..Self::SIZE])
     }
 
     /// Borrow the key as the `Sum6Kes` type.
@@ -137,9 +131,7 @@ impl SecretKey {
 }
 
 impl HasEnvelope for SecretKey {
-    /// Legacy envelopes have never had their `type` field checked, and some carry
-    /// none at all, so any type is accepted.
-    const ACCEPTED_TYPES: &'static [&'static str] = &[];
+    const ACCEPTED_TYPES: &'static [&'static str] = &[envelope::KES_SIGNING_KEY.name];
 }
 
 impl<'d, C> cbor::Decode<'d, C> for SecretKey {
@@ -157,6 +149,17 @@ pub struct PublicKey(kes::PublicKey);
 impl PublicKey {
     /// Size of a KES public key, in bytes;
     pub const SIZE: usize = 32;
+}
+
+impl HasEnvelope for PublicKey {
+    const ACCEPTED_TYPES: &'static [&'static str] = &[envelope::KES_VERIFICATION_KEY.name];
+}
+
+impl<'d, C: cbor::HasProtocolVersion> cbor::Decode<'d, C> for PublicKey {
+    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+        let key: amaru_kernel::VerificationKey = d.decode_with(ctx)?;
+        Ok(Self::from(key.as_array()))
+    }
 }
 
 impl AsRef<[u8]> for PublicKey {
@@ -281,8 +284,6 @@ pub enum KesError {
     Kes(#[from] kes_summed_ed25519::errors::Error),
     #[error("KES key is at period {current} and cannot be evolved back to period {target}")]
     CannotEvolveBackwards { current: KesEvolution, target: KesEvolution },
-    #[error("failed to read KES key file: {0}")]
-    Io(#[from] std::io::Error),
     #[error("failed to read KES key envelope: {0}")]
     Envelope(#[from] ReadEnvelopeError),
 }
@@ -296,7 +297,7 @@ mod tests {
     const KES_PK_HEX: &str = "2e5823037de29647e495b97d9dd7bf739f7ebc11d3701c8d0720f55618e1b292";
 
     fn envelope(cbor_hex: &str) -> String {
-        format!(r#"{{"cborHex":"{cbor_hex}"}}"#)
+        format!(r#"{{"type":"KesSigningKey_ed25519_kes_2^6","description":"KES Signing Key","cborHex":"{cbor_hex}"}}"#)
     }
 
     #[test]
@@ -356,13 +357,11 @@ mod tests {
         assert!(SecretKey::from_bytes(vec![0u8; SecretKey::SIZE - 1]).is_err());
     }
 
-    #[test_case(&hex::decode(KES_SK_HEX).unwrap(); "raw")]
-    #[test_case(envelope(&format!("590260{KES_SK_HEX}")).as_bytes(); "legacy payload")]
-    #[test_case(format!(r#"{{"type":"ignored","description":"ignored","cborHex":"590260{KES_SK_HEX}"}}"#).as_bytes(); "legacy metadata")]
-    fn loads_from_kes_skey_file(bytes: &[u8]) {
+    #[test]
+    fn loads_from_kes_skey_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("kes.skey");
-        std::fs::write(&path, bytes).unwrap();
+        std::fs::write(&path, envelope(&format!("590260{KES_SK_HEX}"))).unwrap();
         let mut kes_sk = SecretKey::from_file(&path).unwrap();
         assert_eq!(kes_sk.period(), KesEvolution::from(0));
         assert_eq!(hex::encode(PublicKey::from(&mut kes_sk)), KES_PK_HEX);
@@ -371,21 +370,19 @@ mod tests {
     #[test]
     fn from_file_reports_missing_file() {
         let err = SecretKey::from_file("/nonexistent/kes.skey").map(|_| ()).unwrap_err();
-        assert!(matches!(err, KesError::Io(_)), "{err}");
+        assert!(matches!(err, KesError::Envelope(ReadEnvelopeError::Io(_))), "{err}");
     }
 
     #[test]
     fn refuses_to_export_an_evolved_key() {
         let mut key = SecretKey::for_tests();
         key.update().unwrap();
-        let mut written = Vec::new();
-        let error = key.write_raw(&mut written).unwrap_err();
+        let error = key.to_envelope().unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-        assert!(written.is_empty());
     }
 
-    #[test_case("invalid", "expected value"; "neither raw nor envelope")]
-    #[test_case("[]", "expected struct Envelope"; "missing payload")]
+    #[test_case("invalid", "expected a cardano-cli JSON text envelope object"; "invalid JSON")]
+    #[test_case("{}", "missing field"; "missing payload")]
     #[test_case(&envelope("0"), "Odd number of digits"; "odd hex length")]
     #[test_case(&envelope(""), "end of input"; "empty payload")]
     #[test_case(&envelope(&format!("590260{KES_SK_HEX}00")), "1 trailing bytes"; "trailing bytes")]
