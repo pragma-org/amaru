@@ -9,12 +9,17 @@ This document describes how we manage the workload using a simple process for ha
 
 For those who prefer a set of slides, [here is the IPFS version](https://amaru.mypinata.cloud/ipfs/bafybeig4bltrisksrotnn7m27gpngfuf7rkxqnvmxebl34zldl3zt2phi4)
 
+This process relies upon three major ideas:
+1. The person who opens an Issue is accountable to drive the result to the end,
+2. We are optimistic when planning, we take the earliest we think is possible while creating the issues and tasks,
+3. We are realistic, when we revise the priorities we adjust the delivery target to what's feasible given the conditions, the people involved and their availability.
+
 ## Context
 
 Amaru has had a minimalistic organisation relying on milestones and having contributors self organize their work to achieve them.
 Given the size of the project and the objectives set, this setup was efficient until now.
 
-Now that Amaru will be an anchor for the Cardano ecosystem of our development cycle / reactivity to problems needs to be more structured.
+Now that Amaru will be an anchor for the Cardano ecosystem our development cycle / reactivity to problems needs to be more structured.
 Although, we want to keep the minimalistic mindset of the project and be able to have an overview of ongoing activities, priorities set, and welcome new features to the delivery plan.
 
 This process is designed using [the Mythical man month](https://en.wikipedia.org/wiki/The_Mythical_Man-Month) lessons learned and [the Lean Startup](https://en.wikipedia.org/wiki/Lean_startup) principles.
@@ -26,6 +31,8 @@ We will use [GitHub discussions](https://github.com/pragma-org/amaru/discussions
 We will use [GitHub Features and Tasks Issues types](https://github.com/pragma-org/amaru/issues) for allocating and managing all the activities to better synchronize on priorities and decide on next big steps for Amaru.   
 
 We will assign roles within that environment to guarantee the work is delivered in a timely fashion and is highly qualitative from a software engineering perspective.
+
+[This issue is an example of a Feature, attached with tasks and a milestone that we will aim to create for each big piece of work forecasted](https://github.com/pragma-org/amaru/issues/1826)
 
 ### Discussions
 
@@ -43,7 +50,7 @@ We will assign roles within that environment to guarantee the work is delivered 
 "I have a first estimate of the impact and time this will require to deliver"
 
 Some basic rules related to Discussions:
-- It’s up to the creator of the discussion to evolve the discussion whenever the criteria of the next category are filled
+- It’s up to the creator of the discussion to change the category of the discussion whenever the criteria of the next category are filled
 - Problems & Ideas live their own life asynchronously and we review every Tuesday the Specified features promotions
 
 ### Issues
@@ -57,23 +64,25 @@ Encapsulates the “Epic level overview” of work to be accomplished, it contai
 - References to the discussions that it originates from
 - A list of the "Implementation goals", the impacted design and a breakdown of tasks to be accomplished
 - A first estimate of Start & Forecasted End (as a first optimistic estimate, not a commitment)
-- A Feature has at least 4 people assigned to it as:
+> This is done through the "Projects" tab 
+- A Feature has 4 people name in it as:
 > Surgeon:  Writes the code, identifies architecture changes, manages impacts, designs unit tests   
 > Co-pilot: Challenges the design, “first reviewer”, “trusted peer”; “the review”  
 > Sentinel:  Execute & tests the merged  code and checks conformance and relates to benchmarks  
-> Inspector:  Checks the initial requirements coverage & Documents changes OR creates an EDR if necessary  
+> Inspector:  Checks the initial requirements coverage & Documents changes OR creates an EDR if necessary
+- Once these roles have been agreed, the Feature has 2 people assigned to it: Surgeon & Co-Pilot  
 
 #### Tasks
 
 List a job to be accomplished by the Surgeon and/or the Co-pilot of a Feature
-- Motivation & Relationships: Links to the feature, describes what’s going to be done
+- Motivation & Relationships: Links to the parent feature, describes what’s going to be done
 - Assignees: Has at least the Surgeon and the Co-pilot
 - Forecast: Has a date at which this will be closed
 
 #### Pull Requests
 
 Once the work is done by the Surgeon & Co-Pilot a Pull Request is opened and the Sentinel & Inspector are assigned as Reviewers and a closing date is forecasted.
-
+Always allocate the Pull Request in the "Projects" property with the Inspector & Sentinel assigned as reviewers 
 
 Some basic rules related to Issues:
 - All roles specified in a Feature are different person (if you don’t think it’s useful, this is a Task.)
@@ -85,10 +94,10 @@ Some basic rules related to Issues:
 Describes a product upgrade that encapsulates new features, fixes, security fixes
 Applicable current scopes milestones:
 - Next Release: Placeholder for the next weekly release to prioritize some activities to it
-- Dijkstra Minimum Viable scope: First implementation of the features related to the next hard fork
-- Dijkstra Full scope: Full implementation of the features related to the next hard fork
-- Linear Leios without all BLS Key features: First implementation without the BLS keys enables features
-- Linear Leios Complete: Full implementation of Leios
+- Dijkstra Minimum Viable scope: First implementation of the features related to the next hard fork (follow the chain - stay up in Musashi)
+- Dijkstra Full scope: Full implementation of the features related to the next hard fork (participate actively on Musashi)
+- Conway Full scope: Release including all the highest 'known reliability issues' solved
+ 
 
 Some basic rules related to Milestones:
 - We are optimistically planning “the earliest we can achieve” and adjust depending on the context of each task
@@ -118,15 +127,15 @@ Here's a representation of a solved problem that goes through the whole process 
 
 A problem is discussed and a GitHub discussion is created and tagged as [`1_Problem Statements`](https://github.com/pragma-org/amaru/discussions/categories/1_problem-statements)
 
-An idea is proposed and a solution is drafted, the discussion is moved to a [`2_Ideas / Solution Design`](https://github.com/pragma-org/amaru/discussions/categories/2_ideas-solution-design)
+An idea is proposed and a solution is drafted, the discussion is moved by the owner to a [`2_Ideas / Solution Design`](https://github.com/pragma-org/amaru/discussions/categories/2_ideas-solution-design)
 
-A timeline is aligned with the team and a milestone has been discussed, the discussion is now a [`3_Specified feature (backlog)`](https://github.com/pragma-org/amaru/discussions/categories/3_specified-feature-backlog) waiting to be included in the delivery plan
+A timeline is aligned with the team and a milestone has been discussed, the discussion is now moved to a [`3_Specified feature (backlog)`](https://github.com/pragma-org/amaru/discussions/categories/3_specified-feature-backlog) waiting to be included in the delivery plan
 
-A [Feature](https://github.com/pragma-org/amaru/issues) is created, the discussion is referenced, the list of "Implementation goals", the impacted design and a breakdown of tasks are included,  
-This feature is attached to a ed Milestone with a first estimate of the Start date and the Forecasted End,  
+A [Feature](https://github.com/pragma-org/amaru/issues) is created, the discussion is referenced, the list of "Implementation goals", the impacted design and a breakdown of tasks are included by the Surgeon,  
+This feature is attached to a Milestone with a first estimate of the Start date and the Forecasted End in the "Projects" section of the issue,  
 The Surgeon names a Co-pilot, an Inspector and a Sentinel for the Feature and assigns his Co-Pilot to the feature created.
 
-[Pull Requests](https://github.com/pragma-org/amaru/pulls) resulting from the coding activities of the Surgeon and his Co-Pilot are generated and the Inspector and Sentinel are assigned as reviewers to the open PR with a target closing date.
+[Pull Requests](https://github.com/pragma-org/amaru/pulls) resulting from the coding activities of the Surgeon and his Co-Pilot are generated and the Inspector and Sentinel are assigned as reviewers to the open PR with a target merge date in the Projects section.
 
 All the [Pull Requests are merged](https://github.com/pragma-org/amaru/pulls?q=is%3Apr+state%3Aclosed) the Features and the Tasks can now be closed.
 
@@ -153,5 +162,5 @@ Here are final guardrails that we will hold each other accountable for:
 
 This process still has deliberate gaps:
 
-- We did not set "hard delivery target limits" as we are prioritizing software excellence and quality over constrained deliveries, this might change in the future
-- We have yet to be better at open-source... using GitHub is centralized around one tool but we're exploring options
+- Currently we are defining a delivery cycle that is constrained only by our own planning, as we are prioritizing software excellence and quality over constrained deliveries,
+- If the Cardano network has more regular upgrades we might need to reconsider our delivery cycle and planning.
