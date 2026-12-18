@@ -204,6 +204,7 @@ debug = true
 lto = true
 codegen-units = 1
 
+# Use `cargo build-profiling` to also enable jemalloc statistics for Amaru.
 [profile.profiling]
 inherits = "release"
 debug = true

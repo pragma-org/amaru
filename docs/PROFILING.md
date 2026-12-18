@@ -28,8 +28,10 @@ VSCode natively supports devcontainer so simply reopen your workspace in devcont
 
 #### Generate a heaptrack snapshot
 
+Use `cargo build-profiling` to build Amaru with debug symbols and extended jemalloc statistics.
+
 ```shell
-cargo build --profile profiling
+cargo build-profiling
 heaptrack ./target/profiling/amaru $YOUR_OPTIONS
 ```
 
@@ -45,6 +47,6 @@ Use [Dev Container CLI](https://github.com/devcontainers/cli) to automate intera
 
 ```shell
 devcontainer up
-devcontainer exec --workspace-folder . cargo build --profile profiling
+devcontainer exec --workspace-folder . cargo build-profiling
 devcontainer exec --workspace-folder . heaptrack ./target/profiling/amaru
 ```
