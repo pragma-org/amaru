@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{borrow::Borrow, collections::BTreeSet, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use amaru_consensus::{
     block_validator::{BlockValidator, LedgerThreadJoinError, LedgerThreadStop},
@@ -24,7 +24,8 @@ use amaru_consensus::{
     performance::{BlockDelayWindow, Performance},
 };
 use amaru_kernel::{
-    ConsensusParameters, EraHistory, GlobalParameters, HeaderHash, IsHeader, MempoolTransaction, PeerCandidate, Point,
+    ConsensusParameters, EraHistory, GlobalParameters, HeaderHash, IsHeader, MempoolTransaction, NetworkPoint,
+    PeerCandidate, Point,
 };
 use amaru_ledger::{
     observers::LedgerObservers,
@@ -131,6 +132,10 @@ pub enum NodeStartError {
          to recover the stores, or rebootstrap the node if recovery is not possible."
     )]
     StorePairMismatch { ledger_tip: Point, best_chain: HeaderHash },
+    #[error(
+        "incomplete historical backfill ends at {historical_tip}. Expected bootstrap point {bootstrap_point}. {recovery}"
+    )]
+    IncompleteHistoricalBackfill { historical_tip: NetworkPoint, bootstrap_point: Point, recovery: &'static str },
     #[error("{source}")]
     Other {
         #[source]
@@ -240,11 +245,11 @@ impl ShutdownError {
 /// continues on `runtime`; keep that runtime alive to allow resources to be released.
 ///
 /// Incompatible ledger and chain tips return [`NodeStartError::StorePairMismatch`].
-pub async fn build_and_run_node(config: Config, runtime: &Handle) -> Result<NodeRunning, NodeStartError> {
-    await_readiness(launch_node(config, runtime)?, runtime).await
+pub async fn build_and_run_node(config: impl Borrow<Config>, runtime: &Handle) -> Result<NodeRunning, NodeStartError> {
+    await_readiness(launch_node(config.borrow(), runtime)?, runtime).await
 }
 
-fn launch_node(config: Config, runtime: &Handle) -> Result<NodeRunning, NodeStartError> {
+fn launch_node(config: &Config, runtime: &Handle) -> Result<NodeRunning, NodeStartError> {
     let listen_address = config
         .listen_address()
         .map_err(|error| NodeStartError::InvalidConfiguration { reason: format!("{error:#}") })?;
@@ -256,7 +261,7 @@ fn launch_node(config: Config, runtime: &Handle) -> Result<NodeRunning, NodeStar
         .with_global_epoch_offset(config.compute_global_clock_offset());
     stage_builder.resources().put::<ResolverResource>(resolver);
 
-    let (node_stages, pool) = build_node(&config, config.global_parameters(), meter, &mut stage_builder)?;
+    let (node_stages, pool) = build_node(config, config.global_parameters(), meter, &mut stage_builder)?;
     let lifecycle = stage_builder.resources().take::<NodeLifecycle>()?;
     let sender = stage_builder.input(node_stages.mempool_stage());
     let tokio_running = stage_builder.run(runtime.clone());
@@ -434,7 +439,7 @@ pub fn build_node(
         .listen_address()
         .map_err(|error| NodeStartError::InvalidConfiguration { reason: format!("{error:#}") })?;
     // NOTE: Open the chain store first so incompatible DB versions fail before the slower ledger open.
-    let chain_store = make_chain_store(config)?;
+    let (chain_store, historical_progress) = make_chain_store(config)?;
 
     // Make the ledger state and get its tip
     let (state, pool_summaries) = make_state(
@@ -445,6 +450,9 @@ pub fn build_node(
     )?;
     let ledger_tip = state.tip().into_owned();
     amaru_observability::info!(node::build::LEDGER_OPENED, tip = ledger_tip);
+    if let Some(historical_tip) = historical_progress {
+        check_historical_backfill(chain_store.as_ref(), ledger_tip, historical_tip)?;
+    }
 
     let protocol_version = state.protocol_version();
 
@@ -628,16 +636,36 @@ fn collect_static_peers(config: &Config) -> BTreeSet<PeerCandidate> {
     parsed.into_iter().collect()
 }
 
-/// This function migrates the database if necessary
-fn make_chain_store(config: &Config) -> anyhow::Result<Arc<dyn ChainStore>> {
-    let chain_store: Arc<dyn ChainStore> = match config.chain_store {
-        StoreType::InMem(ref chain_store) => chain_store.clone(),
+/// Open the chain store, migrating if requested, and read the historical import progress.
+fn make_chain_store(config: &Config) -> anyhow::Result<(Arc<dyn ChainStore>, Option<NetworkPoint>)> {
+    match config.chain_store {
+        StoreType::InMem(ref chain_store) => Ok((chain_store.clone(), None)),
         StoreType::RocksDb(ref rocks_db_config) => {
-            Arc::new(open_chain_store(rocks_db_config, config.migrate_chain_db)?)
+            let chain_store = open_chain_store(rocks_db_config, config.migrate_chain_db)?;
+            let historical_progress = chain_store.historical_import_progress()?;
+            Ok((Arc::new(chain_store), historical_progress))
         }
-    };
+    }
+}
 
-    Ok(chain_store)
+fn check_historical_backfill(
+    chain_store: &dyn ChainStore,
+    ledger_tip: Point,
+    historical_tip: NetworkPoint,
+) -> Result<(), NodeStartError> {
+    // Once the node has started, the first best-chain point records the original handoff.
+    let bootstrap_point = chain_store.next_best_chain(&Point::Origin).unwrap_or(ledger_tip);
+    if historical_tip != NetworkPoint::Origin && bootstrap_point.to_network_point() == historical_tip {
+        return Ok(());
+    }
+    let recovery = if bootstrap_point == Point::Origin
+        || matches!(historical_tip, NetworkPoint::Specific(slot, _) if slot >= bootstrap_point.slot_or_default())
+    {
+        "Rebootstrap with `amaru node bootstrap --historical-blocks` using fresh database paths."
+    } else {
+        "Rerun `amaru node bootstrap --historical-blocks` with the same network and database paths."
+    };
+    Err(NodeStartError::IncompleteHistoricalBackfill { historical_tip, bootstrap_point, recovery })
 }
 
 pub(crate) fn open_chain_store(config: &RocksDbConfig, migrate: bool) -> Result<RocksDBStore, NodeStartError> {
@@ -807,7 +835,7 @@ mod tests {
         let test_config = lifecycle_test_config(NetworkName::Preprod, "127.0.0.1:0".parse()?)?;
         let config = test_config.make_node_configuration()?;
         let ledger_config = config.ledger_config.ledger_store.clone();
-        let running = launch_node(config, &Handle::current())?;
+        let running = launch_node(&config, &Handle::current())?;
         running.request_abort();
         let error = timeout(Duration::from_secs(15), await_readiness(running, &Handle::current()))
             .await?

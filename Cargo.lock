@@ -442,9 +442,15 @@ dependencies = [
  "amaru-progress-bar",
  "anyhow",
  "async-trait",
+ "itertools 0.15.0",
  "mithril-client",
+ "reqwest",
+ "sha2 0.11.0",
+ "tar",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "zstd",
 ]
 
 [[package]]
