@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use amaru_kernel::{EraName, NetworkPoint, Peer, Point};
+use std::sync::Arc;
+
+use amaru_kernel::{EraHistory, Header, IsHeader, NetworkPoint, Peer, Point};
 use amaru_observability::{CarriedHeader, Instrument, TraceContext, debug_span, info};
 use amaru_ouroboros::{ConnectionId, RemoteProtocol};
 use amaru_ouroboros_traits::{FindAncestorOnBestChainResult, NextBestChainHeader};
@@ -52,6 +54,7 @@ pub struct ChainSyncResponder {
     upstream: Point,
     peer: Peer,
     pointer: Point,
+    era_history: Arc<EraHistory>,
     conn_id: ConnectionId,
     muxer: StageRef<MuxMessage>,
     /// Remote chainsync bit to record once the reply is on the mux. `Some(false)` is MsgDone.
@@ -66,10 +69,20 @@ impl ChainSyncResponder {
         peer: Peer,
         conn_id: ConnectionId,
         muxer: StageRef<MuxMessage>,
+        era_history: Arc<EraHistory>,
     ) -> (ResponderState, Self) {
         (
             ResponderState::Idle { send_rollback: false },
-            Self { upstream, peer, pointer: Point::Origin, conn_id, muxer, note_remote_active: None, notify: None },
+            Self {
+                upstream,
+                peer,
+                pointer: Point::Origin,
+                era_history,
+                conn_id,
+                muxer,
+                note_remote_active: None,
+                notify: None,
+            },
         )
     }
 }
@@ -92,7 +105,8 @@ impl StageState<ResponderState, Responder> for ChainSyncResponder {
                     peer = &self.peer,
                 );
                 self.upstream = tip;
-                let action = next_header(*proto, &mut self.pointer, &Store::new(eff.clone()), self.upstream)
+                let action = self
+                    .next_header(*proto, &Store::new(eff.clone()))
                     .instrument(span.into())
                     .await
                     .context("failed to get next header")?;
@@ -122,7 +136,8 @@ impl StageState<ResponderState, Responder> for ChainSyncResponder {
                     Ok((Some(action), self))
                 }
                 ResponderResult::RequestNext => {
-                    let action = next_header(*proto, &mut self.pointer, &Store::new(eff.clone()), self.upstream)
+                    let action = self
+                        .next_header(*proto, &Store::new(eff.clone()))
                         .await
                         .context("failed to get next header")?;
                     self.note_remote_active = Some(true);
@@ -154,32 +169,31 @@ impl StageState<ResponderState, Responder> for ChainSyncResponder {
     }
 }
 
-async fn next_header(
-    state: ResponderState,
-    pointer: &mut Point,
-    store: &Store,
-    tip: Point,
-) -> anyhow::Result<Option<ResponderAction>> {
-    match state {
-        ResponderState::CanAwait { send_rollback: true } => {
-            return Ok(Some(ResponderAction::RollBackward(*pointer, tip)));
+impl ChainSyncResponder {
+    async fn next_header(&mut self, state: ResponderState, store: &Store) -> anyhow::Result<Option<ResponderAction>> {
+        let tip = self.upstream;
+        match state {
+            ResponderState::CanAwait { send_rollback: true } => {
+                return Ok(Some(ResponderAction::RollBackward(self.pointer, tip)));
+            }
+            ResponderState::MustReply | ResponderState::CanAwait { .. } => {}
+            ResponderState::Idle { .. } | ResponderState::Intersect | ResponderState::Done => {
+                return Ok(None);
+            }
+        };
+        if self.pointer == tip {
+            return Ok((matches!(state, ResponderState::CanAwait { .. })).then_some(ResponderAction::AwaitReply));
         }
-        ResponderState::MustReply | ResponderState::CanAwait { .. } => {}
-        ResponderState::Idle { .. } | ResponderState::Intersect | ResponderState::Done => {
-            return Ok(None);
-        }
-    };
-    if *pointer == tip {
-        return Ok((matches!(state, ResponderState::CanAwait { .. })).then_some(ResponderAction::AwaitReply));
-    }
 
-    match store.next_best_chain_header(pointer).await? {
-        NextBestChainHeader::NeedRollback => next_header_rollback(pointer, store, tip).await,
-        NextBestChainHeader::AtTip => Ok(None),
-        NextBestChainHeader::MissingHeader { point } => Err(anyhow!("missing header for point {point}")),
-        NextBestChainHeader::RollForward { point, header } => {
-            *pointer = point;
-            Ok(Some(ResponderAction::RollForward(HeaderContent::new(&header, EraName::Conway), tip)))
+        match store.next_best_chain_header(&self.pointer).await? {
+            NextBestChainHeader::NeedRollback => next_header_rollback(&mut self.pointer, store, tip).await,
+            NextBestChainHeader::AtTip => Ok(None),
+            NextBestChainHeader::MissingHeader { point } => Err(anyhow!("missing header for point {point}")),
+            NextBestChainHeader::RollForward { point, header } => {
+                let action = ResponderAction::roll_forward(&header, tip, &self.era_history)?;
+                self.pointer = point;
+                Ok(Some(action))
+            }
         }
     }
 }
@@ -216,6 +230,13 @@ pub enum ResponderAction {
     AwaitReply,
     RollForward(HeaderContent, Point),
     RollBackward(Point, Point),
+}
+
+impl ResponderAction {
+    fn roll_forward(header: &Header, tip: Point, era_history: &EraHistory) -> anyhow::Result<Self> {
+        let era = era_history.slot_to_era_tag(header.slot())?;
+        Ok(Self::RollForward(HeaderContent::new(header, era), tip))
+    }
 }
 
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -309,8 +330,30 @@ impl ProtocolState<Responder> for ResponderState {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use amaru_kernel::{Epoch, EraBound, EraName, Slot, make_header};
+
     use super::*;
     use crate::protocol::ProtoSpec;
+
+    #[test]
+    fn roll_forward_uses_the_header_slot_across_the_dijkstra_boundary() {
+        let boundary = EraBound { time: Duration::from_secs(86400), slot: Slot::new(86400), epoch: Epoch::new(1) };
+        let mut conway = EraHistory::default().current_era_summary().clone();
+        let mut dijkstra = conway.clone();
+        conway.end = Some(boundary.clone());
+        dijkstra.start = boundary;
+        dijkstra.params.era_name = EraName::Dijkstra;
+        let history = EraHistory::new(&[conway, dijkstra], Slot::new(25920));
+        let tip = make_header(3, 86401, None).point();
+
+        for (slot, era) in [(86399, EraName::Conway), (86400, EraName::Dijkstra)] {
+            let header = make_header(1, slot, None);
+            let action = ResponderAction::roll_forward(&header, tip, &history).unwrap();
+            assert_eq!(action, ResponderAction::RollForward(HeaderContent::new(&header, era), tip));
+        }
+    }
 
     #[expect(clippy::wildcard_enum_match_arm)]
     #[test]

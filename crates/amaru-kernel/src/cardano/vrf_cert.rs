@@ -16,9 +16,9 @@ use crate::{Bytes, cardano::fixed_bytes::FixedBytes, cbor};
 
 pub const VRF_PROOF: usize = 80;
 
-/// This data type requires an [EncodingContext](crate::cbor::HasEncodingContext):
-/// - To encode data given a protocol version: as the VRF output and proof in a forged header.
-/// - To encode data stored in the database: as part of a header in the chain store.
+/// Size of the output of a VRF certificate.
+pub const VRF_OUTPUT: usize = 64;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, cbor::Encode)]
 #[cbor(context_bound = "crate::cbor::HasEncodingContext")]
 pub struct VrfCert {
@@ -28,16 +28,20 @@ pub struct VrfCert {
     pub proof: FixedBytes<VRF_PROOF>,
 }
 
-/// Unlike most records, the ledger reads this one with `enforceSize`, which asks for the array
-/// length outright. An indefinite-length encoding is rejected at every protocol version.
-///
-/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
-/// - To decode data given a protocol version: as the VRF output and proof in a peer's header.
-/// - To decode data stored in the database: as part of a header in the chain store.
+/// Up to protocol version 11 the ledger reads this record with `enforceSize`, which asks for the array
+/// length outright, so an indefinite-length encoding is rejected. From protocol version 12 both forms
+/// are accepted.
 impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for VrfCert {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        cbor::heterogeneous_array_definite(d, 2, |d| {
-            Ok(Self { output: d.decode_with(ctx)?, proof: d.decode_with(ctx)? })
+        cbor::heterogeneous_array_v12(d, ctx, 2, |d, ctx| {
+            let output: Bytes = d.decode_with(ctx)?;
+            if ctx.requires_fixed_vrf_output() && output.len() != VRF_OUTPUT {
+                return Err(cbor::decode::Error::message(format!(
+                    "the output of a VRF certificate must have {VRF_OUTPUT} bytes, not {}",
+                    output.len()
+                )));
+            }
+            Ok(Self { output, proof: d.decode_with(ctx)? })
         })
     }
 }
@@ -52,14 +56,58 @@ mod tests {
         protocol_version::{PROTOCOL_VERSION_10, PROTOCOL_VERSION_12},
     };
 
-    /// `[h'00', h'00..00']`, the shortest well-formed certificate.
+    /// Before protocol version 12 the ledger reads this record with `enforceSize`, which asks for the
+    /// array length outright, so indefinite-length encodings are rejected. Any extra element is rejected
+    /// at every version.
+    #[test_case(PROTOCOL_VERSION_10, definite()   => matches Ok(_)  ; "definite before v12")]
+    #[test_case(PROTOCOL_VERSION_12, definite()   => matches Ok(_)  ; "definite from v12")]
+    #[test_case(PROTOCOL_VERSION_10, indefinite() => matches Err(_) ; "indefinite before v12")]
+    #[test_case(PROTOCOL_VERSION_12, indefinite() => matches Ok(_)  ; "indefinite from v12")]
+    #[test_case(PROTOCOL_VERSION_10, too_long()   => matches Err(_) ; "three elements")]
+    fn decode_requires_a_definite_two_element_array(
+        version: crate::ProtocolVersion,
+        bytes: Vec<u8>,
+    ) -> Result<VrfCert, cbor::decode::Error> {
+        bytes.decode_versioned_no_leftovers(&version)
+    }
+
+    /// Starting from v12 the output of the certificate must be exactly 64 bytes.
+    #[test_case(PROTOCOL_VERSION_10, certificate(63) => matches Ok(_)  ; "63 bytes before v12")]
+    #[test_case(PROTOCOL_VERSION_10, certificate(65) => matches Ok(_)  ; "65 bytes before v12")]
+    #[test_case(PROTOCOL_VERSION_12, certificate(63) => matches Err(_) ; "63 bytes from v12")]
+    #[test_case(PROTOCOL_VERSION_12, certificate(65) => matches Err(_) ; "65 bytes from v12")]
+    #[test_case(PROTOCOL_VERSION_12, certificate(0)  => matches Err(_) ; "no bytes from v12")]
+    fn the_output_has_64_bytes_from_protocol_version_12(
+        version: crate::ProtocolVersion,
+        bytes: Vec<u8>,
+    ) -> Result<VrfCert, cbor::decode::Error> {
+        bytes.decode_versioned_no_leftovers(&version)
+    }
+
+    // HELPERS
+
+    /// `[h'00..00', h'00..00']`, a well-formed certificate.
     fn definite() -> Vec<u8> {
-        [vec![0x82, 0x41, 0x00, 0x58, VRF_PROOF as u8], vec![0x00; VRF_PROOF]].concat()
+        certificate(VRF_OUTPUT)
+    }
+
+    /// A definite-length certificate with an output of `output_size` bytes.
+    fn certificate(output_size: usize) -> Vec<u8> {
+        [
+            vec![0x82, 0x58, output_size as u8],
+            vec![0x00; output_size],
+            vec![0x58, VRF_PROOF as u8],
+            vec![0x00; VRF_PROOF],
+        ]
+        .concat()
     }
 
     /// The same two elements in an indefinite-length array.
     fn indefinite() -> Vec<u8> {
-        [vec![0x9f, 0x41, 0x00, 0x58, VRF_PROOF as u8], vec![0x00; VRF_PROOF], vec![0xff]].concat()
+        let mut bytes = definite();
+        bytes[0] = 0x9f;
+        bytes.push(0xff);
+        bytes
     }
 
     /// A third element appended to the definite form.
@@ -68,20 +116,5 @@ mod tests {
         bytes[0] = 0x83;
         bytes.push(0x00);
         bytes
-    }
-
-    /// The ledger reads this record with `enforceSize`, which asks for the array length outright,
-    /// so indefinite-length encodings are rejected at every protocol version, as is any extra
-    /// element.
-    #[test_case(PROTOCOL_VERSION_10, definite()   => matches Ok(_)  ; "definite before v12")]
-    #[test_case(PROTOCOL_VERSION_12, definite()   => matches Ok(_)  ; "definite from v12")]
-    #[test_case(PROTOCOL_VERSION_10, indefinite() => matches Err(_) ; "indefinite before v12")]
-    #[test_case(PROTOCOL_VERSION_12, indefinite() => matches Err(_) ; "indefinite from v12")]
-    #[test_case(PROTOCOL_VERSION_10, too_long()   => matches Err(_) ; "three elements")]
-    fn decode_requires_a_definite_two_element_array(
-        version: crate::ProtocolVersion,
-        bytes: Vec<u8>,
-    ) -> Result<VrfCert, cbor::decode::Error> {
-        bytes.decode_versioned_no_leftovers(&version)
     }
 }

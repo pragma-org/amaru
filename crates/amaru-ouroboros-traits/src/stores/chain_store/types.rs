@@ -112,7 +112,7 @@ pub fn block_addressed_by(block: RawBlock, hash: &HeaderHash) -> RawBlock {
             "chain-store integrity failure: block stored at key {hash} has header hash {actual}; the database is corrupt and Amaru cannot continue"
         );
     }
-    let expected_body = header.body().block_body_hash;
+    let expected_body = header.block_body_hash();
     let actual_body = match block.decode().map(|blk| blk.body_hash()) {
         Ok(body_hash) => body_hash,
         Err(error) => panic!(

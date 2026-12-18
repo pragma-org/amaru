@@ -18,7 +18,7 @@ use std::sync::{
 };
 
 use amaru_kernel::{
-    EraName, MempoolTransaction, NonEmptyVec, Transaction, VerificationKeyWitness, WitnessSet, cbor::WithSize,
+    EraName, MempoolTransaction, Transaction, VerificationKeyWitness, WitnessSet, WitnessVec, cbor::WithSize,
 };
 use amaru_ledger::state::volatile::VolatileFragment;
 use amaru_mempool::InMemoryMempool;
@@ -211,7 +211,12 @@ fn an_invalid_transaction_does_not_reject_the_same_body_with_other_witnesses() {
         rt: crate::stages::test_utils::test_runtime(),
         mempool: mempool.clone(),
         validator: Arc::new(|tx: Transaction, _fragments: Arc<Vec<VolatileFragment>>| {
-            let signature = tx.witnesses.verification_key_witness.as_ref().map(|witnesses| witnesses.first().signature);
+            let signature = tx
+                .witnesses
+                .verification_key_witness
+                .as_ref()
+                .and_then(|witnesses| witnesses.first())
+                .map(|witness| witness.signature);
             if signature == Some([0xAA; 64].into()) {
                 Err(anyhow::anyhow!("invalid witness").into())
             } else {
@@ -242,7 +247,7 @@ fn new_tip_reports_transactions_included_in_the_adopted_block() {
     // The mempool holds the transaction carried by the adopted block (identified by its body
     // alone) and an unrelated one, both invalidated by the new tip.
     let included_tx: MempoolTransaction = Transaction {
-        body: block.transaction_bodies[0].clone(),
+        body: block.transaction_bodies().next().unwrap().clone(),
         witnesses: Default::default(),
         is_expected_valid: true,
         auxiliary_data: None,
@@ -298,7 +303,7 @@ fn create_transaction_with_signature(input_index: u16, signature: u8) -> Mempool
     let mut tx: Transaction = create_transaction(input_index).transaction().clone();
     let witness = VerificationKeyWitness { verification_key: [0; 32].into(), signature: [signature; 64].into() };
     tx.witnesses = WithSize::new(
-        WitnessSet { verification_key_witness: Some(NonEmptyVec::singleton(witness)), ..WitnessSet::default() },
+        WitnessSet { verification_key_witness: Some(WitnessVec::singleton(witness)), ..WitnessSet::default() },
         1,
     );
     tx.in_era(EraName::Conway)

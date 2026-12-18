@@ -31,6 +31,31 @@ pub struct Transaction {
 }
 
 impl Transaction {
+    pub fn new(
+        body: TransactionBody,
+        witnesses: WithSize<WitnessSet>,
+        is_expected_valid: bool,
+        auxiliary_data: Option<AuxiliaryData>,
+    ) -> Self {
+        Self { body, witnesses, is_expected_valid, auxiliary_data }
+    }
+
+    pub fn body(&self) -> &TransactionBody {
+        &self.body
+    }
+
+    pub fn witnesses(&self) -> WithSize<&WitnessSet> {
+        self.witnesses.as_ref()
+    }
+
+    pub fn auxiliary_data(&self) -> Option<&AuxiliaryData> {
+        self.auxiliary_data.as_ref()
+    }
+
+    pub fn is_expected_valid(&self) -> bool {
+        self.is_expected_valid
+    }
+
     #[expect(clippy::len_without_is_empty)]
     pub fn len(&self) -> u64 {
         TransactionRef {
@@ -40,6 +65,55 @@ impl Transaction {
             is_expected_valid: self.is_expected_valid,
         }
         .len()
+    }
+}
+
+/// A transaction as it appears in a Dijkstra block: `[body, witnesses, auxiliary_data / nil, is_valid]`.
+///
+/// The block producer sets the trailing `is_valid` flag, which is why it comes after the fields supplied by the
+/// transaction author. [`Transaction`] keeps the order used for submitted transactions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockTransaction(pub Transaction);
+
+impl cbor::Encode<ProtocolVersion> for BlockTransaction {
+    fn encode<W: cbor::encode::Write>(
+        &self,
+        e: &mut cbor::Encoder<W>,
+        ctx: &mut ProtocolVersion,
+    ) -> Result<(), cbor::encode::Error<W::Error>> {
+        encode_block_transaction(&self.0, e, ctx)
+    }
+}
+
+/// Write a transaction in the layout of a Dijkstra block, without taking ownership of it.
+pub(crate) fn encode_block_transaction<W: cbor::encode::Write>(
+    transaction: &Transaction,
+    e: &mut cbor::Encoder<W>,
+    ctx: &mut ProtocolVersion,
+) -> Result<(), cbor::encode::Error<W::Error>> {
+    let Transaction { body, witnesses, is_expected_valid, auxiliary_data } = transaction;
+    e.array(4)?;
+    e.encode(body)?;
+    e.encode_versioned(witnesses, ctx)?;
+    match auxiliary_data {
+        Some(auxiliary_data) => e.encode(auxiliary_data)?,
+        None => e.null()?,
+    };
+    e.bool(*is_expected_valid)?;
+    Ok(())
+}
+
+impl<'d> cbor::decode::Decode<'d, ProtocolVersion> for BlockTransaction {
+    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
+        cbor::heterogeneous_array(d, |d, assert_len| {
+            assert_len(4)?;
+            Ok(Self(Transaction {
+                body: d.decode_versioned(ctx)?,
+                witnesses: d.decode_versioned(ctx)?,
+                auxiliary_data: d.decode_versioned(ctx)?,
+                is_expected_valid: d.decode_versioned(ctx)?,
+            }))
+        })
     }
 }
 

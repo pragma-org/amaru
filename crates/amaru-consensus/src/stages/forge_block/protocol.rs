@@ -412,7 +412,7 @@ async fn handle_due_lead(state: &mut ForgeData, idle: Idle, lead: DueLead, eff: 
                 step = "take_transactions",
                 error = error.to_string()
             );
-            BlockBodyParts::empty()
+            BlockBodyParts::empty(state.protocol_version)
         }
     };
     let session = session.finish().receive(&Forge, eff.clone());

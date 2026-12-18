@@ -65,6 +65,24 @@ pub trait HasDecodingContext {
         context.is_versioned_and_before(PROTOCOL_VERSION_12) || context.is_storage()
     }
 
+    fn allows_dijkstra_parameters(&self) -> bool {
+        let context = self.decoding_context();
+        context.is_versioned_and_at_least(PROTOCOL_VERSION_12) || context.is_storage()
+    }
+
+    fn allows_major_version_13(&self) -> bool {
+        let context = self.decoding_context();
+        context.is_versioned_and_at_least(PROTOCOL_VERSION_12) || context.is_storage()
+    }
+
+    fn requires_bounded_rationals(&self) -> bool {
+        self.decoding_context().is_versioned_and_at_least(PROTOCOL_VERSION_12)
+    }
+
+    fn requires_fixed_vrf_output(&self) -> bool {
+        self.decoding_context().is_versioned_and_at_least(PROTOCOL_VERSION_12)
+    }
+
     fn requires_redeemer_map(&self) -> bool {
         self.decoding_context().is_versioned_and_at_least(PROTOCOL_VERSION_12)
     }

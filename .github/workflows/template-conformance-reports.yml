@@ -33,8 +33,8 @@ jobs:
 
       - uses: ./.github/actions/fetch-cbor-dataset
 
-      - name: Check transaction body encoding without test utilities
-        run: cargo test --locked -p amaru-kernel --test transaction_body_encoding
+      - name: Check witness encoding without test utilities
+        run: cargo test --locked -p amaru-kernel --test witness_encoding
 
       - name: Run the decoding conformance suite
         id: cbor

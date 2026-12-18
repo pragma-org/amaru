@@ -1,0 +1,5 @@
+kind: Changed
+body: Use the block structure defined in CIP-176 starting from protocol version 12.
+time: 2026-12-11T09:59:57.579904+01:00
+custom:
+  Area: amaru-kernel

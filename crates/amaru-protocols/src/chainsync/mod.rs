@@ -42,7 +42,9 @@ pub fn register_deserializers() -> amaru_pure_stage::DeserializerGuards {
 pub use register::{register_chainsync_initiator, register_chainsync_responder};
 
 mod register {
-    use amaru_kernel::{Peer, Point};
+    use std::sync::Arc;
+
+    use amaru_kernel::{EraHistory, Peer, Point};
     use amaru_ouroboros::ConnectionId;
     use amaru_pure_stage::{Effects, StageRef};
 
@@ -76,18 +78,20 @@ mod register {
         chainsync.contramap(Inputs::Local)
     }
 
+    #[expect(clippy::too_many_arguments)]
     pub async fn register_chainsync_responder<M: amaru_pure_stage::SendData>(
         muxer: &StageRef<MuxMessage>,
         upstream: Point,
         peer: Peer,
         conn_id: ConnectionId,
+        era_history: Arc<EraHistory>,
         eff: &Effects<M>,
         tombstone: M,
         notify: StageRef<crate::connection::ConnectionMessage>,
     ) -> StageRef<ResponderMessage> {
         let chainsync = eff.stage("chainsync-responder", responder()).await;
         let chainsync = eff.supervise(chainsync, tombstone);
-        let (state, mut stage) = ChainSyncResponder::new(upstream, peer, conn_id, muxer.clone());
+        let (state, mut stage) = ChainSyncResponder::new(upstream, peer, conn_id, muxer.clone(), era_history);
         stage.notify = Some(notify);
         let chainsync = eff.wire_up(chainsync, (state, stage)).await;
         eff.send(
@@ -182,6 +186,7 @@ mod mailbox {
                 Point::Origin,
                 Peer::for_test(1),
                 ConnectionId::initial(),
+                Default::default(),
                 &eff,
                 ConnectionMessage::Disconnect,
                 StageRef::blackhole(),

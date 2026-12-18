@@ -47,8 +47,8 @@ pub struct NetworkBlock {
 impl NetworkBlock {
     #[cfg(any(test, feature = "test-utils"))]
     pub fn new(era_history: &EraHistory, block: &Block) -> Result<Self, EraHistoryError> {
-        let era_tag = era_history.slot_to_era_tag(block.header.slot())?;
-        Ok(NetworkBlock { era_tag, encoded_block: block.encode_versioned(&block.header.body().protocol_version) })
+        let era_tag = era_history.slot_to_era_tag(block.header().slot())?;
+        Ok(NetworkBlock { era_tag, encoded_block: block.encode_versioned(&block.header().body().protocol_version()) })
     }
 
     /// A network block whose block term is already encoded.
@@ -131,8 +131,13 @@ impl<'a> BlockDecoder<'a> {
     }
 
     pub(super) fn decode_header(mut self) -> Result<Header, cbor::decode::Error> {
+        let fields = if self.version >= crate::protocol_version::PROTOCOL_VERSION_12 {
+            crate::DijkstraBlock::CBOR_FIELD_COUNT
+        } else {
+            crate::ConwayBlock::CBOR_FIELD_COUNT
+        };
         if let Some(len) = self.decoder.array()?
-            && len != Block::CBOR_FIELD_COUNT
+            && len != fields
         {
             return Err(cbor::decode::Error::message(format!("invalid block array length: {len}")));
         }

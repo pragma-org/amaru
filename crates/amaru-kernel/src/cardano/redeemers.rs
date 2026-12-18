@@ -82,7 +82,7 @@ impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for Redeemers {
                         "redeemers map length must not be written on 8 bytes",
                     ));
                 }
-                let redeemers: BTreeMap<RedeemerKey, RedeemerValue> = d.decode_with(ctx)?;
+                let redeemers = decode_redeemers_map(d, ctx)?;
                 if redeemers.is_empty() {
                     return Err(minicbor::decode::Error::message("expected redeemers map to be non-empty"));
                 }
@@ -93,6 +93,24 @@ impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for Redeemers {
 
         Ok(Self { original_bytes: Bytes::from(bytes.to_vec()), inner })
     }
+}
+
+fn decode_redeemers_map<C: cbor::HasDecodingContext>(
+    d: &mut cbor::Decoder<'_>,
+    ctx: &mut C,
+) -> Result<BTreeMap<RedeemerKey, RedeemerValue>, cbor::decode::Error> {
+    if !ctx.requires_redeemer_map() {
+        return d.decode_with(ctx);
+    }
+    let mut redeemers = BTreeMap::new();
+    let position = d.position();
+    for entry in d.map_iter_with::<C, RedeemerKey, RedeemerValue>(ctx)? {
+        let (key, value) = entry?;
+        if redeemers.insert(key, value).is_some() {
+            return Err(cbor::decode::Error::message("found a repeated key in the redeemers map").at(position));
+        }
+    }
+    Ok(redeemers)
 }
 
 impl Redeemers {
@@ -209,6 +227,19 @@ mod tests {
     fn rejects_empty_redeemers(bytes: &[u8]) {
         let version = PROTOCOL_VERSION_10;
         assert!(bytes.decode_versioned_no_leftovers::<Redeemers>(&version).is_err());
+    }
+
+    /// The same key twice in a map, with different data: `{[0, 0] => [0, [0, 0]], [0, 0] => [1, [0, 0]]}`.
+    const MAP_WITH_A_REPEATED_KEY: &[u8] =
+        &[0xa2, 0x82, 0x00, 0x00, 0x82, 0x00, 0x82, 0x00, 0x00, 0x82, 0x00, 0x00, 0x82, 0x01, 0x82, 0x00, 0x00];
+
+    /// Before protocol version 12 the last value of a repeated key wins. From then on a repeated key is refused.
+    #[test_case(PROTOCOL_VERSION_10 => matches Ok(_)  ; "a repeated key before v12")]
+    #[test_case(PROTOCOL_VERSION_12 => matches Err(_) ; "a repeated key from v12")]
+    fn repeated_keys_are_refused_from_version_12(
+        version: crate::ProtocolVersion,
+    ) -> Result<Redeemers, cbor::decode::Error> {
+        MAP_WITH_A_REPEATED_KEY.decode_versioned_no_leftovers(&version)
     }
 
     /// One redeemer `[tag, index, data, ex_units]`, in the list form.

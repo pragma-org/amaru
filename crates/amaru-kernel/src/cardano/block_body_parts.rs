@@ -18,10 +18,10 @@ use crate::{
     size::BLOCK_BODY,
 };
 
-/// The block body as the four CBOR items the header commits to, encoded once.
+/// The block body as the CBOR items the header commits to, encoded once.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BlockBodyParts {
-    pub(crate) encoded: [Vec<u8>; 4],
+    pub(crate) encoded: Vec<Vec<u8>>,
     pub(crate) commitment: BlockBodyCommitment,
 }
 
@@ -49,11 +49,17 @@ impl BlockBodyParts {
     /// Four indefinite-length containers, each with a start and a break byte.
     pub(crate) const EMPTY_SIZE: u32 = 8;
 
-    pub(crate) fn new(encoded: [Vec<u8>; 4]) -> Result<Self, BlockBodyBuilderError> {
+    pub(crate) fn conway(encoded: [Vec<u8>; 4]) -> Result<Self, BlockBodyBuilderError> {
         let size = u32::try_from(encoded.iter().map(Vec::len).sum::<usize>())
             .map_err(|_| BlockBodyBuilderError::SizeOverflow)?;
         let hash = hash_body_cbor(encoded.each_ref().map(Vec::as_slice));
-        Ok(Self { encoded, commitment: BlockBodyCommitment { hash, size } })
+        Ok(Self { encoded: encoded.into(), commitment: BlockBodyCommitment { hash, size } })
+    }
+
+    pub(crate) fn dijkstra(body: Vec<u8>) -> Result<Self, BlockBodyBuilderError> {
+        let size = u32::try_from(body.len()).map_err(|_| BlockBodyBuilderError::SizeOverflow)?;
+        let hash = Hasher::<{ 8 * BLOCK_BODY }>::hash(&body);
+        Ok(Self { encoded: vec![body], commitment: BlockBodyCommitment { hash, size } })
     }
 
     pub fn commitment(&self) -> BlockBodyCommitment {
@@ -61,24 +67,28 @@ impl BlockBodyParts {
     }
 
     /// Return the encoded body containing no transactions.
-    pub fn empty() -> Self {
+    pub fn empty(version: crate::ProtocolVersion) -> Self {
+        if version >= crate::protocol_version::PROTOCOL_VERSION_12 {
+            return Self::dijkstra(vec![0x83, 0x9f, 0xff, 0xf6, 0xf6])
+                .unwrap_or_else(|_| unreachable!("a five-byte empty block body fits in a u32"));
+        }
         let array = [0x9f, 0xff];
         let map = [0xbf, 0xff];
-        Self::new([array.to_vec(), array.to_vec(), map.to_vec(), array.to_vec()])
+        Self::conway([array.to_vec(), array.to_vec(), map.to_vec(), array.to_vec()])
             .unwrap_or_else(|_| unreachable!("an eight-byte empty block body fits in a u32"))
     }
 
     /// Assemble a network block only when its header commits to these exact body parts.
     pub fn try_into_block(&self, header: &Header, era_history: &EraHistory) -> Result<RawBlock, BlockBodyPartsError> {
         let commitment = self.commitment();
-        if header.body().block_body_hash != commitment.hash || header.body().block_body_size != commitment.size {
+        if header.block_body_hash() != commitment.hash || header.block_body_size() != commitment.size {
             return Err(BlockBodyPartsError::CommitmentMismatch);
         }
 
-        let era_tag = era_history.slot_to_era_tag(Slot::from(header.body().slot))?;
-        let header_bytes = header.encode_versioned(&header.body().protocol_version);
+        let era_tag = era_history.slot_to_era_tag(Slot::from(header.body().slot()))?;
+        let header_bytes = header.encode_versioned(&header.body().protocol_version());
         let mut out = Vec::with_capacity(3 + header_bytes.len() + commitment.size as usize);
-        out.extend_from_slice(&[0x82, u8::from(era_tag), 0x85]);
+        out.extend_from_slice(&[0x82, u8::from(era_tag), if self.encoded.len() == 1 { 0x82 } else { 0x85 }]);
         out.extend_from_slice(&header_bytes);
         for part in &self.encoded {
             out.extend_from_slice(part);

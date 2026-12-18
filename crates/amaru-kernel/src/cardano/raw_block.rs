@@ -112,7 +112,7 @@ mod tests {
         let raw = RawBlock::from(CONWAY_BLOCK.as_slice());
         let block = NETWORK_BLOCK.decode_block().unwrap();
         assert_eq!(raw.decode().unwrap(), block);
-        assert_eq!(raw.decode_header().unwrap(), block.header);
+        assert_eq!(&raw.decode_header().unwrap(), block.header());
     }
 
     #[test]

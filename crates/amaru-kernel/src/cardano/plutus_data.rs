@@ -429,7 +429,14 @@ impl<'b> cbor::Decode<'b, ProtocolVersion> for PlutusDataSet {
             return Err(cbor::decode::Error::message("invalid datum set header length"));
         };
         slot.copy_from_slice(bytes);
-        let inner = d.decode_versioned(version)?;
+        let position = d.position();
+        let inner: NonEmptyVec<MemoizedPlutusData> = d.decode_versioned(version)?;
+        if *version >= crate::protocol_version::PROTOCOL_VERSION_12 {
+            let mut seen = std::collections::BTreeSet::new();
+            if !inner.iter().all(|datum| seen.insert(datum.hash())) {
+                return Err(cbor::decode::Error::message("found duplicate elements in a set of datums").at(position));
+            }
+        }
         Ok(Self { header, header_len, indefinite, inner })
     }
 }
