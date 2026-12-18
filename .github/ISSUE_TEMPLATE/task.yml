@@ -34,7 +34,7 @@ body:
     attributes:
       label: Implementation Goals & Tasks
       description: |
-        Breakdown the bundle of activities required, list impacted scopes/activities and list out all the activities that will be come Pull Requests.
+        Breakdown the bundle of activities required, list impacted scopes/activities and list out all the activities that will become Pull Requests.
     validations:
       required: true
 
