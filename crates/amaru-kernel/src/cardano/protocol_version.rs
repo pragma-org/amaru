@@ -140,7 +140,7 @@ impl<C> cbor::Encode<C> for ProtocolVersion {
     }
 }
 
-impl<'b, C> cbor::Decode<'b, C> for ProtocolVersion {
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for ProtocolVersion {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(2)?;
@@ -183,10 +183,10 @@ impl<C> cbor::Encode<C> for MajorProtocolVersion {
     }
 }
 
-impl<'b, C> cbor::Decode<'b, C> for MajorProtocolVersion {
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for MajorProtocolVersion {
+    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let major = d.u32()?;
-        if major > ProtocolVersion::MAX_MAJOR {
+        if major > ProtocolVersion::MAX_MAJOR + u32::from(ctx.allows_major_version_13()) {
             return Err(cbor::decode::Error::message("invalid protocol version's major: too high"));
         }
         Ok(Self(major))
@@ -215,8 +215,15 @@ mod tests {
     use crate::{BytesExt, ToStoredCbor};
 
     #[test]
+    fn version_13_is_a_valid_proposal_from_dijkstra() {
+        let bytes = ProtocolVersion::new(13, 0).encode_stored_default();
+        assert!(bytes.decode_versioned_no_leftovers::<ProtocolVersion>(&crate::PROTOCOL_VERSION_11).is_err());
+        assert!(bytes.decode_versioned_no_leftovers::<ProtocolVersion>(&PROTOCOL_VERSION_12).is_ok());
+        assert!(bytes.decode_stored_default_no_leftovers::<ProtocolVersion>().is_ok());
+    }
+    #[test]
     fn rejects_major_versions_above_the_supported_limit() {
-        let bytes = ProtocolVersion::new(ProtocolVersion::MAX_MAJOR + 1, 0).encode_stored_default();
+        let bytes = ProtocolVersion::new(ProtocolVersion::MAX_MAJOR + 2, 0).encode_stored_default();
         assert!(bytes.decode_versioned_no_leftovers::<ProtocolVersion>(&PROTOCOL_VERSION_12).is_err());
         assert!(bytes.decode_stored_default_no_leftovers::<ProtocolVersion>().is_err());
     }

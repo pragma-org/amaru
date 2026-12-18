@@ -55,7 +55,11 @@ impl EraName {
 
     /// Only eras supported for block and header decoding have a protocol version here.
     pub const fn supported_protocol_version(self) -> Option<ProtocolVersion> {
-        if matches!(self, EraName::Conway) { Some(PROTOCOL_VERSION_11) } else { None }
+        match self {
+            Self::Conway => Some(PROTOCOL_VERSION_11),
+            Self::Dijkstra => Some(protocol_version::PROTOCOL_VERSION_12),
+            Self::Byron | Self::Shelley | Self::Allegra | Self::Mary | Self::Alonzo | Self::Babbage => None,
+        }
     }
 
     /// Snapshots use the first protocol version of their era, regardless of the active version.

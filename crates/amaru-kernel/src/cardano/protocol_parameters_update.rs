@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::fmt::{self, Write};
+use std::{
+    fmt::{self, Write},
+    num::NonZeroU32,
+};
 
 #[cfg(any(test, feature = "test-utils"))]
 use proptest::{
@@ -22,7 +25,7 @@ use proptest::{
 
 use crate::{
     CostModels, DRepVotingThresholds, ExUnitPrices, ExUnits, Lovelace, MonetaryExpansionRate, PoolVotingThresholds,
-    RationalNumber, TreasuryExpansionRate, cbor,
+    PositiveRationalNumber, RationalNumber, TreasuryExpansionRate, UnitRationalNumber, cbor,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -57,6 +60,52 @@ pub struct ProtocolParamUpdate {
     pub drep_deposit: Option<Lovelace>,
     pub drep_inactivity_period: Option<u32>,
     pub minfee_refscript_cost_per_byte: Option<RationalNumber>,
+    /// Maximum total size of the reference scripts in a block.
+    pub max_ref_script_size_per_block: Option<u32>,
+    /// Maximum total size of the reference scripts in a transaction.
+    pub max_ref_script_size_per_tx: Option<u32>,
+    /// Size in bytes of a step in the cost of reference scripts.
+    pub ref_script_cost_stride: Option<NonZeroU32>,
+    /// Multiplier of the cost of reference scripts, from one step to the next.
+    pub ref_script_cost_multiplier: Option<PositiveRationalNumber>,
+    /// Maximum pledge leverage. A `None` inside means that there is no limit.
+    pub max_pledge_leverage: Option<Option<RationalNumber>>,
+    /// Minimum margin of a pool.
+    pub min_pool_margin: Option<UnitRationalNumber>,
+    /// Leios: length of the announcement period, in milliseconds.
+    pub leios_announcement_period_ms: Option<u32>,
+    /// Leios: length of the vote period, in milliseconds.
+    pub leios_vote_period_ms: Option<u32>,
+    /// Leios: length of the diffusion period, in milliseconds.
+    pub leios_diffusion_period_ms: Option<u32>,
+    /// Leios: size of the voting committee.
+    pub leios_committee_size: Option<u16>,
+    /// Leios: stake threshold for a quorum.
+    pub leios_quorum_stake_threshold: Option<UnitRationalNumber>,
+    /// Leios: maximum size of the references of an endorser block.
+    pub max_endorser_block_references_size: Option<u32>,
+    /// Leios: maximum size of the transactions of an endorser block.
+    pub max_endorser_block_txs_size: Option<u32>,
+    /// Leios: maximum execution units of an endorser block.
+    pub max_endorser_block_ex_units: Option<ExUnits>,
+    /// Leios: maximum size of the reference scripts of an endorser block.
+    pub max_ref_script_size_per_endorser_block: Option<u32>,
+    /// Peras: minimum age of a candidate block, in slots.
+    pub peras_min_candidate_block_age_slots: Option<u32>,
+    /// Peras: healing factor.
+    pub peras_healing_factor: Option<PositiveRationalNumber>,
+    /// Peras: boost of a certificate.
+    pub peras_certificate_boost: Option<u16>,
+    /// Peras: target size of the committee.
+    pub peras_target_committee_size: Option<u16>,
+    /// Peras: bootstrap round. A `None` inside means that there is none.
+    pub peras_bootstrap_round: Option<Option<u32>>,
+    /// Peras: safety margin of the quorum threshold.
+    pub peras_quorum_threshold_safety_margin: Option<UnitRationalNumber>,
+    /// Fee per byte of the multi-asset overhead in reference inputs.
+    pub minfee_ref_input_multiasset_byte_overhead: Option<Lovelace>,
+    /// Fee per byte of the data in reference inputs.
+    pub minfee_ref_input_datum_byte: Option<Lovelace>,
 }
 
 // Keep the sparse map keys in one place for storage encoding and both decoding contexts.
@@ -86,7 +135,7 @@ macro_rules! protocol_parameter_fields {
                     |d| d.u64(),
                     |d, st, k| {
                         match k {
-                            $($key => st.$field = Some(d.decode_with(ctx)?),)+
+                            $($key if k < 34 || ctx.allows_dijkstra_parameters() => st.$field = Some(d.decode_with(ctx)?),)+
                             _ => {
                                 let position = d.position();
                                 let message = format!("unrecognised field key: {k}");
@@ -132,6 +181,29 @@ protocol_parameter_fields! {
     31 => drep_deposit,
     32 => drep_inactivity_period,
     33 => minfee_refscript_cost_per_byte,
+    34 => max_ref_script_size_per_block,
+    35 => max_ref_script_size_per_tx,
+    36 => ref_script_cost_stride,
+    37 => ref_script_cost_multiplier,
+    38 => max_pledge_leverage,
+    39 => min_pool_margin,
+    40 => leios_announcement_period_ms,
+    41 => leios_vote_period_ms,
+    42 => leios_diffusion_period_ms,
+    43 => leios_committee_size,
+    44 => leios_quorum_stake_threshold,
+    45 => max_endorser_block_references_size,
+    46 => max_endorser_block_txs_size,
+    47 => max_endorser_block_ex_units,
+    48 => max_ref_script_size_per_endorser_block,
+    49 => peras_min_candidate_block_age_slots,
+    50 => peras_healing_factor,
+    51 => peras_certificate_boost,
+    52 => peras_target_committee_size,
+    53 => peras_bootstrap_round,
+    54 => peras_quorum_threshold_safety_margin,
+    55 => minfee_ref_input_multiasset_byte_overhead,
+    56 => minfee_ref_input_datum_byte,
 }
 
 impl ProtocolParamUpdate {
@@ -416,6 +488,7 @@ impl Arbitrary for ProtocolParamUpdate {
                     drep_deposit,
                     drep_inactivity_period,
                     minfee_refscript_cost_per_byte,
+                    ..Default::default()
                 }
             })
             .boxed()
@@ -458,5 +531,29 @@ mod tests {
     #[test_case("a2000a18630a"        => matches Err(_) ; "a known key and an unknown one")]
     fn decode_rejects_unknown_and_duplicate_keys(input: &str) -> Result<ProtocolParamUpdate, cbor::decode::Error> {
         hex::decode(input).unwrap().decode_versioned_default_no_leftovers()
+    }
+    /// Keys 34 to 56 exist from protocol version 12.
+    #[test_case("a118220a"               ; "key 34, maximum reference script size per block")]
+    #[test_case("a11826d81e820101"     ; "key 38, a maximum pledge leverage")]
+    #[test_case("a11826f6"               ; "key 38, no maximum pledge leverage")]
+    #[test_case("a11835f6"               ; "key 53, no bootstrap round")]
+    fn new_parameters_need_protocol_version_12(input: &str) {
+        let bytes = hex::decode(input).unwrap();
+        let version = crate::protocol_version::PROTOCOL_VERSION_11;
+        assert!(bytes.decode_versioned_no_leftovers::<ProtocolParamUpdate>(&version).is_err());
+
+        let version = crate::PROTOCOL_VERSION_12;
+        let update: ProtocolParamUpdate = bytes.decode_versioned_no_leftovers(&version).unwrap();
+        assert_eq!(update.encode_stored_default(), bytes, "the update is not written as it was read");
+        assert_eq!(bytes.decode_stored_default_no_leftovers::<ProtocolParamUpdate>().unwrap(), update);
+    }
+
+    #[test_case("a11824 00"                 ; "a stride of zero")]
+    #[test_case("a11825d81e820001"          ; "a multiplier with a zero numerator")]
+    #[test_case("a1182b1a00010000"          ; "a committee size above 16 bits")]
+    fn invalid_new_parameters_are_rejected(input: &str) {
+        let bytes = hex::decode(input.replace(' ', "")).unwrap();
+        let version = crate::PROTOCOL_VERSION_12;
+        assert!(bytes.decode_versioned_no_leftovers::<ProtocolParamUpdate>(&version).is_err());
     }
 }

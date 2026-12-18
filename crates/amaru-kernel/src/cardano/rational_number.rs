@@ -56,15 +56,21 @@ impl fmt::Display for RationalNumber {
     }
 }
 
-impl<'b, C> cbor::decode::Decode<'b, C> for RationalNumber {
+impl<'b, C: cbor::HasDecodingContext> cbor::decode::Decode<'b, C> for RationalNumber {
     /// Read the numerator and denominator as unbounded integers, reduce the ratio, then require that it fits in
-    /// `u64`. The Haskell node does the same: `-1 / -2` and `2^65 / 2^66` are valid encodings of `1 / 2`.
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+    /// `u64`. The Haskell node does the same up to protocol version 11: `-1 / -2` and `2^65 / 2^66` are valid
+    /// encodings of `1 / 2`. From protocol version 12 the numerator and the denominator must each fit in `u64`
+    /// before the ratio is reduced.
+    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+        let bounded = ctx.requires_bounded_rationals();
         cbor::expect_tag(d, cbor::Tag::new(30))?;
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(2)?;
             let numerator = cbor::decode_integer(d)?;
             let denominator = cbor::decode_integer(d)?;
+            if bounded && (u64::try_from(&numerator).is_err() || u64::try_from(&denominator).is_err()) {
+                return Err(minicbor::decode::Error::message("rational terms must fit in 64 bits"));
+            }
             RationalNumber::new(numerator, denominator).map_err(|e| minicbor::decode::Error::message(&e))
         })
     }
@@ -167,5 +173,36 @@ pub fn floor_to_lovelace(n: SafeRatio) -> Lovelace {
 impl From<RationalNumber> for SafeRatio {
     fn from(r: RationalNumber) -> Self {
         into_safe_ratio(&r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use test_case::test_case;
+
+    use super::*;
+    use crate::{
+        BytesExt,
+        protocol_version::{PROTOCOL_VERSION_11, PROTOCOL_VERSION_12},
+    };
+
+    /// `#6.30([2^64 + 2^1, 2])`, which reduces to `2^63 + 1 / 1`.
+    const NUMERATOR_ABOVE_64_BITS: &str = "d81e82c24901000000000000000202";
+
+    /// `#6.30([2^64, 2^64])`: both terms are out of range, and the ratio reduces to `1 / 1`.
+    const BOTH_TERMS_ABOVE_64_BITS: &str = "d81e82c249010000000000000000c249010000000000000000";
+
+    /// Up to protocol version 11 the ratio is reduced before it is checked against 64 bits. From protocol version 12
+    /// each term must fit in 64 bits on its own.
+    #[test_case(NUMERATOR_ABOVE_64_BITS, PROTOCOL_VERSION_11 => matches Ok(_) ; "numerator above 64 bits, before v12")]
+    #[test_case(NUMERATOR_ABOVE_64_BITS, PROTOCOL_VERSION_12 => matches Err(_) ; "numerator above 64 bits, from v12")]
+    #[test_case(BOTH_TERMS_ABOVE_64_BITS, PROTOCOL_VERSION_11 => matches Ok(_) ; "both terms above 64 bits, before v12")]
+    #[test_case(BOTH_TERMS_ABOVE_64_BITS, PROTOCOL_VERSION_12 => matches Err(_) ; "both terms above 64 bits, from v12")]
+    #[test_case("d81e821bffffffffffffffff01", PROTOCOL_VERSION_12 => matches Ok(_) ; "the largest numerator, from v12")]
+    fn terms_must_fit_in_64_bits_from_protocol_version_12(
+        input: &str,
+        version: crate::ProtocolVersion,
+    ) -> Result<RationalNumber, cbor::decode::Error> {
+        hex::decode(input).unwrap().decode_versioned_no_leftovers(&version)
     }
 }

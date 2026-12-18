@@ -139,12 +139,8 @@ pub struct StateAcrossEpochBoundary {
 #[expect(clippy::expect_used)]
 pub fn empty_block(header: Header) -> Block {
     let mut block = make_block();
-    block.header = header;
-    block.transaction_bodies.clear();
-    block.transaction_witnesses.clear();
-    block.auxiliary_data.clear();
-
-    block.invalid_transactions.clear();
+    block.set_header(header);
+    block.clear();
 
     // The size and hash caches are `#[cbor(skip)]` and only populated on decode, so round-trip once
     // to recompute them over the stripped body, announce them in the header, then round-trip again
@@ -153,8 +149,10 @@ pub fn empty_block(header: Header) -> Block {
         .encode_versioned_default()
         .decode_versioned_default_no_leftovers()
         .expect("stripped block should round-trip");
-    block.header.body_mut().block_body_size = block.body_len() as u32;
-    block.header.body_mut().block_body_hash = block.body_hash();
+    let block_body_size = block.body_len() as u32;
+    block.header_mut().body_mut().set_block_body_size(block_body_size);
+    let block_body_hash = block.body_hash();
+    block.header_mut().body_mut().set_block_body_hash(block_body_hash);
     block.encode_versioned_default().decode_versioned_default_no_leftovers().expect("stripped block should round-trip")
 }
 
@@ -187,7 +185,8 @@ pub fn epoch_of(slot: u64) -> Epoch {
 #[expect(clippy::expect_used)]
 pub fn invalid_block_at(slot: u64) -> Block {
     let mut block = empty_block_at(slot);
-    block.header.body_mut().block_body_size = (block.body_len() as u32).wrapping_add(1);
+    let block_body_size = (block.body_len() as u32).wrapping_add(1);
+    block.header_mut().body_mut().set_block_body_size(block_body_size);
     let block: Block = block
         .encode_versioned_default()
         .decode_versioned_default_no_leftovers()

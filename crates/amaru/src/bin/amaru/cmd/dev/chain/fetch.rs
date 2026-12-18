@@ -122,14 +122,19 @@ fn write_headers(headers_dir: &Path, headers: Vec<WithOriginalBytes<Header>>) ->
 
 #[cfg(test)]
 mod tests {
-    use amaru_kernel::{BytesExt, Hasher, ToVersionedCbor, make_header, protocol_version::PROTOCOL_VERSION_12};
+    use amaru_kernel::{
+        BytesExt, Hasher, ToVersionedCbor, cardano::vrf_cert::VRF_OUTPUT, make_header,
+        protocol_version::PROTOCOL_VERSION_12,
+    };
 
     use super::write_headers;
 
     #[test]
     fn writes_original_header_bytes_with_their_slot_and_hash() {
         let dir = tempfile::tempdir().unwrap();
-        let mut bytes = make_header(1, 42, None).encode_versioned_default();
+        let mut header = make_header(1, 42, None);
+        header.body_mut().set_vrf_output(vec![0; VRF_OUTPUT].into());
+        let mut bytes = header.encode_versioned(&PROTOCOL_VERSION_12);
         // An indefinite-length array would change if the header were re-encoded.
         assert_eq!(bytes[0], 0x82);
         bytes[0] = 0x9f;

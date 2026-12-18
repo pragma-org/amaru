@@ -19,9 +19,9 @@ use std::{cell::RefCell, sync::LazyLock};
 
 use amaru_kernel::{
     Address, Block, BlockBodyBuilder, BlockBuilderConstraints, BlockHeight, Credential, Epoch, EraHistory,
-    GlobalParameters, Hash, Hasher, Lovelace, MemoizedDatum, MemoizedTransactionOutput, Network, NetworkName,
-    NonEmptyVec, Point, PoolId, ProposalsRoots, ProtocolParameters, ShelleyAddress, ToVersionedCbor, Transaction,
-    TransactionBody, TransactionInput, Value, VerificationKey, VerificationKeyWitness, WitnessSet,
+    GlobalParameters, Hash, Hasher, Lovelace, MemoizedDatum, MemoizedTransactionOutput, Network, NetworkName, Point,
+    PoolId, ProposalsRoots, ProtocolParameters, ShelleyAddress, ToVersionedCbor, Transaction, TransactionBody,
+    TransactionInput, Value, VerificationKey, VerificationKeyWitness, WitnessSet, WitnessVec,
     cbor::WithSize,
     ed25519::{Signer, SigningKey},
     make_header,
@@ -260,8 +260,8 @@ impl UtxoPool {
         let commitment = block_body.commitment();
 
         let mut header = make_header(height.into_u64(), height.into_u64(), None);
-        header.body_mut().block_body_hash = commitment.hash;
-        header.body_mut().block_body_size = commitment.size;
+        header.body_mut().set_block_body_hash(commitment.hash);
+        header.body_mut().set_block_body_size(commitment.size);
 
         (
             block_body
@@ -299,7 +299,7 @@ impl Utxo {
         let next = Utxo { input: TransactionInput { transaction_id: body.id(), index: 0 }, lovelace: output_amount };
 
         let witnesses = WitnessSet {
-            verification_key_witness: Some(NonEmptyVec::singleton(VerificationKeyWitness {
+            verification_key_witness: Some(WitnessVec::singleton(VerificationKeyWitness {
                 verification_key: *DEFAULT_VERIFICATION_KEY,
                 signature: DEFAULT_SIGNING_KEY.sign(body.id().as_slice()).to_bytes().into(),
             })),

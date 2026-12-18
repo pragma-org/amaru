@@ -208,7 +208,7 @@ fn header_for(
     protocol_version: amaru_kernel::ProtocolVersion,
     slots_per_kes_period: u64,
 ) -> Header {
-    let commitment = BlockBodyParts::empty().commitment();
+    let commitment = BlockBodyParts::empty(protocol_version).commitment();
     let kes_period = KesPeriod::from(u64::from(slot) / slots_per_kes_period);
     let draft = HeaderDraft {
         block_number,
@@ -228,7 +228,9 @@ fn header_for(
 }
 
 fn store_block(chain: &RocksDBStore, header: &Header, era: &EraHistory) {
-    let raw = BlockBodyParts::empty().try_into_block(header, era).expect("matching body commitment");
+    let raw = BlockBodyParts::empty(header.body().protocol_version())
+        .try_into_block(header, era)
+        .expect("matching body commitment");
     chain.store_block(&header.hash(), &raw).expect("store block");
 }
 
@@ -769,9 +771,9 @@ fn assert_minted_chain(run: &MintRun, blocks: u64) {
 
 fn assert_software_tag(seed: u64, chain: &[Header], anchor: &Header) {
     let tag = AmaruTag::new(ReleaseDay::UNRELEASED).software_tag();
-    let expected = ProtocolVersion::new(anchor.body().protocol_version.major(), u32::from(tag));
+    let expected = ProtocolVersion::new(anchor.body().protocol_version().major(), u32::from(tag));
     for header in chain {
-        assert_eq!(header.body().protocol_version, expected, "protocol version seed={seed:#x} {}", header.hash());
+        assert_eq!(header.body().protocol_version(), expected, "protocol version seed={seed:#x} {}", header.hash());
     }
 }
 

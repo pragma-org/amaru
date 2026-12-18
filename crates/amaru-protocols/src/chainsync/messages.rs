@@ -67,7 +67,7 @@ impl std::fmt::Debug for HeaderContent {
 
 impl HeaderContent {
     pub fn new(header: &Header, era: EraName) -> Self {
-        Self { variant: era, byron_prefix: None, cbor: header.encode_versioned(&header.body().protocol_version) }
+        Self { variant: era, byron_prefix: None, cbor: header.encode_versioned(&header.body().protocol_version()) }
     }
 
     pub fn with_bytes(bytes: Vec<u8>, variant: EraName) -> Self {

@@ -620,6 +620,7 @@ where
             upstream,
             *peer,
             *conn_id,
+            era_history.clone(),
             eff,
             ConnectionMessage::ChildDied(ChildId::Responder),
             eff.me(),

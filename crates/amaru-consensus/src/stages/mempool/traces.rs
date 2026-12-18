@@ -140,7 +140,7 @@ async fn adopted_block_tx_ids(store: &Store, tip: &Point) -> BTreeSet<Transactio
         _ => return BTreeSet::new(),
     };
     match raw.decode() {
-        Ok(block) => block.transaction_bodies.iter().map(|tx| TransactionId::new(tx.id())).collect(),
+        Ok(block) => block.transaction_bodies().map(|tx| TransactionId::new(tx.id())).collect(),
         Err(_) => BTreeSet::new(),
     }
 }

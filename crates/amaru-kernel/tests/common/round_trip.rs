@@ -71,19 +71,20 @@ where
 /// of the entries comes from the sample: every key and value is written from the decoded block.
 pub fn round_trip_block(bytes: &[u8], version: ProtocolVersion) -> Result<Vec<u8>, cbor::decode::Error> {
     let block: Block = bytes.decode_versioned_no_leftovers(&version)?;
+    let Block::Conway(block) = block else { return Ok(block.encode_versioned(&version)) };
     let order = auxiliary_data_order(bytes)?;
     encode_block(&block, &order, version)
         .map_err(|e| cbor::decode::Error::message(format!("re-encoding the block: {e}")))
 }
 
 fn encode_block(
-    block: &Block,
+    block: &amaru_kernel::ConwayBlock,
     auxiliary_data_order: &[TransactionIndex],
     version: ProtocolVersion,
 ) -> Result<Vec<u8>, cbor::encode::Error<Infallible>> {
     let mut buffer = Vec::new();
     let mut e = cbor::Encoder::new(&mut buffer);
-    e.array(Block::CBOR_FIELD_COUNT)?;
+    e.array(amaru_kernel::ConwayBlock::CBOR_FIELD_COUNT)?;
     e.encode_versioned(&block.header, &version)?;
     e.encode_versioned(&block.transaction_bodies, &version)?;
     e.encode_versioned(&block.transaction_witnesses, &version)?;
