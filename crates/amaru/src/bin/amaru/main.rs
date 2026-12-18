@@ -60,6 +60,10 @@ fn try_main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if cli.rocksdb_stats {
+        amaru_stores::rocksdb::enable_statistics();
+    }
+
     let signals = install_termination_signals().context("failed to install signal handlers")?;
 
     let color_enabled = Color::is_enabled(cli.color);

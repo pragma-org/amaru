@@ -1,0 +1,5 @@
+kind: Added
+body: Use the global `--rocksdb-stats` flag or set `AMARU_ROCKSDB_STATS=true` to write RocksDB counters to the chain and ledger `LOG` files every five seconds. Statistics are disabled by default.
+time: 2026-12-18T11:52:21.81742+01:00
+custom:
+    Area: amaru
