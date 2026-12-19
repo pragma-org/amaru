@@ -27,6 +27,7 @@ mod graph;
 mod tests;
 
 pub fn project_communication(types: &TypeGraph, cfg: &NetworkProjection) -> Graph {
+    assert!(!types.internal.contains(types.initial), "an internal state cannot be initial");
     let mut graph = communication::project(types, cfg);
     while communication::collapse_tau(&mut graph, &types.internal) > 0 {}
     graph.without_tau()

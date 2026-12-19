@@ -52,8 +52,10 @@ struct Step {
 /// typestate and making vertexes so that each labelled transition
 /// is one action. State transitions without external communication
 /// are noted as tau transitions, to be collapsed afterwards.
-/// Transitions out of a given state are made deterministic by
-/// reusing existing labels where necessary.
+/// Since the typestate allows deterministically choosing different
+/// paths from a state even when their first wire messages are the
+/// same, the projection inserts a tau transition before the second
+/// and later uses of that same label.
 ///
 /// Restrictions:
 /// - SendAny to a tracked target is rejected because it allows unsoundness
@@ -80,11 +82,7 @@ pub fn project(types: &TypeGraph, cfg: &NetworkProjection) -> Graph<WithTau> {
                             panic!("wire effects present in parallel branches at state {name}");
                         }
                         has_wire = true;
-                        if step.repeat {
-                            graph.edge(vertex, step.label, Some(vertex));
-                        } else {
-                            vertex = graph.edge(vertex, step.label, None);
-                        }
+                        vertex = emit(&mut graph, vertex, step);
                     }
                 }
 
@@ -93,13 +91,45 @@ pub fn project(types: &TypeGraph, cfg: &NetworkProjection) -> Graph<WithTau> {
                 if !has_wire && !cfg.wire_messages.contains(recv) {
                     vertex = graph.tau(vertex, None);
                 }
-                if graph.add_name(vertex, alt.next).is_none() {
-                    todo.push(alt.next);
-                }
+                finish(&mut graph, vertex, alt.next, &mut todo);
             }
         }
     }
     graph
+}
+
+/// Emit one wire action. A repeated label starts a tau-copy of `vertex` so the
+/// new destination does not overwrite the earlier one.
+fn emit(graph: &mut Graph<WithTau>, mut vertex: Vertex, step: Step) -> Vertex {
+    if graph.has_label(vertex, step.label) {
+        vertex = graph.tau(vertex, None);
+    }
+    if step.repeat {
+        graph.edge(vertex, step.label, Some(vertex));
+        vertex
+    } else {
+        graph.edge(vertex, step.label, None)
+    }
+}
+
+/// Attach `next` to the vertex where the alternative ended.
+///
+/// A fresh vertex is named `next`. A vertex that is already a state continues
+/// by tau, including a trailing wire star whose successor is a different state.
+fn finish(graph: &mut Graph<WithTau>, vertex: Vertex, next: &'static str, todo: &mut Vec<&'static str>) {
+    if graph.is_fresh(vertex) {
+        if graph.add_name(vertex, next).is_none() {
+            todo.push(next);
+        }
+        return;
+    }
+    if graph.vertex_named(next).is_none() {
+        todo.push(next);
+    }
+    let dest = graph.named_vertex(next);
+    if dest != vertex {
+        graph.tau(vertex, Some(dest));
+    }
 }
 
 fn filter_effect<'a>(name: &'static str, cfg: &'a NetworkProjection) -> impl Fn(&EffectAst) -> Steps + 'a {
@@ -286,4 +316,82 @@ fn assert_receives(graph: &Graph<WithTau>, receives: &Labels, v: Vertex, r: Labe
         r,
         *receives
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::{
+        session::Agency,
+        typestate::{network::NetworkProjection, prelude::*},
+    };
+
+    define_role_tag!(Peer);
+    define_role_tag!(Local);
+    define_messages! {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Message { Ping, Pong, LocalMsg }
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Go;
+
+    make_states!(Live { Idle; Mid, Done, Await });
+    on_receive!(Idle as IdleIn {
+        Pong => { Idle }
+        Go => {
+            Send<Local, LocalMsg>,
+            Call<Peer, Ping, Pong>,
+            SendAny<Local>,
+            Repeat<SetTimeout>,
+            SetTimeout,
+            ClearTimeout,
+            Wait,
+            Terminate,
+            Clock,
+            Schedule<Ping>
+            => Mid
+        }
+    });
+    on_receive!(Mid as MidIn {
+        Go => { CancelSchedule, External<()>, Detach<()>, AddStage, Send<Peer, Ping> => Done }
+    });
+    on_receive!(Done as DoneIn {});
+    on_receive!(Await as AwaitIn {});
+
+    fn with_receives(mut spec: crate::Cfsm, messages: &[&'static str]) -> crate::Cfsm {
+        for edges in spec.transitions.values_mut() {
+            let flips: Vec<_> = edges
+                .iter()
+                .filter(|(label, _)| label.direction == crate::Direction::Send && messages.contains(&label.message))
+                .map(|(label, dest)| (*label, *dest))
+                .collect();
+            for (label, dest) in flips {
+                edges.remove(&label);
+                edges.insert(crate::Label { direction: crate::Direction::Recv, message: label.message }, dest);
+            }
+        }
+        spec
+    }
+
+    #[test]
+    fn project_keeps_only_wire_communication() {
+        let cfg =
+            NetworkProjection { wire_messages: BTreeSet::from(["Ping", "Pong"]), targets: BTreeSet::from(["Peer"]) };
+        let graph = project(&Live::type_graph(), &cfg).without_tau();
+        let spec = session_spec! {
+            Message unused [LocalMsg];
+            [*] --> Idle
+            Idle --> Idle: Pong
+            Idle --> Await: Ping
+            Await --> Mid: Pong
+            Mid --> Done: Ping
+            note left of Idle: Initiator
+            note left of Await: Initiator
+            note left of Mid: Initiator
+        };
+        graph.assert_contiguous();
+        graph.assert_structurally_eq(&with_receives(spec.project(Agency::Initiator), &["Pong"]));
+    }
 }
