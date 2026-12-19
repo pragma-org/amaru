@@ -33,7 +33,7 @@ use super::graph::WithTau;
 pub use super::graph::{Graph, Name};
 use crate::{
     Label, Vertex,
-    typestate::{EffectAst, StateName, TypeGraph, network::NetworkProjection},
+    typestate::{EffectAst, StateName, TypeGraph, communication::CommunicationProjection},
 };
 
 type Labels = SmallVec<[Label; 4]>;
@@ -61,7 +61,7 @@ struct Step {
 /// - SendAny to a tracked target is rejected because it allows unsoundness
 /// - parallel effect sequences can have only one sequence with communication
 /// - Repeat can only contribute up to one communication effect in the loop
-pub fn project(types: &TypeGraph, cfg: &NetworkProjection) -> Graph<WithTau> {
+pub fn project(types: &TypeGraph, cfg: &CommunicationProjection) -> Graph<WithTau> {
     let mut graph = Graph::<WithTau>::new(types.initial);
     let mut todo = vec![types.initial];
     while let Some(name) = todo.pop() {
@@ -132,8 +132,8 @@ fn finish(graph: &mut Graph<WithTau>, vertex: Vertex, next: &'static str, todo: 
     }
 }
 
-fn filter_effect<'a>(name: &'static str, cfg: &'a NetworkProjection) -> impl Fn(&EffectAst) -> Steps + 'a {
-    fn f(name: &'static str, cfg: &NetworkProjection, effect: &EffectAst) -> Steps {
+fn filter_effect<'a>(name: &'static str, cfg: &'a CommunicationProjection) -> impl Fn(&EffectAst) -> Steps + 'a {
+    fn f(name: &'static str, cfg: &CommunicationProjection, effect: &EffectAst) -> Steps {
         #[expect(clippy::wildcard_enum_match_arm)]
         match effect {
             EffectAst::Send { role, payload } if cfg.targets.contains(role) && cfg.wire_messages.contains(payload) => {
@@ -325,7 +325,7 @@ mod tests {
     use super::*;
     use crate::{
         session::Agency,
-        typestate::{network::NetworkProjection, prelude::*},
+        typestate::{communication::CommunicationProjection, prelude::*},
     };
 
     define_role_tag!(Peer);
@@ -377,8 +377,10 @@ mod tests {
 
     #[test]
     fn project_keeps_only_wire_communication() {
-        let cfg =
-            NetworkProjection { wire_messages: BTreeSet::from(["Ping", "Pong"]), targets: BTreeSet::from(["Peer"]) };
+        let cfg = CommunicationProjection {
+            wire_messages: BTreeSet::from(["Ping", "Pong"]),
+            targets: BTreeSet::from(["Peer"]),
+        };
         let graph = project(&Live::type_graph(), &cfg).without_tau();
         let spec = session_spec! {
             Message unused [LocalMsg];

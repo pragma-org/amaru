@@ -19,7 +19,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{Graph, NetworkProjection, project_communication};
+use super::{CommunicationProjection, Graph, project_communication};
 use crate::{Cfsm, Direction, Label, SessionSpec, session::Agency, typestate::TypeGraph};
 
 fn project(types: &TypeGraph, wire: &[&'static str]) -> Graph {
@@ -29,7 +29,7 @@ fn project(types: &TypeGraph, wire: &[&'static str]) -> Graph {
 fn project_with_targets(types: &TypeGraph, wire: &[&'static str], targets: &[&'static str]) -> Graph {
     project_communication(
         types,
-        &NetworkProjection {
+        &CommunicationProjection {
             wire_messages: wire.iter().copied().collect(),
             targets: targets.iter().copied().collect(),
         },
@@ -1220,8 +1220,8 @@ mod leftover_tau {
         // NOTE: unreachable from a real typestate. `project_communication`
         // collapses tau until none remain, then calls `without_tau`. This case
         // skips that loop and converts the raw `project` graph.
-        let cfg = NetworkProjection { wire_messages: BTreeSet::new(), targets: BTreeSet::from(["Peer"]) };
-        let graph = super::super::communication::project(&Live::type_graph(), &cfg);
+        let cfg = CommunicationProjection { wire_messages: BTreeSet::new(), targets: BTreeSet::from(["Peer"]) };
+        let graph = super::super::project::project(&Live::type_graph(), &cfg);
         let _ = graph.without_tau();
     }
 }

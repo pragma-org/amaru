@@ -18,8 +18,9 @@ use amaru_pure_stage::{
     session::{Agency, ProjectionConfig, SessionSpec, assert_projects},
     session_spec,
     typestate::{
-        RoleTag, labels,
-        network::{NetworkProjection, project_communication},
+        RoleTag,
+        communication::{CommunicationProjection, project_communication},
+        labels,
     },
 };
 
@@ -112,12 +113,15 @@ fn network_projection_matches_the_session() {
     let spec = session_spec();
     let initiator = project_communication(
         &initiator::Proto::type_graph(),
-        &NetworkProjection { wire_messages: wire.clone(), targets: BTreeSet::from([initiator::ToResponder::NAME]) },
+        &CommunicationProjection {
+            wire_messages: wire.clone(),
+            targets: BTreeSet::from([initiator::ToResponder::NAME]),
+        },
     );
     initiator.assert_structurally_eq(&spec.project(Agency::Initiator));
     let responder = project_communication(
         &responder::Proto::type_graph(),
-        &NetworkProjection { wire_messages: wire, targets: BTreeSet::from([responder::ToInitiator::NAME]) },
+        &CommunicationProjection { wire_messages: wire, targets: BTreeSet::from([responder::ToInitiator::NAME]) },
     );
     responder.assert_structurally_eq(&spec.project(Agency::Responder));
 }

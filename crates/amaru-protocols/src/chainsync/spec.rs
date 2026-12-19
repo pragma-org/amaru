@@ -18,8 +18,9 @@ use amaru_pure_stage::{
     session::Agency,
     session_spec,
     typestate::{
-        EffectAst, RoleTag, State, labels,
-        network::{NetworkProjection, project_communication},
+        EffectAst, RoleTag, State,
+        communication::{CommunicationProjection, project_communication},
+        labels,
     },
 };
 
@@ -130,7 +131,7 @@ fn live_effects_match_the_lock_step_machine() {
 
 #[test]
 fn protocol_conformance() {
-    let cfg = NetworkProjection {
+    let cfg = CommunicationProjection {
         wire_messages: labels([
             FindIntersect::LABEL,
             RequestNext::LABEL,
