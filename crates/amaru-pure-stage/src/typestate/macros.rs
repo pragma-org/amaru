@@ -130,7 +130,6 @@ macro_rules! make_states {
         $crate::typestate_state_structs!($vis $($init),+ ; $($other),+, $($internal),+);
         $crate::typestate_live_enum!($vis $enum { $($init),+, $($other),+ } internal []);
         $crate::typestate_live_input!($vis $inputs $enum { $($init ($init_in)),+, $($other ($other_in)),+, $($internal ($internal_in)),+ });
-        $($($crate::typestate_not_initial!($init, $internal);)+)+
     };
     ($vis:vis $enum:ident { $($init:ident),+ $(,)?; $($other:ident),+ $(,)? } internal $($internal:ident),+ switch $switch:ident $(| $switches:ident)+ , terminal $term:ident) => {
         $crate::typestate_state_structs!($vis $($init),+ ; $($other),+, $($internal),+);
@@ -138,7 +137,6 @@ macro_rules! make_states {
         $crate::typestate_occupancy!($enum, [$switch $(, $switches)*], $term);
         $crate::typestate_describe_states!($enum ; $($init),+ ; $($other),+ ; switch [$switch $(, $switches)*], terminal $term);
         $crate::typestate_type_graph!($enum ; $($init),+, $($other),+, $($internal),+ ; $($internal),+);
-        $($($crate::typestate_not_initial!($init, $internal);)+)+
     };
     ($vis:vis $enum:ident { $($init:ident),+ $(,)?; $($other:ident),+ $(,)? } internal $($internal:ident),+ switch $switch:ident, terminal $term:ident) => {
         $crate::typestate_state_structs!($vis $($init),+ ; $($other),+, $($internal),+);
@@ -146,7 +144,6 @@ macro_rules! make_states {
         $crate::typestate_occupancy!($enum, $switch, $term);
         $crate::typestate_describe_states!($enum ; $($init),+ ; $($other),+ ; switch $switch, terminal $term);
         $crate::typestate_type_graph!($enum ; $($init),+, $($other),+, $($internal),+ ; $($internal),+);
-        $($($crate::typestate_not_initial!($init, $internal);)+)+
     };
     ($vis:vis $enum:ident { $($init:ident),+ $(,)?; $($other:ident),+ $(,)? } internal $($internal:ident),+ switch $switch:ident) => {
         $crate::typestate_state_structs!($vis $($init),+ ; $($other),+, $($internal),+);
@@ -154,14 +151,12 @@ macro_rules! make_states {
         $crate::typestate_occupancy!($enum, $switch);
         $crate::typestate_describe_states!($enum ; $($init),+ ; $($other),+ ; switch $switch);
         $crate::typestate_type_graph!($enum ; $($init),+, $($other),+, $($internal),+ ; $($internal),+);
-        $($($crate::typestate_not_initial!($init, $internal);)+)+
     };
     ($vis:vis $enum:ident { $($init:ident),+ $(,)?; $($other:ident),+ $(,)? } internal $($internal:ident),+) => {
         $crate::typestate_state_structs!($vis $($init),+ ; $($other),+, $($internal),+);
         $crate::typestate_live_enum!($vis $enum { $($init),+, $($other),+ } internal []);
         $crate::typestate_describe_states!($enum ; $($init),+ ; $($other),+ ;);
         $crate::typestate_type_graph!($enum ; $($init),+, $($other),+, $($internal),+ ; $($internal),+);
-        $($($crate::typestate_not_initial!($init, $internal);)+)+
     };
 }
 
@@ -169,8 +164,10 @@ macro_rules! make_states {
 #[macro_export]
 #[doc(hidden)]
 macro_rules! typestate_not_initial {
-    ($init:ident, $internal:ident) => {
-        const _: () = assert!(stringify!($init) != stringify!($internal), "an internal state cannot be initial");
+    ($($init:ident),+ ; $($internal:ident),+) => {
+        $($(
+            const _: () = assert!(stringify!($init) != stringify!($internal), "an internal state cannot be initial");
+        )+)+
     };
 }
 

@@ -210,6 +210,14 @@ impl<T: Tau> Graph<T> {
         &self.states[&v].name
     }
 
+    pub fn vertex_named(&self, name: &str) -> Option<Vertex> {
+        self.names.get(name).copied()
+    }
+
+    pub fn has_label(&self, v: Vertex, label: Label) -> bool {
+        self.states[&v].transitions.contains_key(&label)
+    }
+
     /// Panic unless every state is reachable from the initial vertex.
     #[track_caller]
     pub fn assert_contiguous(&self) {
@@ -238,6 +246,12 @@ impl<T: Tau> Graph<T> {
 }
 
 impl Graph<WithTau> {
+    /// An unnamed vertex with no labelled or tau edges, so [`add_name`](Graph::add_name) can take it.
+    pub fn is_fresh(&self, v: Vertex) -> bool {
+        let state = &self.states[&v];
+        matches!(state.name, Name::Vertex(_)) && state.transitions.is_empty() && state.tau.is_empty()
+    }
+
     pub fn tau(&mut self, from: Vertex, to: Option<Vertex>) -> Vertex {
         let to = to.unwrap_or_else(|| self.anon_vertex());
         assert!(self.states.contains_key(&to));
