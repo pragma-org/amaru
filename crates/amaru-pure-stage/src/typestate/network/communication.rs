@@ -25,7 +25,7 @@
 // These facilities are only to be used in tests, hence the panics
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use smallvec::{SmallVec, smallvec};
 
@@ -33,7 +33,7 @@ use super::graph::WithTau;
 pub use super::graph::{Graph, Name};
 use crate::{
     Label, Vertex,
-    typestate::{EffectAst, TypeGraph, network::NetworkProjection},
+    typestate::{EffectAst, StateName, TypeGraph, network::NetworkProjection},
 };
 
 type Labels = SmallVec<[Label; 4]>;
@@ -138,7 +138,7 @@ fn filter_effect<'a>(name: &'static str, cfg: &'a NetworkProjection) -> impl Fn(
 /// Remove tau transitions by collapsing states.
 /// The name of the resulting state is formed by joining state names with "|".
 /// Transitions out of joined states are unified, recursively following links.
-pub fn collapse_tau(graph: &mut Graph<WithTau>) -> usize {
+pub fn collapse_tau(graph: &mut Graph<WithTau>, internal: &BTreeSet<StateName>) -> usize {
     enum Member {
         Leader(Names),
         Other(Vertex),
@@ -235,15 +235,21 @@ pub fn collapse_tau(graph: &mut Graph<WithTau>) -> usize {
         assert_eq!(vertex, group.members[0]);
         assert!(group.members.len() > 1, "non-group: {:?}", group.members);
 
-        let mut receives = Labels::new();
+        let mut receives = None;
         for v in group.members {
-            // ensure that receive actions match within the group
-            let r = graph.receives(v).collect();
+            // A marked internal state may join without matching receive actions:
+            // the stage supplies its next input. Wire receives on that state are
+            // still projected, so an injected wire message fails the spec check.
+            if !internal_state(graph, v, internal) {
+                let r = graph.receives(v).collect();
+                match &receives {
+                    None => receives = Some(r),
+                    Some(expected) => assert_receives(graph, expected, v, r, vertex),
+                }
+            }
             if v == vertex {
-                receives = r;
                 continue;
             }
-            assert_receives(graph, &receives, v, r, vertex);
 
             // form the union of the send actions within the group
             let transitions = graph.collapse(v, vertex);
@@ -259,6 +265,15 @@ pub fn collapse_tau(graph: &mut Graph<WithTau>) -> usize {
         }
     }
     new_tau
+}
+
+/// A marked state whose names are all internal. A joined name is internal only
+/// when every part is internal, so a collapsed returnable state stays checked.
+fn internal_state(graph: &Graph<WithTau>, v: Vertex, internal: &BTreeSet<StateName>) -> bool {
+    match graph.name(v) {
+        Name::String(names) => names.iter().all(|name| internal.contains(name)),
+        Name::Vertex(_) => true,
+    }
 }
 
 fn assert_receives(graph: &Graph<WithTau>, receives: &Labels, v: Vertex, r: Labels, vertex: Vertex) {
