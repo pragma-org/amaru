@@ -51,9 +51,12 @@
 /// // Idle and Hold are both Switch
 /// ```
 ///
-/// After the brace, `switch $State` names the CIP-0164 switch state (need not
-/// be initial). `switch A | B` names more than one. `terminal $State` names a
-/// state with no agency. Remaining variants are remote agency.
+/// After the brace, `internal $State, …` declares states that cannot be returned:
+/// they are not variants of the live enum and have no `From` impl, so a handler
+/// cannot put them in the live enum. An internal state is not initial. `switch $State` names
+/// the CIP-0164 switch state (need not be initial). `switch A | B` names more
+/// than one. `terminal $State` names a state with no agency. Remaining
+/// variants are remote agency.
 /// [`OccupancyOf`](crate::typestate::OccupancyOf) is generated only when
 /// `switch` is present.
 /// [`DescribeStates`](crate::typestate::DescribeStates) is always generated;
@@ -68,67 +71,113 @@
 macro_rules! make_states {
     ($vis:vis $enum:ident as $inputs:ident { $($init:ident ($init_in:ty)),+ $(,)?; $($other:ident ($other_in:ty)),+ $(,)? }) => {
         $crate::typestate_state_structs!($vis $($init),+ ; $($other),+);
-        $crate::typestate_live_enum!($vis $enum { $($init),+, $($other),+ });
+        $crate::typestate_live_enum!($vis $enum { $($init),+, $($other),+ } internal []);
         $crate::typestate_live_input!($vis $inputs $enum { $($init ($init_in)),+, $($other ($other_in)),+ });
     };
     ($vis:vis $enum:ident as $inputs:ident { $($init:ident ($init_in:ty)),+ $(,)? }) => {
         $crate::typestate_state_structs!($vis $($init),+);
-        $crate::typestate_live_enum!($vis $enum { $($init),+ });
+        $crate::typestate_live_enum!($vis $enum { $($init),+ } internal []);
         $crate::typestate_live_input!($vis $inputs $enum { $($init ($init_in)),+ });
     };
     ($vis:vis $enum:ident { $($init:ident),+ $(,)?; $($other:ident),+ $(,)? } switch $switch:ident $(| $switches:ident)+ , terminal $term:ident) => {
         $crate::typestate_state_structs!($vis $($init),+ ; $($other),+);
-        $crate::typestate_live_enum!($vis $enum { $($init),+, $($other),+ });
+        $crate::typestate_live_enum!($vis $enum { $($init),+, $($other),+ } internal []);
         $crate::typestate_occupancy!($enum, [$switch $(, $switches)*], $term);
         $crate::typestate_describe_states!($enum ; $($init),+ ; $($other),+ ; switch [$switch $(, $switches)*], terminal $term);
-        $crate::typestate_type_graph!($enum ; $($init),+, $($other),+);
+        $crate::typestate_type_graph!($enum ; $($init),+, $($other),+ ; );
     };
     ($vis:vis $enum:ident { $($init:ident),+ $(,)?; $($other:ident),+ $(,)? } switch $switch:ident, terminal $term:ident) => {
         $crate::typestate_state_structs!($vis $($init),+ ; $($other),+);
-        $crate::typestate_live_enum!($vis $enum { $($init),+, $($other),+ });
+        $crate::typestate_live_enum!($vis $enum { $($init),+, $($other),+ } internal []);
         $crate::typestate_occupancy!($enum, $switch, $term);
         $crate::typestate_describe_states!($enum ; $($init),+ ; $($other),+ ; switch $switch, terminal $term);
-        $crate::typestate_type_graph!($enum ; $($init),+, $($other),+);
+        $crate::typestate_type_graph!($enum ; $($init),+, $($other),+ ; );
     };
     ($vis:vis $enum:ident { $($init:ident),+ $(,)?; $($other:ident),+ $(,)? } switch $switch:ident) => {
         $crate::typestate_state_structs!($vis $($init),+ ; $($other),+);
-        $crate::typestate_live_enum!($vis $enum { $($init),+, $($other),+ });
+        $crate::typestate_live_enum!($vis $enum { $($init),+, $($other),+ } internal []);
         $crate::typestate_occupancy!($enum, $switch);
         $crate::typestate_describe_states!($enum ; $($init),+ ; $($other),+ ; switch $switch);
-        $crate::typestate_type_graph!($enum ; $($init),+, $($other),+);
+        $crate::typestate_type_graph!($enum ; $($init),+, $($other),+ ; );
     };
     ($vis:vis $enum:ident { $($init:ident),+ $(,)?; $($other:ident),+ $(,)? }) => {
         $crate::typestate_state_structs!($vis $($init),+ ; $($other),+);
-        $crate::typestate_live_enum!($vis $enum { $($init),+, $($other),+ });
+        $crate::typestate_live_enum!($vis $enum { $($init),+, $($other),+ } internal []);
         $crate::typestate_describe_states!($enum ; $($init),+ ; $($other),+ ;);
-        $crate::typestate_type_graph!($enum ; $($init),+, $($other),+);
+        $crate::typestate_type_graph!($enum ; $($init),+, $($other),+ ; );
     };
     ($vis:vis $enum:ident { $($init:ident),+ $(,)? } switch $switch:ident, terminal $term:ident) => {
         $crate::typestate_state_structs!($vis $($init),+);
-        $crate::typestate_live_enum!($vis $enum { $($init),+ });
+        $crate::typestate_live_enum!($vis $enum { $($init),+ } internal []);
         $crate::typestate_occupancy!($enum, $switch, $term);
         $crate::typestate_describe_states!($enum ; $($init),+ ; ; switch $switch, terminal $term);
-        $crate::typestate_type_graph!($enum ; $($init),+);
+        $crate::typestate_type_graph!($enum ; $($init),+ ; );
     };
     ($vis:vis $enum:ident { $($init:ident),+ $(,)? } switch $switch:ident) => {
         $crate::typestate_state_structs!($vis $($init),+);
-        $crate::typestate_live_enum!($vis $enum { $($init),+ });
+        $crate::typestate_live_enum!($vis $enum { $($init),+ } internal []);
         $crate::typestate_occupancy!($enum, $switch);
         $crate::typestate_describe_states!($enum ; $($init),+ ; ; switch $switch);
-        $crate::typestate_type_graph!($enum ; $($init),+);
+        $crate::typestate_type_graph!($enum ; $($init),+ ; );
     };
     ($vis:vis $enum:ident { $($init:ident),+ $(,)? }) => {
         $crate::typestate_state_structs!($vis $($init),+);
-        $crate::typestate_live_enum!($vis $enum { $($init),+ });
+        $crate::typestate_live_enum!($vis $enum { $($init),+ } internal []);
         $crate::typestate_describe_states!($enum ; $($init),+ ; ;);
-        $crate::typestate_type_graph!($enum ; $($init),+);
+        $crate::typestate_type_graph!($enum ; $($init),+ ; );
+    };
+    ($vis:vis $enum:ident as $inputs:ident { $($init:ident ($init_in:ty)),+ $(,)?; $($other:ident ($other_in:ty)),+ $(,)? } internal $($internal:ident ($internal_in:ty)),+) => {
+        $crate::typestate_state_structs!($vis $($init),+ ; $($other),+, $($internal),+);
+        $crate::typestate_live_enum!($vis $enum { $($init),+, $($other),+ } internal []);
+        $crate::typestate_live_input!($vis $inputs $enum { $($init ($init_in)),+, $($other ($other_in)),+, $($internal ($internal_in)),+ });
+        $($($crate::typestate_not_initial!($init, $internal);)+)+
+    };
+    ($vis:vis $enum:ident { $($init:ident),+ $(,)?; $($other:ident),+ $(,)? } internal $($internal:ident),+ switch $switch:ident $(| $switches:ident)+ , terminal $term:ident) => {
+        $crate::typestate_state_structs!($vis $($init),+ ; $($other),+, $($internal),+);
+        $crate::typestate_live_enum!($vis $enum { $($init),+, $($other),+ } internal []);
+        $crate::typestate_occupancy!($enum, [$switch $(, $switches)*], $term);
+        $crate::typestate_describe_states!($enum ; $($init),+ ; $($other),+ ; switch [$switch $(, $switches)*], terminal $term);
+        $crate::typestate_type_graph!($enum ; $($init),+, $($other),+, $($internal),+ ; $($internal),+);
+        $($($crate::typestate_not_initial!($init, $internal);)+)+
+    };
+    ($vis:vis $enum:ident { $($init:ident),+ $(,)?; $($other:ident),+ $(,)? } internal $($internal:ident),+ switch $switch:ident, terminal $term:ident) => {
+        $crate::typestate_state_structs!($vis $($init),+ ; $($other),+, $($internal),+);
+        $crate::typestate_live_enum!($vis $enum { $($init),+, $($other),+ } internal []);
+        $crate::typestate_occupancy!($enum, $switch, $term);
+        $crate::typestate_describe_states!($enum ; $($init),+ ; $($other),+ ; switch $switch, terminal $term);
+        $crate::typestate_type_graph!($enum ; $($init),+, $($other),+, $($internal),+ ; $($internal),+);
+        $($($crate::typestate_not_initial!($init, $internal);)+)+
+    };
+    ($vis:vis $enum:ident { $($init:ident),+ $(,)?; $($other:ident),+ $(,)? } internal $($internal:ident),+ switch $switch:ident) => {
+        $crate::typestate_state_structs!($vis $($init),+ ; $($other),+, $($internal),+);
+        $crate::typestate_live_enum!($vis $enum { $($init),+, $($other),+ } internal []);
+        $crate::typestate_occupancy!($enum, $switch);
+        $crate::typestate_describe_states!($enum ; $($init),+ ; $($other),+ ; switch $switch);
+        $crate::typestate_type_graph!($enum ; $($init),+, $($other),+, $($internal),+ ; $($internal),+);
+        $($($crate::typestate_not_initial!($init, $internal);)+)+
+    };
+    ($vis:vis $enum:ident { $($init:ident),+ $(,)?; $($other:ident),+ $(,)? } internal $($internal:ident),+) => {
+        $crate::typestate_state_structs!($vis $($init),+ ; $($other),+, $($internal),+);
+        $crate::typestate_live_enum!($vis $enum { $($init),+, $($other),+ } internal []);
+        $crate::typestate_describe_states!($enum ; $($init),+ ; $($other),+ ;);
+        $crate::typestate_type_graph!($enum ; $($init),+, $($other),+, $($internal),+ ; $($internal),+);
+        $($($crate::typestate_not_initial!($init, $internal);)+)+
+    };
+}
+
+/// An internal state cannot be initial: the stage starts by returning that state.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! typestate_not_initial {
+    ($init:ident, $internal:ident) => {
+        const _: () = assert!(stringify!($init) != stringify!($internal), "an internal state cannot be initial");
     };
 }
 
 #[macro_export]
 #[doc(hidden)]
 macro_rules! typestate_type_graph {
-    ($enum:ident ; $($state:ident),+) => {
+    ($enum:ident ; $($state:ident),+ ; $($internal:ident),*) => {
         impl $enum {
             /// Remainder graph for every state in this live enum.
             ///
@@ -151,6 +200,9 @@ macro_rules! typestate_type_graph {
                                 <$state as $crate::typestate::DescribeReceives>::describe_receives(),
                             ),
                         )+
+                    ]),
+                    ::std::collections::BTreeSet::from([
+                        $( <$internal as $crate::typestate::State>::NAME ),*
                     ]),
                 )
             }
@@ -335,7 +387,7 @@ macro_rules! typestate_state_structs {
 #[macro_export]
 #[doc(hidden)]
 macro_rules! typestate_live_enum {
-    ($vis:vis $name:ident { $($state:ident),+ $(,)? }) => {
+    ($vis:vis $name:ident { $($state:ident),+ $(,)? } internal $internal:tt) => {
         #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
         $vis enum $name {
             $($state($state),)+

@@ -28,7 +28,7 @@ mod tests;
 
 pub fn project_communication(types: &TypeGraph, cfg: &CommunicationProjection) -> Graph {
     let mut graph = project::project(types, cfg);
-    while project::collapse_tau(&mut graph) > 0 {}
+    while project::collapse_tau(&mut graph, &types.internal) > 0 {}
     graph.without_tau()
 }
 

@@ -1586,6 +1586,7 @@ mod tests {
         TypeGraph {
             states: BTreeSet::from(["Idle", "Busy", "Streaming", "Done"]),
             initial: "Idle",
+            internal: BTreeSet::new(),
             occupancy: BTreeMap::from([
                 ("Idle", Occupancy::Switch),
                 ("Busy", Occupancy::Remote),
@@ -1648,6 +1649,7 @@ mod tests {
         TypeGraph {
             states: BTreeSet::from(["Idle", "Done"]),
             initial: "Idle",
+            internal: BTreeSet::new(),
             occupancy: BTreeMap::new(),
             receives: BTreeMap::from([
                 (
@@ -1681,6 +1683,7 @@ mod tests {
         TypeGraph {
             states: BTreeSet::from(["Idle", "Done"]),
             initial: "Idle",
+            internal: BTreeSet::new(),
             occupancy: BTreeMap::new(),
             receives: BTreeMap::from([("Idle", receives)]),
         }
@@ -2150,6 +2153,7 @@ Done agency=None terminal=true
                 graph: TypeGraph {
                     states: BTreeSet::from(["Idle", "Extra", "Done"]),
                     initial: "Idle",
+                    internal: BTreeSet::new(),
                     occupancy: BTreeMap::new(),
                     receives: BTreeMap::from([
                         ("Idle", BTreeMap::from([("Pull", seq(vec![send("ToMux", "WantNext")], "Idle"))])),
