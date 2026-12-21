@@ -181,7 +181,7 @@ impl AccountsSlice for DefaultValidationContext {
             None => self.accounts.get(credential)?.clone(),
         };
 
-        if self.state.withdrawals.contains(credential) {
+        if self.state.withdrawals.contains_key(credential) {
             account.rewards = 0;
         }
 
@@ -256,8 +256,10 @@ impl AccountsSliceMut for DefaultValidationContext {
         Ok(account)
     }
 
-    fn withdraw_from(&mut self, credential: Credential) {
-        self.state.withdrawals.insert(credential);
+    fn withdraw_from(&mut self, credential: Credential, amount: Lovelace) {
+        if amount > 0 {
+            self.state.withdrawals.insert(credential, amount);
+        }
     }
 }
 
@@ -582,10 +584,12 @@ mod tests {
         assert!(AccountsSlice::lookup(&ctx, &cred(1)).is_none());
     }
 
-    #[test]
-    fn lookup_zeroes_rewards_after_an_in_block_withdrawal() {
-        let mut ctx = ctx_with(BTreeMap::from([(cred(1), account(7))]));
-        ctx.withdraw_from(cred(1));
+    #[test_case(0, None)]
+    #[test_case(7_000_000, Some(7_000_000))]
+    fn lookup_zeroes_rewards_after_an_in_block_withdrawal(amount: Lovelace, recorded: Option<Lovelace>) {
+        let mut ctx = ctx_with(BTreeMap::from([(cred(1), account(amount))]));
+        ctx.withdraw_from(cred(1), amount);
+        assert_eq!(ctx.state.withdrawals.get(&cred(1)).copied(), recorded);
         assert_eq!(AccountsSlice::lookup(&ctx, &cred(1)).map(|a| a.rewards), Some(0));
     }
 

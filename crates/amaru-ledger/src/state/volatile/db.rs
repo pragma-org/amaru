@@ -1538,7 +1538,7 @@ mod tests {
 
     fn withdrawal_block(slot: u64) -> AnchoredVolatileFragment {
         let mut block = AnchoredVolatileFragment::fixture(slot, slot as u8);
-        block.fragment.withdrawals.insert(cred(1));
+        block.fragment.withdrawals.insert(cred(1), 5_000_000);
         block
     }
 

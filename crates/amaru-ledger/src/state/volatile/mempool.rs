@@ -166,7 +166,7 @@ mod tests {
             .unwrap();
 
         let mut withdrawal = VolatileFragment::default();
-        withdrawal.withdrawals.insert(credential);
+        withdrawal.withdrawals.insert(credential, 1_000_000);
 
         let fragments = [binding, withdrawal];
         let (base, mut appended) = databases_with_base(&base_fragment);

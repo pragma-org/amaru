@@ -286,7 +286,7 @@ pub trait AccountsSliceMut: AccountsSlice {
     fn unregister(&mut self, credential: Credential)
     -> Result<AccountState, UnregisterError<AccountState, Credential>>;
 
-    fn withdraw_from(&mut self, credential: Credential);
+    fn withdraw_from(&mut self, credential: Credential, amount: Lovelace);
 }
 
 /// An interface to help constructing the concrete AccountsSlice ahead of time.

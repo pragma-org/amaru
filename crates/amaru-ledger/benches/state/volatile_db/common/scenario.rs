@@ -209,9 +209,7 @@ impl Scenario {
             // little space.
             Self::Accounts => 65,
 
-            // While we only store a stake credential, withdrawals do need an amount as well. In the
-            // worse case, they also require a witness that's just a handful of bytes; with no
-            // signature whatsoever.
+            // A stake credential, an amount and a small native script witness.
             Self::Withdrawals => 40,
 
             // Committee member is either delegating to hot (2 credentials), or resigning (one
@@ -299,7 +297,7 @@ impl Scenario {
                     .for_each(|account| ctx.require_account(Cow::Borrowed(account)));
             }
             Self::Withdrawals => {
-                fragment.withdrawals.iter().for_each(|account| ctx.require_account(Cow::Borrowed(account)));
+                fragment.withdrawals.keys().for_each(|account| ctx.require_account(Cow::Borrowed(account)));
             }
             Self::Committee => {
                 fragment.committee.registered.keys().for_each(|cc_member| ctx.require_committee_member(cc_member));
@@ -524,7 +522,7 @@ fn step_fragment_accounts(fragment: &mut VolatileFragment, rng: &mut impl rand::
 fn step_fragment_withdrawals(fragment: &mut VolatileFragment, rng: &mut impl rand::Rng, _ix: usize) -> usize {
     let stake_credential = fixture::stake_credential(rng);
 
-    fragment.withdrawals.insert(stake_credential);
+    fragment.withdrawals.insert(stake_credential, 1_000_000);
 
     Scenario::Withdrawals.per_item_size()
 }
