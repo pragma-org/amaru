@@ -118,23 +118,20 @@ impl<'a> TxInfo<'a> {
         let votes = tx.votes.as_ref().map(PlutusVotes::from).unwrap_or_default();
 
         if let Some(plutus_v1_scripts) = witness_set.plutus_v1_script.as_ref() {
-            plutus_v1_scripts.iter().for_each(|script| {
-                let script = BorrowedScript::PlutusV1(script);
-                scripts.insert(script.script_hash(), script);
+            plutus_v1_scripts.iter().for_each(|(hash, script)| {
+                scripts.insert(*hash, BorrowedScript::PlutusV1(script));
             });
         }
 
         if let Some(plutus_v2_scripts) = witness_set.plutus_v2_script.as_ref() {
-            plutus_v2_scripts.iter().for_each(|script| {
-                let script = BorrowedScript::PlutusV2(script);
-                scripts.insert(script.script_hash(), script);
+            plutus_v2_scripts.iter().for_each(|(hash, script)| {
+                scripts.insert(*hash, BorrowedScript::PlutusV2(script));
             });
         }
 
         if let Some(plutus_v3_scripts) = witness_set.plutus_v3_script.as_ref() {
-            plutus_v3_scripts.iter().for_each(|script| {
-                let script = BorrowedScript::PlutusV3(script);
-                scripts.insert(script.script_hash(), script);
+            plutus_v3_scripts.iter().for_each(|(hash, script)| {
+                scripts.insert(*hash, BorrowedScript::PlutusV3(script));
             });
         }
 

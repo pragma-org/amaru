@@ -13,8 +13,7 @@
 // limitations under the License.
 
 use crate::{
-    BootstrapWitness, NativeScript, NonEmptyUniqueVec, NonEmptyVec, PlutusDataSet, PlutusScript, Redeemers,
-    VerificationKeyWitness, cbor,
+    BootstrapWitness, NativeScript, NonEmptyVec, PlutusDataSet, PlutusScripts, Redeemers, VerificationKeyWitness, cbor,
 };
 
 /// FIXME(cbor): Accidentally not a set
@@ -49,7 +48,7 @@ pub struct WitnessSet {
     pub bootstrap_witness: Option<NonEmptyVec<BootstrapWitness>>,
 
     #[n(3)]
-    pub plutus_v1_script: Option<NonEmptyUniqueVec<PlutusScript<1>>>,
+    pub plutus_v1_script: Option<PlutusScripts<1>>,
 
     #[n(4)]
     pub plutus_data: Option<PlutusDataSet>,
@@ -58,10 +57,10 @@ pub struct WitnessSet {
     pub redeemer: Option<Redeemers>,
 
     #[n(6)]
-    pub plutus_v2_script: Option<NonEmptyUniqueVec<PlutusScript<2>>>,
+    pub plutus_v2_script: Option<PlutusScripts<2>>,
 
     #[n(7)]
-    pub plutus_v3_script: Option<NonEmptyUniqueVec<PlutusScript<3>>>,
+    pub plutus_v3_script: Option<PlutusScripts<3>>,
 }
 
 impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for WitnessSet {
