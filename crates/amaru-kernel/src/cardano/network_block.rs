@@ -82,7 +82,7 @@ impl NetworkBlock {
 
     /// Decode the inner block from its raw CBOR representation.
     pub fn decode_block(&self) -> Result<Block, minicbor::decode::Error> {
-        minicbor::decode(&self.encoded_block)
+        cbor::from_cbor_no_leftovers(&self.encoded_block)
     }
 
     /// Decode only the header from the raw CBOR representation of the block.
@@ -122,19 +122,21 @@ impl minicbor::Encode<()> for NetworkBlock {
 
 impl<'b> minicbor::Decode<'b, ()> for NetworkBlock {
     fn decode(d: &mut minicbor::Decoder<'b>, _ctx: &mut ()) -> Result<Self, minicbor::decode::Error> {
-        let len = d.array()?;
-        if len != Some(2) {
-            return Err(minicbor::decode::Error::message(format!(
-                "invalid NetworkBlock array length. Expected 2, got {len:?}"
-            )));
-        }
-        let era_tag = d.decode()?;
-        let start = d.position();
-        d.skip()?; // skip exactly one CBOR item (the block term)
-        let end = d.position();
-        let bytes = &d.input()[start..end];
+        let era_tag = decode_era_tag(d)?;
+        // Use the typed decoder to locate the end of an embedded block.
+        let (_, bytes) = cbor::tee(d, |d| d.decode::<Block>())?;
         Ok(NetworkBlock { era_tag, encoded_block: bytes.to_vec() })
     }
+}
+
+fn decode_era_tag(d: &mut cbor::Decoder<'_>) -> Result<EraName, cbor::decode::Error> {
+    let len = d.array()?;
+    if len != Some(2) {
+        return Err(cbor::decode::Error::message(format!(
+            "invalid NetworkBlock array length. Expected 2, got {len:?}"
+        )));
+    }
+    d.decode()
 }
 
 impl Debug for NetworkBlock {
@@ -150,7 +152,13 @@ impl TryFrom<RawBlock> for NetworkBlock {
     type Error = minicbor::decode::Error;
 
     fn try_from(value: RawBlock) -> Result<Self, minicbor::decode::Error> {
-        minicbor::decode(&value)
+        // Block-fetch already frames a single block. Preserve the entire payload
+        // and defer decoding the body to the consensus stage.
+        let mut d = cbor::Decoder::new(&value);
+        let era_tag = decode_era_tag(&mut d)?;
+        let start = d.position();
+        d.array()?;
+        Ok(NetworkBlock { era_tag, encoded_block: value[start..].to_vec() })
     }
 }
 
