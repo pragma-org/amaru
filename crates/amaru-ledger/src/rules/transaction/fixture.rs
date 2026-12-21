@@ -55,7 +55,13 @@ pub(super) struct Fixture {
     #[serde(deserialize_with = "hex_to_bytes")]
     pub(super) transaction: Vec<u8>,
     pub(super) expected: Expected,
+    pub(super) expected_accounts: Option<ExpectedAccounts>,
 }
+
+#[derive(Deserialize)]
+pub(super) struct ExpectedAccounts(
+    #[serde(deserialize_with = "deserialize_accounts")] pub(super) BTreeMap<Credential, AccountState>,
+);
 
 #[derive(Deserialize)]
 pub(super) struct InitialState {

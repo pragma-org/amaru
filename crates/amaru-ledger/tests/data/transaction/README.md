@@ -66,6 +66,7 @@ required-field rules.
 | `point`               | `{ slot, transaction_index }`.                                                                                                                                                                                              |
 | `transaction`         | Hex-encoded CBOR.                                                                                                                                                                                                           |
 | `expected`            | `"Pass"`, `{ "predicate": "<Name>", ... }`, or `{ "decoding_failure": true }`. Some predicates carry extra fields; `ValidationTagMismatch` requires `description`, either `"PassedUnexpectedly"` or `"FailedUnexpectedly"`. |
+| `expected_accounts`   | Optional for `"Pass"`. Compare the complete resulting account set in the format of `initial_state.accounts`. An empty array requires no registered accounts. A registered account with zero rewards still has an entry.        |
 
 UTxO entries are pairs of hex-encoded CBOR: `input` is `TransactionInput`,
 `output` is the transaction output.
