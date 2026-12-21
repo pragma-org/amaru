@@ -14,7 +14,7 @@
 
 use std::fmt::Display;
 
-use amaru_kernel::{cbor, to_cbor, utils::string::display_collection};
+use amaru_kernel::cbor::{self, Encoded};
 
 use crate::tx_submission::{Blocking, MempoolTransaction, MempoolTransactionId};
 
@@ -22,24 +22,27 @@ use crate::tx_submission::{Blocking, MempoolTransaction, MempoolTransactionId};
 ///
 /// Each item carries its own era tag via [`MempoolTransactionId`] / [`MempoolTransaction`].
 #[derive(Debug, PartialEq, Eq, Clone, serde::Serialize, serde::Deserialize)]
-#[repr(u8)]
 pub enum Message {
     Init,
     RequestTxIdsBlocking(u16, u16),
     RequestTxIdsNonBlocking(u16, u16),
-    RequestTxs(Vec<MempoolTransactionId>),
-    ReplyTxIds(Vec<(MempoolTransactionId, u32)>),
-    ReplyTxs(Vec<MempoolTransaction>),
+    RequestTxs(Encoded<Vec<MempoolTransactionId>>),
+    ReplyTxIds(Encoded<Vec<(MempoolTransactionId, u32)>>),
+    ReplyTxs(Encoded<Vec<MempoolTransaction>>),
     Done,
 }
 
 impl Message {
-    /// This is copied from the `std::mem` docs, it is the official way.
-    fn discriminant(&self) -> u8 {
-        // SAFETY: Because `Self` is marked `repr(u8)`, its layout is a `repr(C)` `union`
-        // between `repr(C)` structs, each of which has the `u8` discriminant as its first
-        // field, so we can read the discriminant without offsetting the pointer.
-        unsafe { *<*const _>::from(self).cast::<u8>() }
+    fn rank(&self) -> u8 {
+        match self {
+            Message::Init => 0,
+            Message::RequestTxIdsBlocking(_, _) => 1,
+            Message::RequestTxIdsNonBlocking(_, _) => 2,
+            Message::RequestTxs(_) => 3,
+            Message::ReplyTxIds(_) => 4,
+            Message::ReplyTxs(_) => 5,
+            Message::Done => 6,
+        }
     }
 }
 
@@ -51,7 +54,7 @@ impl PartialOrd for Message {
 
 impl Ord for Message {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.discriminant().cmp(&other.discriminant()).then_with(|| match (self, other) {
+        self.rank().cmp(&other.rank()).then_with(|| match (self, other) {
             (Message::Init, Message::Init) => std::cmp::Ordering::Equal,
             (Message::RequestTxIdsBlocking(a1, b1), Message::RequestTxIdsBlocking(a2, b2)) => {
                 a1.cmp(a2).then_with(|| b1.cmp(b2))
@@ -61,11 +64,7 @@ impl Ord for Message {
             }
             (Message::RequestTxs(a1), Message::RequestTxs(a2)) => a1.cmp(a2),
             (Message::ReplyTxIds(a1), Message::ReplyTxIds(a2)) => a1.cmp(a2),
-            (Message::ReplyTxs(a1), Message::ReplyTxs(a2)) => {
-                let left = to_cbor(a1);
-                let right = to_cbor(a2);
-                left.cmp(&right)
-            }
+            (Message::ReplyTxs(a1), Message::ReplyTxs(a2)) => a1.cmp(a2),
             (Message::Done, Message::Done) => std::cmp::Ordering::Equal,
             _ => unreachable!(),
         })
@@ -106,30 +105,13 @@ impl cbor::Encode<()> for Message {
                 e.u16(*req)?;
             }
             Message::ReplyTxIds(ids) => {
-                e.array(2)?.u16(1)?;
-                e.begin_array()?;
-                for (id, size) in ids {
-                    e.array(2)?;
-                    e.encode(id)?;
-                    e.u32(*size)?;
-                }
-                e.end()?;
+                e.array(2)?.u16(1)?.encode(ids)?;
             }
             Message::RequestTxs(ids) => {
-                e.array(2)?.u16(2)?;
-                e.begin_array()?;
-                for id in ids {
-                    e.encode(id)?;
-                }
-                e.end()?;
+                e.array(2)?.u16(2)?.encode(ids)?;
             }
             Message::ReplyTxs(txs) => {
-                e.array(2)?.u16(3)?;
-                e.begin_array()?;
-                for tx in txs {
-                    e.encode(tx)?;
-                }
-                e.end()?;
+                e.array(2)?.u16(3)?.encode(txs)?;
             }
             Message::Done => {
                 e.array(1)?.u16(4)?;
@@ -160,15 +142,15 @@ impl<'b> cbor::Decode<'b, ()> for Message {
             }
             1 => {
                 cbor::check_tagged_array_length(1, len, 2)?;
-                Ok(Message::ReplyTxIds(decode_reply_tx_ids(d)?))
+                Ok(Message::ReplyTxIds(d.decode()?))
             }
             2 => {
                 cbor::check_tagged_array_length(2, len, 2)?;
-                Ok(Message::RequestTxs(decode_list(d)?))
+                Ok(Message::RequestTxs(d.decode()?))
             }
             3 => {
                 cbor::check_tagged_array_length(3, len, 2)?;
-                Ok(Message::ReplyTxs(decode_list(d)?))
+                Ok(Message::ReplyTxs(d.decode()?))
             }
             4 => {
                 cbor::check_tagged_array_length(4, len, 1)?;
@@ -183,57 +165,6 @@ impl<'b> cbor::Decode<'b, ()> for Message {
     }
 }
 
-/// Decode a CBOR array — definite or indefinite-length — of items implementing `Decode`.
-fn decode_list<'b, T>(d: &mut cbor::Decoder<'b>) -> Result<Vec<T>, cbor::decode::Error>
-where
-    T: cbor::Decode<'b, ()>,
-{
-    let len = d.array()?;
-    let mut items = Vec::new();
-    match len {
-        Some(len) => {
-            for _ in 0..len {
-                items.push(d.decode()?);
-            }
-        }
-        None => {
-            while d.datatype()? != cbor::data::Type::Break {
-                items.push(d.decode()?);
-            }
-            d.skip()?;
-        }
-    }
-    Ok(items)
-}
-
-/// Decode the payload of a `ReplyTxIds` message: a (possibly indefinite-length) array of
-/// `[[era_index, tx_id], size]` pairs.
-fn decode_reply_tx_ids(d: &mut cbor::Decoder<'_>) -> Result<Vec<(MempoolTransactionId, u32)>, cbor::decode::Error> {
-    let len = d.array()?;
-    let mut items = Vec::new();
-    match len {
-        Some(len) => {
-            for _ in 0..len {
-                items.push(decode_reply_tx_id(d)?);
-            }
-        }
-        None => {
-            while d.datatype()? != cbor::data::Type::Break {
-                items.push(decode_reply_tx_id(d)?);
-            }
-            d.skip()?;
-        }
-    }
-    Ok(items)
-}
-
-/// Decode a single `[[era_index, tx_id], size]` pair from a `ReplyTxIds` payload.
-fn decode_reply_tx_id(d: &mut cbor::Decoder<'_>) -> Result<(MempoolTransactionId, u32), cbor::decode::Error> {
-    let pair_len = d.array()?;
-    cbor::check_tagged_array_length(0, pair_len, 2)?;
-    Ok((d.decode()?, d.u32()?))
-}
-
 impl Display for Message {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -244,30 +175,9 @@ impl Display for Message {
             Message::RequestTxIdsNonBlocking(ack, req) => {
                 write!(f, "RequestTxIdsNonBlocking(ack: {}, req: {})", ack, req,)
             }
-            Message::ReplyTxIds(ids) => {
-                write!(
-                    f,
-                    "ReplyTxIds(ids: [{}])",
-                    ids.iter()
-                        .map(|(tagged, size)| format!("({}/{}, {})", tagged.era, tagged.id.short(), size))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            }
-            Message::RequestTxs(ids) => {
-                write!(
-                    f,
-                    "RequestTxs(ids: [{}])",
-                    display_collection(ids.iter().map(|tagged| format!("{}/{}", tagged.era, tagged.id.short())))
-                )
-            }
-            Message::ReplyTxs(txs) => {
-                write!(
-                    f,
-                    "ReplyTxs(txs: [{}])",
-                    display_collection(txs.iter().map(|tagged| format!("{}/{}", tagged.era(), tagged.tx_id().short())))
-                )
-            }
+            Message::ReplyTxIds(ids) => write!(f, "ReplyTxIds({} bytes)", ids.as_bytes().len()),
+            Message::RequestTxs(ids) => write!(f, "RequestTxs({} bytes)", ids.as_bytes().len()),
+            Message::ReplyTxs(txs) => write!(f, "ReplyTxs({} bytes)", txs.as_bytes().len()),
             Message::Done => write!(f, "Done"),
         }
     }
@@ -300,7 +210,7 @@ mod tests {
 
     #[test]
     fn reply_txs_decoding() {
-        let message = Message::ReplyTxs(vec![create_transaction(0)]);
+        let message = Message::ReplyTxs(Encoded::indefinite(&[create_transaction(0)]));
         let encoded = to_cbor(&message);
 
         let mut d = cbor::Decoder::new(&encoded);
@@ -345,6 +255,7 @@ mod tests {
 
         let message: Message = from_cbor_no_leftovers_with(&encoded, &mut ()).expect("decode a reply_txs message");
         let Message::ReplyTxs(txs) = &message else { panic!("expected a reply_txs message, got {message:?}") };
+        let txs = txs.decode().expect("decode the transactions");
         assert_eq!(txs[0].as_ref(), tx_bytes.as_slice());
         assert_eq!(to_cbor(&message), encoded);
     }
@@ -353,7 +264,7 @@ mod tests {
     fn reply_tx_ids_decoding() {
         let ids =
             vec![(MempoolTransactionId { era: EraName::Conway, id: TransactionId::new(Hash::new([1u8; 32])) }, 42)];
-        let encoded = to_cbor(&Message::ReplyTxIds(ids));
+        let encoded = to_cbor(&Message::ReplyTxIds(Encoded::indefinite(&ids)));
 
         let mut d = cbor::Decoder::new(&encoded);
         assert_eq!(d.array().unwrap(), Some(2)); // outer definite array
@@ -374,7 +285,7 @@ mod tests {
     #[test]
     fn request_txs_decoding() {
         let ids = vec![MempoolTransactionId { era: EraName::Conway, id: TransactionId::new(Hash::new([3u8; 32])) }];
-        let encoded = to_cbor(&Message::RequestTxs(ids));
+        let encoded = to_cbor(&Message::RequestTxs(Encoded::indefinite(&ids)));
 
         let mut d = cbor::Decoder::new(&encoded);
         assert_eq!(d.array().unwrap(), Some(2)); // outer definite array
@@ -416,12 +327,12 @@ mod tests {
             (MempoolTransactionId { era: EraName::Conway, id: TransactionId::new(Hash::new([1u8; 32])) }, 42),
             (MempoolTransactionId { era: EraName::Conway, id: TransactionId::new(Hash::new([2u8; 32])) }, 99),
         ];
-        assert_roundtrip(Message::ReplyTxIds(ids));
+        assert_roundtrip(Message::ReplyTxIds(Encoded::indefinite(&ids)));
     }
 
     #[test]
     fn reply_tx_ids_empty_roundtrip() {
-        assert_roundtrip(Message::ReplyTxIds(vec![]));
+        assert_roundtrip(Message::ReplyTxIds(Encoded::indefinite(&[])));
     }
 
     #[test]
@@ -430,24 +341,24 @@ mod tests {
             MempoolTransactionId { era: EraName::Conway, id: TransactionId::new(Hash::new([3u8; 32])) },
             MempoolTransactionId { era: EraName::Conway, id: TransactionId::new(Hash::new([4u8; 32])) },
         ];
-        assert_roundtrip(Message::RequestTxs(ids));
+        assert_roundtrip(Message::RequestTxs(Encoded::indefinite(&ids)));
     }
 
     #[test]
     fn request_txs_empty_roundtrip() {
-        assert_roundtrip(Message::RequestTxs(vec![]));
+        assert_roundtrip(Message::RequestTxs(Encoded::indefinite(&[])));
     }
 
     #[test]
     fn reply_txs_empty_roundtrip() {
-        assert_roundtrip(Message::ReplyTxs(vec![]));
+        assert_roundtrip(Message::ReplyTxs(Encoded::indefinite(&[])));
     }
 
     #[test]
     fn reply_tx_ids_mixed_eras_roundtrip() {
         let ids =
             vec![(MempoolTransactionId { era: EraName::Conway, id: TransactionId::new(Hash::new([1u8; 32])) }, 42)];
-        assert_roundtrip(Message::ReplyTxIds(ids));
+        assert_roundtrip(Message::ReplyTxIds(Encoded::indefinite(&ids)));
     }
 
     // HELPERS
@@ -529,19 +440,19 @@ mod tests {
 
     prop_compose! {
         fn reply_tx_ids_message()(ids in any_tagged_id_and_sizes_vec()) -> Message {
-            Message::ReplyTxIds(ids)
+            Message::ReplyTxIds(Encoded::indefinite(&ids))
         }
     }
 
     prop_compose! {
         fn request_txs_message()(ids in any_tagged_id_vec()) -> Message {
-            Message::RequestTxs(ids)
+            Message::RequestTxs(Encoded::indefinite(&ids))
         }
     }
 
     prop_compose! {
         fn reply_txs_message()(txs in any_tagged_tx_vec()) -> Message {
-            Message::ReplyTxs(txs)
+            Message::ReplyTxs(Encoded::indefinite(&txs))
         }
     }
 

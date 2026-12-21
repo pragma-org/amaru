@@ -59,7 +59,7 @@ pub use data_structures::{
 
 pub mod cbor {
     pub use amaru_minicbor_extra::{
-        IndefiniteArray, IndefiniteMap, TAG_MAP_259, TAG_SET_258, WithOriginalBytes, WithSize, allow_tag,
+        Encoded, IndefiniteArray, IndefiniteMap, TAG_MAP_259, TAG_SET_258, WithOriginalBytes, WithSize, allow_tag,
         btree_map_with_unique_keys, check_tagged_array_length, collect_array_item_bytes, collect_map_value_bytes,
         count_bytes, decode_break, decode_bytes, decode_integer, decode_string, encode_bytestring,
         encode_indefinite_array, encode_indefinite_map, encode_variable_length_array, encode_variable_length_map,

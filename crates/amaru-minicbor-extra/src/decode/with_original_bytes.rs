@@ -25,7 +25,7 @@ pub struct WithOriginalBytes<A> {
 }
 
 /// JSON/human-readable as lowercase hex, binary (cbor4ii) as a CBOR byte string.
-mod serde_bytes {
+pub(super) mod serde_bytes {
     use std::fmt;
 
     use serde::{
