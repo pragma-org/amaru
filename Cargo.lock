@@ -229,6 +229,7 @@ dependencies = [
  "hashbrown 0.17.1",
  "hyper 1.11.1",
  "hyper-util",
+ "indexmap 2.14.2",
  "insta",
  "ipnet",
  "itertools 0.13.0",
