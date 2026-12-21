@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{ExUnits, MemoizedPlutusData, cbor};
+use crate::{ExUnits, MemoizedPlutusData, cbor, protocol_version::PROTOCOL_VERSION_12};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, cbor::Encode)]
 #[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
@@ -25,6 +25,11 @@ pub struct RedeemerValue {
 
 impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for RedeemerValue {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+        // The outer pair is a tuple. Only its nested execution units use the legacy record decoder.
+        if ctx.protocol_version() < PROTOCOL_VERSION_12 {
+            let (data, ex_units) = d.decode_with(ctx)?;
+            return Ok(Self { data, ex_units });
+        }
         cbor::heterogeneous_array_v12(d, ctx, 2, |d, ctx| {
             Ok(Self { data: d.decode_with(ctx)?, ex_units: d.decode_with(ctx)? })
         })

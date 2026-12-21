@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Bytes, Hash, Hasher, KeyValuePairs, Metadatum, NativeScript, PlutusScript, cbor, to_cbor};
+use crate::{
+    Bytes, Hash, Hasher, KeyValuePairs, Metadatum, NativeScript, PlutusScript, cbor,
+    protocol_version::PROTOCOL_VERSION_12, to_cbor,
+};
 
 /// Transaction metadata, keyed by label.
 pub type Metadata = KeyValuePairs<u64, Metadatum>;
@@ -274,12 +277,26 @@ impl AuxiliaryData {
         d: &mut cbor::Decoder<'b>,
         ctx: &mut C,
     ) -> Result<AuxiliaryDataBody, cbor::decode::Error> {
-        cbor::heterogeneous_array(d, |d, assert_len| {
-            assert_len(2)?;
+        let fields = |d: &mut cbor::Decoder<'b>, ctx: &mut C| {
             let metadata = d.decode_with(ctx)?;
             let native_scripts = d.decode_with(ctx)?;
             Ok(AuxiliaryDataBody::Allegra { metadata, native_scripts })
-        })
+        };
+
+        // Preserve the existing handling of non-empty indefinite arrays. Only an
+        // immediate break before version 12 puts the fields outside the array.
+        let mut probe = d.probe();
+        if ctx.protocol_version() < PROTOCOL_VERSION_12
+            && probe.array()?.is_none()
+            && probe.datatype()? == cbor::Type::Break
+        {
+            cbor::heterogeneous_array_v12(d, ctx, 2, fields)
+        } else {
+            cbor::heterogeneous_array(d, |d, assert_len| {
+                assert_len(2)?;
+                fields(d, ctx)
+            })
+        }
     }
 
     /// Decode some auxiliary data using the Conway-era codecs

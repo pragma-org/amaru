@@ -1,0 +1,5 @@
+kind: Security
+body: Nodes now continue syncing past valid Conway blocks that previously caused repeated blocks.decode_failed and blocks.timeout messages.
+time: 2026-12-21T12:41:41.449451+01:00
+custom:
+    Area: amaru-kernel

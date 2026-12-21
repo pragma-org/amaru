@@ -340,6 +340,7 @@ mod tests {
     /// A value with no assets is the same value as a bare coin, and the ledger re-encodes it as one.
     #[test_case(&[0x82, 0x01, 0xa0]             ; "definite empty multiasset")]
     #[test_case(&[0x82, 0x01, 0xbf, 0xff]       ; "indefinite empty multiasset")]
+    #[test_case(&[0x9f, 0xff, 0x01, 0xa0]       ; "Conway record with empty multiasset")]
     fn empty_multiasset_collapses_to_coin(bytes: &[u8]) {
         let mut version = PROTOCOL_VERSION_10;
         let value: Value = from_cbor_no_leftovers_with(bytes, &mut version).unwrap();

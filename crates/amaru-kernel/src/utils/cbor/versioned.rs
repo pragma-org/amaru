@@ -83,14 +83,9 @@ pub fn decode_string_v12<'b, C: HasProtocolVersion>(
     }
 }
 
-/// Decode a heterogeneous CBOR array of exactly `len` elements:
-///
-///  - Definite-length only below protocol version 12
-///  - Definite- or indefinite-length from version 12 onwards.
-///
-/// This mirrors the `Decode`/`RecD` combinator the Haskell Cardano node applies below version 12,
-/// which checks for the closing break before reading any field and so rejects the indefinite form,
-/// against `decodeRecordNamed` from version 12, which accepts both.
+/// Decode a ledger record of exactly `len` fields. Before version 12 the Haskell
+/// `RecD` decoder checks the array length or consumes the closing break *before*
+/// reading the fields. From version 12 the fields must be inside the array.
 pub fn heterogeneous_array_v12<'b, C: HasProtocolVersion, A>(
     d: &mut cbor::Decoder<'b>,
     ctx: &mut C,
@@ -103,7 +98,8 @@ pub fn heterogeneous_array_v12<'b, C: HasProtocolVersion, A>(
             elems(d, ctx)
         })
     } else {
-        amaru_minicbor_extra::heterogeneous_array_definite(d, len, |d| elems(d, ctx))
+        amaru_minicbor_extra::heterogeneous_array(d, |_, assert_len| assert_len(len))?;
+        elems(d, ctx)
     }
 }
 
@@ -160,6 +156,18 @@ mod tests {
     fn chunked_text_decodes_from_version_12() {
         let mut d = cbor::Decoder::new(CHUNKED_TEXT);
         assert_eq!(decode_string_v12(&mut d, &PROTOCOL_VERSION_12).unwrap().as_ref(), "abcd");
+    }
+
+    #[test]
+    fn only_pre_v12_execution_units_accept_detached_fields_in_a_redeemer() {
+        use crate::RedeemerValue;
+
+        let nested = [0x82, 0, 0x9f, 0xff, 1, 2];
+        let outer = [0x9f, 0xff, 0, 0x82, 1, 2];
+        assert!(cbor::from_cbor_no_leftovers::<RedeemerValue>(&nested).is_ok());
+        assert!(cbor::from_cbor_no_leftovers::<RedeemerValue>(&outer).is_err());
+        let mut version = PROTOCOL_VERSION_12;
+        assert!(cbor::from_cbor_no_leftovers_with::<_, RedeemerValue>(&nested, &mut version).is_err());
     }
 
     #[test]
