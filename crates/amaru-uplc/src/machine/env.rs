@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::{fmt, iter::successors};
+
 use super::value::Value;
 use crate::{arena::Arena, binder::Eval};
 
@@ -20,7 +22,6 @@ use crate::{arena::Arena, binder::Eval};
 /// This is a skew-binary random-access list: a chain of perfect binary trees whose sizes are
 /// strictly increasing, except that the first two may be equal. `push` allocates one node and
 /// `lookup` visits a number of nodes logarithmic in the number of bindings.
-#[derive(Debug)]
 pub struct Env<'a, V>(Option<&'a Node<'a, V>>)
 where
     V: Eval<'a>;
@@ -30,7 +31,6 @@ where
 ///
 /// `next` is the tree holding the bindings older than every binding of this one. A tree is built
 /// from the first two trees of a chain, so the right subtree is `left.next`.
-#[derive(Debug)]
 struct Node<'a, V>
 where
     V: Eval<'a>,
@@ -51,6 +51,21 @@ where
 }
 
 impl<'a, V> Copy for Env<'a, V> where V: Eval<'a> {}
+
+// NOTE: Only prints the number of bindings
+//
+// Subtrees and closures share their bindings,
+// so printing the values themselves could take exponential time.
+impl<'a, V> fmt::Debug for Env<'a, V>
+where
+    V: Eval<'a>,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let size: usize = successors(self.0, |tree| tree.next).map(|tree| tree.size).sum();
+
+        write!(f, "Env({size} bindings)")
+    }
+}
 
 impl<'a, V> Env<'a, V>
 where
@@ -124,8 +139,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::iter::successors;
-
     use proptest::prelude::*;
 
     use super::*;
