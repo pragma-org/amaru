@@ -85,7 +85,7 @@ where
         Self(None)
     }
 
-    pub fn push(self, arena: &'a Arena, arg: &'a Value<'a, V>) -> Self {
+    pub fn push(&self, arena: &'a Arena, arg: &'a Value<'a, V>) -> Self {
         if let Some(first) = self.0
             && let Some(second) = first.previous
             && first.size == second.size
@@ -102,7 +102,7 @@ where
     }
 
     /// De Bruijn indices are 1-based: index 1 is the most recent binding.
-    pub fn lookup(self, index: usize) -> Option<&'a Value<'a, V>> {
+    pub fn lookup(&self, index: usize) -> Option<&'a Value<'a, V>> {
         let mut offset = index.checked_sub(1)?;
         let mut tree = self.0?;
 
