@@ -160,19 +160,22 @@ mod tests {
 
     proptest! {
         #[test]
-        fn lookup_returns_the_value_pushed_n_bindings_ago(size in 0usize..2000) {
+        fn lookup_matches_array_lookup(tags in prop::collection::vec(any::<usize>(), 0..2000)) {
             let arena = Arena::new();
 
-            let env = (0..size).fold(Env::<DeBruijn>::empty(), |env, tag| {
-                env.push(&arena, Value::constr_empty(&arena, tag))
+            let env = tags.iter().fold(Env::<DeBruijn>::empty(), |env, tag| {
+                env.push(&arena, Value::constr_empty(&arena, *tag))
             });
 
-            for index in 1..=size {
-                prop_assert!(matches!(env.lookup(index), Some(Value::Constr(tag, _)) if *tag == size - index));
-            }
+            for index in 0..=tags.len() + 1 {
+                let from_env = env.lookup(index).map(|value| {
+                    let Value::Constr(tag, _) = value else { unreachable!("only constrs are pushed") };
+                    tag
+                });
+                let from_array = tags.len().checked_sub(index).and_then(|position| tags.get(position));
 
-            prop_assert!(env.lookup(0).is_none());
-            prop_assert!(env.lookup(size + 1).is_none());
+                prop_assert_eq!(from_env, from_array);
+            }
         }
 
         #[test]
