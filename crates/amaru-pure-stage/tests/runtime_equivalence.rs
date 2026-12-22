@@ -1234,11 +1234,7 @@ fn install_self(graph: &mut impl StageGraph, size: usize) -> (StageRef<u8>, Send
 
 fn try_send_to_self(runtime: Runtime, size: usize) {
     let _guards = register();
-    let expect = if size == 0 {
-        vec![Report::Try(1, TrySend::Full), Report::Try(2, TrySend::Full)]
-    } else {
-        vec![Report::Try(1, TrySend::Queued), Report::Try(2, TrySend::Full), Report::Saw(1)]
-    };
+    let expect = vec![Report::Try(1, TrySend::Queued), Report::Try(2, TrySend::Full), Report::Saw(1)];
     match runtime {
         Runtime::Simulation => {
             let mut network = SimulationBuilder::default();
@@ -1375,7 +1371,7 @@ fn install_park(
             }
             out
         },
-        0,
+        1,
     );
     let dest_ref = dest.sender();
     let blocker = graph.stage("blocker", async |st: ParkProbe, _: u8, eff| {
@@ -1417,6 +1413,7 @@ fn try_send_does_not_pass_a_parked_sender(runtime: Runtime) {
             sim.enqueue_msg(&dest, [0]);
             sim.run(Run::default()).assert_sleeping();
             assert_eq!(rx.try_next(), Some(Report::Holding));
+            sim.enqueue_msg(&dest, [1]);
             sim.enqueue_msg(&blocker, [0]);
             sim.enqueue_msg(&probe, [0]);
             sim.run(Run::until(started + CALL_TIMEOUT)).assert_sleeping();
@@ -1435,6 +1432,7 @@ fn try_send_does_not_pass_a_parked_sender(runtime: Runtime) {
                 to_dest.send(0).await.unwrap();
                 settle().await;
                 assert_eq!(rx.try_next(), Some(Report::Holding));
+                to_dest.send(1).await.unwrap();
                 to_blocker.send(0).await.unwrap();
                 settle().await;
                 to_probe.send(0).await.unwrap();
@@ -2145,16 +2143,6 @@ fn try_send_to_self_size_one_tokio() {
 }
 
 #[test]
-fn try_send_to_self_size_zero_simulation() {
-    try_send_to_self(Runtime::Simulation, 0);
-}
-
-#[test]
-fn try_send_to_self_size_zero_tokio() {
-    try_send_to_self(Runtime::Tokio, 0);
-}
-
-#[test]
 fn try_send_fanout_skips_full_peer_simulation() {
     try_send_fanout_skips_full_peer(Runtime::Simulation);
 }
@@ -2192,6 +2180,89 @@ fn per_stage_mailbox_size_simulation() {
 #[test]
 fn per_stage_mailbox_size_tokio() {
     mailbox_accepts_n_then_try_send_is_full(Runtime::Tokio, Some(2));
+}
+
+fn install_zero(graph: &mut impl StageGraph) {
+    graph.stage_with_mailbox_size("zero", async |st: (), _: u8, _eff| st, 0);
+}
+
+#[test]
+#[should_panic(expected = "stage `zero` needs a mailbox size of at least 1")]
+fn mailbox_size_zero_is_rejected_simulation() {
+    install_zero(&mut SimulationBuilder::default());
+}
+
+#[test]
+#[should_panic(expected = "stage `zero` needs a mailbox size of at least 1")]
+fn mailbox_size_zero_is_rejected_tokio() {
+    install_zero(&mut TokioBuilder::default());
+}
+
+#[test]
+#[should_panic(expected = "the default mailbox size must be at least 1")]
+fn default_mailbox_size_zero_is_rejected_simulation() {
+    let _ = SimulationBuilder::default().with_mailbox_size(0);
+}
+
+#[test]
+#[should_panic(expected = "the default mailbox size must be at least 1")]
+fn default_mailbox_size_zero_is_rejected_tokio() {
+    let _ = TokioBuilder::default().with_mailbox_size(0);
+}
+
+fn install_dynamic_zero(graph: &mut impl StageGraph) -> (StageRef<u8>, Sender<u8>) {
+    let root = graph.stage("root", async |st: (), _: u8, eff| {
+        let _child = eff.stage_with_mailbox_size("child", async |st: (), _: u8, _eff| st, 0).await;
+        st
+    });
+    let root_ref = root.sender();
+    graph.wire_up(root, ());
+    let tx = graph.input(&root_ref);
+    (root_ref, tx)
+}
+
+fn dynamic_mailbox_size_zero_is_rejected(runtime: Runtime) {
+    let _guards = register();
+    let panic = match runtime {
+        Runtime::Simulation => {
+            let mut network = SimulationBuilder::default();
+            let (root, _tx) = install_dynamic_zero(&mut network);
+            let mut sim = network.run(test_runtime().handle());
+            sim.enqueue_msg(&root, [0]);
+            std::panic::catch_unwind(AssertUnwindSafe(|| {
+                sim.run(Run::default());
+            }))
+            .expect_err("a child stage with mailbox size 0 must not be created")
+        }
+        Runtime::Tokio => {
+            let rt = paused_runtime();
+            let mut network = TokioBuilder::default();
+            let (_root, tx) = install_dynamic_zero(&mut network);
+            let running = network.run(rt.handle().clone());
+            rt.block_on(async move {
+                tx.send(0).await.unwrap();
+                tokio::time::timeout(HOLD, running.join())
+                    .await
+                    .expect("the root stage must fail instead of creating the child")
+                    .expect_err("a child stage with mailbox size 0 must not be created")
+                    .into_panic()
+            })
+        }
+    };
+    assert_eq!(
+        panic.downcast_ref::<String>().map(String::as_str),
+        Some("stage `child` needs a mailbox size of at least 1")
+    );
+}
+
+#[test]
+fn dynamic_mailbox_size_zero_is_rejected_simulation() {
+    dynamic_mailbox_size_zero_is_rejected(Runtime::Simulation);
+}
+
+#[test]
+fn dynamic_mailbox_size_zero_is_rejected_tokio() {
+    dynamic_mailbox_size_zero_is_rejected(Runtime::Tokio);
 }
 
 #[test]

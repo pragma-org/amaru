@@ -181,17 +181,11 @@ impl Clock for TokioClock {
 }
 
 struct PendingStage {
-    mailbox_size: usize,
-    tx: channel::Sender,
     rx: channel::Receiver,
     transition: TransitionFactory,
 }
 
 /// Open a bulk mailbox.
-///
-/// Capacity zero is a rendezvous: the channel has one slot, and the stage task holds that slot
-/// whenever it is not waiting to receive. A message is admitted only while the stage is idle,
-/// the slot is empty, and no blocking sender is already waiting on it.
 fn open_mailbox(size: usize, name: Name, waits_for: Arc<WaitsFor>) -> (channel::Sender, channel::Receiver) {
     channel::channel(size, name, waits_for)
 }
@@ -269,9 +263,12 @@ impl TokioBuilder {
     /// being processed does not count. Defaults to [`DEFAULT_MAILBOX_SIZE`], matching
     /// [`SimulationBuilder::with_mailbox_size`](crate::simulation::SimulationBuilder::with_mailbox_size).
     /// A single stage uses [`StageGraph::stage_with_mailbox_size`].
-    /// Zero is a rendezvous: a message is admitted only when the destination is already
-    /// waiting and no sender is parked ahead.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `size` is zero.
     pub fn with_mailbox_size(mut self, size: usize) -> Self {
+        assert!(size > 0, "the default mailbox size must be at least 1");
         self.inner.mailbox_size = size;
         self
     }
@@ -311,9 +308,10 @@ impl StageGraph for TokioBuilder {
         St: SendData,
     {
         // THIS MUST MATCH THE SIMULATION BUILDER
+        assert!(mailbox_size > 0, "stage `{}` needs a mailbox size of at least 1", name.as_ref());
         let name = stage_name(&mut self.inner.stage_counter.lock(), name.as_ref());
         let (tx, rx) = open_mailbox(mailbox_size, name.clone(), self.inner.waits_for.clone());
-        self.inner.senders.lock().insert(name.clone(), tx.clone());
+        self.inner.senders.lock().insert(name.clone(), tx);
 
         let me = StageRef::new(name.clone());
         let clock = self.inner.clock.clone();
@@ -341,7 +339,7 @@ impl StageGraph for TokioBuilder {
                     as BoxFuture<'static, Box<dyn SendData>>
             }) as Transition
         });
-        self.pending.insert(name.clone(), PendingStage { mailbox_size, tx, rx, transition: ff });
+        self.pending.insert(name.clone(), PendingStage { rx, transition: ff });
 
         StageBuildRef { name, network: Box::new(()), mailbox_size, _ph: PhantomData }
     }
@@ -353,13 +351,13 @@ impl StageGraph for TokioBuilder {
         state: St,
     ) -> StageStateRef<Msg, St> {
         let StageBuildRef { name, .. } = stage;
-        let PendingStage { rx, tx, mailbox_size, transition: ff } =
+        let PendingStage { rx, transition: ff } =
             self.pending.remove(&name).expect("stage was already wired or was not created here");
         let stage_name = name.clone();
         let state = Box::new(state);
         let termination_tx = self.termination_tx.clone();
         self.tasks.push(Box::new(move |inner| {
-            let stage = run_stage_boxed(state, rx, tx, mailbox_size, ff, stage_name.clone(), inner.clone());
+            let stage = run_stage_boxed(state, rx, ff, stage_name.clone(), inner.clone());
             Box::pin(async move {
                 let _termination = DropGuard::new(termination_tx, |tx| {
                     tx.send_replace(true);
@@ -427,8 +425,6 @@ fn new_senders_drop_guard(inner: Arc<TokioInner>, stage_name: Name) -> DropGuard
 fn run_stage_boxed(
     mut state: Box<dyn SendData>,
     rx: channel::Receiver,
-    tx: channel::Sender,
-    mailbox_size: usize,
     transition: TransitionFactory,
     stage_name: Name,
     inner: Arc<TokioInner>,
@@ -462,11 +458,6 @@ fn run_stage_boxed(
         });
 
         let mut msgs = VecDeque::new();
-        // Capacity zero: hold the only slot while this stage is not parked in `recv`, so a
-        // second message cannot sit in the buffer. Dropped just before waiting, reclaimed
-        // before the next transition. A blocking sender already queued on the semaphore is
-        // given the slot instead (`try_reserve_owned` fails); `try_send` cannot take it.
-        let mut idle_hold: Option<channel::OwnedPermit> = None;
 
         inner.trace_buffer.lock().push_state(&stage_name, &state);
 
@@ -476,9 +467,6 @@ fn run_stage_boxed(
             // A fired timeout stays in `TimeoutHeap::due` until it is chosen here, so
             // the next slot is not armed while this one is still unreceived.
             if msgs.is_empty() && !timeouts.has_due() {
-                if mailbox_size == 0 {
-                    idle_hold.take();
-                }
                 let poll_timers = !timers.is_empty();
                 // if multiple timers have fired since the last poll, we need them all so that we can deliver them in order
                 let mut timer_chunks = (&mut timers).ready_chunks(1000);
@@ -493,9 +481,6 @@ fn run_stage_boxed(
                         tracing::error!(%stage_name, "stage sender dropped");
                         break;
                     }
-                }
-                if mailbox_size == 0 {
-                    idle_hold = tx.clone().try_reserve_owned().ok();
                 }
             }
 
@@ -904,16 +889,8 @@ async fn interpreter(
             StageEffect::WireStage(name, transition, initial_state, tombstone, mailbox_size) => {
                 tracing::debug!("stage `{name}` wired");
                 let (tx, rx) = open_mailbox(mailbox_size, name.clone(), inner.waits_for.clone());
-                inner.senders.lock().insert(name.clone(), tx.clone());
-                let stage = run_stage_boxed(
-                    initial_state,
-                    rx,
-                    tx,
-                    mailbox_size,
-                    transition.into_inner(),
-                    name.clone(),
-                    inner.clone(),
-                );
+                inner.senders.lock().insert(name.clone(), tx);
+                let stage = run_stage_boxed(initial_state, rx, transition.into_inner(), name.clone(), inner.clone());
                 let (done_tx, done_rx) = oneshot::channel();
                 let handle = tokio::spawn(async move {
                     stage.await;

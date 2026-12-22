@@ -150,7 +150,7 @@ pub(crate) fn channel(capacity: usize, name: Name, waits_for: Arc<WaitsFor>) -> 
         }),
         name,
         waits_for,
-        capacity: capacity.max(1),
+        capacity,
     });
     (Sender { inner: inner.clone() }, Receiver { inner })
 }

@@ -211,11 +211,11 @@ impl CallNotAdmitted {
 
 /// Result of [`Effects::try_send`].
 ///
-/// See that method for how each variant is chosen, including blackhole, self-send,
-/// capacity zero, and parked senders.
+/// See that method for how each variant is chosen, including blackhole, self-send, and
+/// parked senders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TrySend {
-    /// The message is in the destination mailbox, or was handed straight to a waiting receiver.
+    /// The message is in the destination mailbox.
     Queued,
     /// Not admitted, and will not be admitted later.
     Full,
@@ -263,17 +263,13 @@ impl<M> Effects<M> {
     /// retried: [`TrySend::Full`] means it will never be admitted later.
     ///
     /// * [`TrySend::Queued`] — admitted. The message is in the destination mailbox, or the
-    ///   destination is the blackhole and the message is dropped, or the capacity is zero and
-    ///   the destination was already waiting to receive.
+    ///   destination is the blackhole and the message is dropped.
     /// * [`TrySend::Full`] — not admitted. The mailbox has no free slot, or a blocking
     ///   [`send`](Self::send) is already parked on this destination and owns the next slot.
     /// * [`TrySend::Gone`] — the destination stage does not exist.
     ///
     /// The result is the effect's response ([`StageResponse::TrySend`]). The traced request
     /// is the attempt ([`Effect::TrySend`]) and does not carry that result.
-    ///
-    /// Capacity zero admits a message only while the destination is waiting to receive, its
-    /// mailbox is empty, and no sender is already parked.
     #[expect(clippy::panic)]
     #[track_caller]
     pub fn try_send<Msg: SendData>(&self, target: &StageRef<Msg>, msg: Msg) -> BoxFuture<'static, TrySend> {
@@ -571,6 +567,10 @@ impl<M> Effects<M> {
     ///
     /// The size is fixed before the handle is returned. Stages this one later creates
     /// with [`stage`](Self::stage) still use this effect's mailbox size.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `mailbox_size` is zero.
     #[expect(clippy::future_not_send)]
     pub async fn stage_with_mailbox_size<Msg, St, F, Fut>(
         &self,
@@ -584,6 +584,7 @@ impl<M> Effects<M> {
         Msg: SendData + serde::de::DeserializeOwned,
         St: SendData,
     {
+        assert!(mailbox_size > 0, "stage `{}` needs a mailbox size of at least 1", name.as_ref());
         let name = Name::from(name.as_ref());
 
         let name = airlock_effect(&self.effect, StageEffect::AddStage(name), |eff| match eff {
