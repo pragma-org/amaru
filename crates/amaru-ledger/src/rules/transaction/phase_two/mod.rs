@@ -439,6 +439,7 @@ mod tests {
     }
 
     #[test_case(15 => matches Err(PreparationError::TransactionTranslation(TxInfoTranslationError::InvalidValidityInterval(EraHistoryError::PastTimeHorizon))); "past the tip's horizon")]
+    #[test_case(10 => matches Err(PreparationError::TransactionTranslation(TxInfoTranslationError::InvalidValidityInterval(EraHistoryError::PastTimeHorizon))); "at the tip's horizon")]
     #[test_case(9 => matches Ok(_); "within the tip's horizon")]
     fn tx_info_forecast_horizon_is_computed_from_ledger_tip(
         upper_bound: u64,
