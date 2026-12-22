@@ -1,0 +1,5 @@
+kind: Fixed
+body: Corrected deposit and refund accounting for some transactions.
+time: 2026-12-22T10:51:18.287847-05:00
+custom:
+    Area: amaru-ledger
