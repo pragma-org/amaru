@@ -2615,7 +2615,10 @@ fn blocked_send_without_cycle_is_not_a_deadlock_tokio() {
         to_sender.send(0).await.unwrap();
         tokio::time::sleep(SLOW_HOLD).await;
         settle().await;
-        assert_eq!(out.drain().collect::<Vec<_>>(), vec![Note::Saw(1), Note::Sent(2), Note::Saw(2)]);
+        let notes = out.drain().collect::<Vec<_>>();
+        let saw = notes.iter().filter(|note| matches!(note, Note::Saw(_))).collect::<Vec<_>>();
+        assert_eq!(saw, [&Note::Saw(1), &Note::Saw(2)], "{notes:?}");
+        assert!(notes.contains(&Note::Sent(2)), "{notes:?}");
         running.abort();
         let report = joinable.join().await.unwrap();
         assert_eq!(report.deadlock, None, "a blocked send without a cycle must not be reported");

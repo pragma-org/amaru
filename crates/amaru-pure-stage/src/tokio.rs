@@ -47,7 +47,7 @@ use crate::{
     drop_guard::DropGuard,
     effect::{CallExtra, CallNotAdmitted, CallTimeout, CanSupervise, StageEffect, StageResponse, TransitionFactory},
     effect_box::EffectBox,
-    mailbox::{WaitEdge, WaitsFor, channel},
+    mailbox::{self, BlockedSend, mailbox},
     resources::Resources,
     sender::StageRefExtra,
     serde::NoDebug,
@@ -67,11 +67,10 @@ pub struct SendError {
 }
 
 struct TokioInner {
-    senders: Mutex<BTreeMap<Name, channel::Sender>>,
+    senders: Mutex<BTreeMap<Name, mailbox::Sender>>,
     handles: Mutex<Vec<JoinHandle<()>>>,
     failures: Mutex<Vec<JoinError>>,
     unexpected_exits: Mutex<Vec<Name>>,
-    waits_for: Arc<WaitsFor>,
     deadlock: Mutex<Option<DeadlockReport>>,
     stopping: AtomicBool,
     clock: Arc<dyn Clock + Send + Sync>,
@@ -91,7 +90,6 @@ impl TokioInner {
             handles: Default::default(),
             failures: Default::default(),
             unexpected_exits: Default::default(),
-            waits_for: Arc::new(WaitsFor::new()),
             deadlock: Default::default(),
             stopping: AtomicBool::new(false),
             clock: Arc::new(TokioClock),
@@ -142,23 +140,16 @@ pub struct DeadlockReport {
     pub description: String,
 }
 
-fn deadlock_report(
-    cycle: &[WaitEdge],
-    waits_for: &WaitsFor,
-    senders: &BTreeMap<Name, channel::Sender>,
-) -> DeadlockReport {
-    let edges = waits_for.edges();
+fn deadlock_report(cycle: &[BlockedSend], senders: &BTreeMap<Name, mailbox::Sender>) -> DeadlockReport {
     let blocks =
-        edges.iter().map(|e| SendBlock { from: e.from.clone(), to: e.to.clone(), is_call: false }).collect::<Vec<_>>();
+        cycle.iter().map(|e| SendBlock { from: e.from.clone(), to: e.to.clone(), is_call: false }).collect::<Vec<_>>();
     let mut description = String::new();
     let _ = writeln!(description, "blocked sends:");
-    for edge in &edges {
-        let tag = if cycle.contains(edge) { " [cycle]" } else { "" };
-        let msg = waits_for.msg_type_of(&edge.from).unwrap_or("");
-        let _ = writeln!(description, "  {} -> {}{tag}: {msg}", edge.from, edge.to);
+    for send in cycle {
+        let _ = writeln!(description, "  {} -> {} [cycle]: {}", send.from, send.to, send.msg);
     }
     let _ = writeln!(description, "cycle mailbox occupancy:");
-    for name in cycle.iter().map(|edge| &edge.from).collect::<BTreeSet<_>>() {
+    for name in cycle.iter().map(|send| &send.from).collect::<BTreeSet<_>>() {
         match senders.get(name) {
             Some(tx) => {
                 let max = tx.max_capacity();
@@ -181,13 +172,8 @@ impl Clock for TokioClock {
 }
 
 struct PendingStage {
-    rx: channel::Receiver,
+    rx: mailbox::Receiver,
     transition: TransitionFactory,
-}
-
-/// Open a bulk mailbox.
-fn open_mailbox(size: usize, name: Name, waits_for: Arc<WaitsFor>) -> (channel::Sender, channel::Receiver) {
-    channel::channel(size, name, waits_for)
 }
 
 /// A [`StageGraph`] implementation that dispatches each stage as a task on the Tokio global pool.
@@ -310,7 +296,7 @@ impl StageGraph for TokioBuilder {
         // THIS MUST MATCH THE SIMULATION BUILDER
         assert!(mailbox_size > 0, "stage `{}` needs a mailbox size of at least 1", name.as_ref());
         let name = stage_name(&mut self.inner.stage_counter.lock(), name.as_ref());
-        let (tx, rx) = open_mailbox(mailbox_size, name.clone(), self.inner.waits_for.clone());
+        let (tx, rx) = mailbox(name.clone(), mailbox_size);
         self.inner.senders.lock().insert(name.clone(), tx);
 
         let me = StageRef::new(name.clone());
@@ -424,7 +410,7 @@ fn new_senders_drop_guard(inner: Arc<TokioInner>, stage_name: Name) -> DropGuard
 // clippy is lying, changing to async fn does not work.
 fn run_stage_boxed(
     mut state: Box<dyn SendData>,
-    rx: channel::Receiver,
+    rx: mailbox::Receiver,
     transition: TransitionFactory,
     stage_name: Name,
     inner: Arc<TokioInner>,
@@ -512,6 +498,7 @@ fn run_stage_boxed(
                 &inner,
                 &effect,
                 &stage_name,
+                &rx,
                 &mut timers,
                 &mut cancel_senders,
                 &mut scheduled_pending,
@@ -555,7 +542,7 @@ fn mk_sender<Msg: SendData>(stage: &StageRef<Msg>, inner: &TokioInner) -> Sender
             Some(transform) => transform(Box::new(msg)),
             None => Box::new(msg),
         };
-        Box::pin(async move { tx.send(payload).await.map_err(|_| crate::SendError::new(target)) })
+        Box::pin(async move { tx.send(payload, None).await.map_err(|_| crate::SendError::new(target)) })
     }))
 }
 
@@ -656,7 +643,7 @@ async fn poll_with_ingress<T>(
 /// send future leaves the mailbox unchanged. A closed mailbox or a dropped reply does not
 /// finish the call early; the caller stays suspended until the deadline.
 async fn await_call(
-    tx: Option<channel::Sender>,
+    tx: Option<mailbox::Sender>,
     msg: Box<dyn SendData>,
     rx: oneshot::Receiver<Box<dyn SendData>>,
     duration: Duration,
@@ -666,7 +653,7 @@ async fn await_call(
     // that has not been admitted is never delivered later. A send that already completed
     // stays in the mailbox; the deadline does not pull it back out.
     let response = match tx {
-        Some(tx) => match tokio::time::timeout_at(deadline, tx.send(msg)).await {
+        Some(tx) => match tokio::time::timeout_at(deadline, tx.send(msg, None)).await {
             Ok(Ok(())) => match reply_until(deadline, rx).await {
                 Some(msg) => msg,
                 // Admitted, then the deadline passed: `CallAdmission::TimedOut`. The request stays queued.
@@ -706,6 +693,7 @@ async fn interpreter(
     inner: &Arc<TokioInner>,
     effect: &EffectBox,
     name: &Name,
+    own_mailbox: &mailbox::Receiver,
     timers: &mut FuturesUnordered<BoxFuture<'static, PriorityMessage>>,
     cancel_senders: &mut BTreeMap<ScheduleId, watch::Sender<bool>>,
     scheduled_pending: &mut usize,
@@ -755,23 +743,17 @@ async fn interpreter(
             StageEffect::Send(target, None, msg) => {
                 let tx = inner.senders.lock().get(&target).cloned();
                 if let Some(tx) = tx {
-                    match tx.try_reserve() {
-                        Ok(permit) => permit.send(msg),
-                        Err(channel::TrySendError::Closed(())) => {}
-                        Err(channel::TrySendError::Full(())) => {
-                            let send = tx.send_named(name.clone(), msg.typetag_name(), msg);
-                            if let Err(channel::SendError::Deadlock(cycle)) =
-                                poll_with_ingress(send, timers, cancel_senders, timeouts, msgs).await
-                            {
-                                let report = deadlock_report(&cycle, &inner.waits_for, &inner.senders.lock());
-                                tracing::error!(
-                                    "stage messaging deadlock detected, aborting the stage graph:\n{}",
-                                    report.description
-                                );
-                                inner.deadlock.lock().get_or_insert(report);
-                                inner.request_abort();
-                            }
-                        }
+                    let send = tx.send(msg, Some(own_mailbox));
+                    if let Err(mailbox::SendError::Deadlock(cycle)) =
+                        poll_with_ingress(send, timers, cancel_senders, timeouts, msgs).await
+                    {
+                        let report = deadlock_report(&cycle, &inner.senders.lock());
+                        tracing::error!(
+                            "stage messaging deadlock detected, aborting the stage graph:\n{}",
+                            report.description
+                        );
+                        inner.deadlock.lock().get_or_insert(report);
+                        inner.request_abort();
                     }
                 } else {
                     tracing::debug!(stage = %target, "message send dropped: stage gone");
@@ -779,35 +761,17 @@ async fn interpreter(
                 StageResponse::Unit
             }
             StageEffect::TrySend(target, msg) => {
-                // `None` is a blackhole (dropped, reported as queued). `Some` is a real mailbox.
-                enum Slot {
-                    Blackhole,
-                    Missing,
-                    Reserved(channel::OwnedPermit),
-                    Full,
-                    Closed,
-                }
-                let slot = if target.is_empty() {
+                let outcome = if target.is_empty() {
                     tracing::warn!(stage = %name, "try_send to blackhole stage dropped");
-                    Slot::Blackhole
+                    TrySend::Queued
                 } else {
-                    match inner.senders.lock().get(&target).cloned() {
-                        None => Slot::Missing,
-                        Some(tx) => match tx.try_reserve_owned() {
-                            Ok(permit) => Slot::Reserved(permit),
-                            Err(channel::TrySendError::Full(())) => Slot::Full,
-                            Err(channel::TrySendError::Closed(())) => Slot::Closed,
-                        },
+                    let tx = inner.senders.lock().get(&target).cloned();
+                    match tx.map(|tx| tx.try_send(msg)) {
+                        Some(Ok(())) => TrySend::Queued,
+                        Some(Err(mailbox::TrySendError::Full(_))) => TrySend::Full,
+                        Some(Err(mailbox::TrySendError::Closed(_))) | None => TrySend::Gone,
                     }
                 };
-                let outcome = match &slot {
-                    Slot::Blackhole | Slot::Reserved(_) => TrySend::Queued,
-                    Slot::Full => TrySend::Full,
-                    Slot::Missing | Slot::Closed => TrySend::Gone,
-                };
-                if let Slot::Reserved(permit) = slot {
-                    permit.send(msg);
-                }
                 StageResponse::TrySend(outcome)
             }
             StageEffect::Call(target, duration, msg) => {
@@ -867,7 +831,7 @@ async fn interpreter(
                     let msg = inject(result);
                     let tx = inner2.senders.lock().get(&target).cloned();
                     if let Some(tx) = tx {
-                        if tx.send(msg).await.is_err() {
+                        if tx.send(msg, None).await.is_err() {
                             tracing::debug!(stage = %target, "detach result dropped: stage gone");
                         }
                     } else {
@@ -888,7 +852,7 @@ async fn interpreter(
             }
             StageEffect::WireStage(name, transition, initial_state, tombstone, mailbox_size) => {
                 tracing::debug!("stage `{name}` wired");
-                let (tx, rx) = open_mailbox(mailbox_size, name.clone(), inner.waits_for.clone());
+                let (tx, rx) = mailbox(name.clone(), mailbox_size);
                 inner.senders.lock().insert(name.clone(), tx);
                 let stage = run_stage_boxed(initial_state, rx, transition.into_inner(), name.clone(), inner.clone());
                 let (done_tx, done_rx) = oneshot::channel();
