@@ -15,9 +15,9 @@
 use std::sync::Arc;
 
 use amaru_kernel::{
-    Anchor, Ballot, BallotId, CertificatePointer, CompactMap, CompactSet, ConstitutionalCommitteeMemberStatus,
-    Credential, DRep, DRepRegistration, Epoch, Lovelace, MemoizedTransactionOutput, Point, PoolId, PoolParams,
-    ProposalId, Slot, TransactionInput,
+    Anchor, Ballot, BallotId, CertificatePointer, CompactMap, ConstitutionalCommitteeMemberStatus, Credential, DRep,
+    DRepRegistration, Epoch, Lovelace, MemoizedTransactionOutput, Point, PoolId, PoolParams, ProposalId, Slot,
+    TransactionInput,
 };
 
 use crate::{
@@ -57,7 +57,7 @@ pub type CommitteeDiff = DiffBind<Credential, ConstitutionalCommitteeMemberStatu
 /// Every DRep deregistration, with a storage removal pointer only if the DRep existed at block start.
 /// `None` explicitly cancels a registration created within this block.
 pub type DRepDeregistrations = CompactMap<Credential, Option<CertificatePointer>, 1>;
-pub type Withdrawals = CompactSet<Credential, 4>;
+pub type Withdrawals = CompactMap<Credential, Lovelace, 4>;
 pub type Proposals = CompactMap<ProposalId, Arc<ProposalState>, 1>;
 pub type VoteDiff = DiffSet<BallotId, Ballot, 1, 1>;
 pub type UtxoDiff = DiffSet<TransactionInput, Arc<MemoizedTransactionOutput>, 64, 128>;
@@ -167,7 +167,7 @@ impl AnchoredVolatileFragment {
             donations,
             governance_activity,
             governance_activity_reset: if proposals.is_empty() { None } else { Some(GovernanceActivityReset::Reset) },
-            withdrawals: withdrawals.into_iter(),
+            withdrawals: withdrawals.into_iter().map(|(credential, _)| credential),
             add: store::Columns {
                 utxo: utxo.produced.into_iter().map(|(input, output)| (input, Arc::unwrap_or_clone(output))),
                 pools: add_pools(pools.registered.into_iter()),
