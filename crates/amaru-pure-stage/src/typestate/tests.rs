@@ -680,6 +680,32 @@ mod occupancy {
 }
 
 #[allow(dead_code)]
+mod occupancy_two_switches {
+    use crate::typestate::{DescribeStates, prelude::*};
+
+    make_states!(Live { Idle, Hold; Busy, Done } switch Idle | Hold, terminal Done);
+    on_receive!(Idle as IdleIn {});
+    on_receive!(Hold as HoldIn {});
+    on_receive!(Busy as BusyIn {});
+    on_receive!(Done as DoneIn {});
+
+    #[test]
+    fn every_listed_switch_is_switch() {
+        let idle: Live = initial_state::<Idle>().into();
+        let hold: Live = initial_state::<Hold>().into();
+        assert!(idle.in_switch());
+        assert!(hold.in_switch());
+        assert!(!idle.is_terminal());
+        let occ = <Live as DescribeStates>::describe_states();
+        assert_eq!(occ.get(Idle::NAME), Some(&Occupancy::Switch));
+        assert_eq!(occ.get(Hold::NAME), Some(&Occupancy::Switch));
+        assert_eq!(occ.get(Busy::NAME), Some(&Occupancy::Remote));
+        assert_eq!(occ.get(Done::NAME), Some(&Occupancy::Terminal));
+        assert_eq!(<Live as DescribeStates>::initial(), Idle::NAME);
+    }
+}
+
+#[allow(dead_code)]
 mod occupancy_switch_only {
     use crate::typestate::{DescribeStates, prelude::*};
 
