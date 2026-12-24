@@ -246,6 +246,12 @@ pub(crate) struct Cli {
     #[clap(long, env = "AMARU_COLOR", default_value = "auto")]
     pub(crate) color: Color,
 
+    /// Write RocksDB counters to each database's LOG file every five seconds.
+    ///
+    /// Disabled by default. Histograms and timers remain disabled.
+    #[arg(long, global = true, env = "AMARU_ROCKSDB_STATS", action)]
+    pub(crate) rocksdb_stats: bool,
+
     // These hidden global flags preserve the pre-command-scoped interface. New deployments
     // should use the command-local options in `LogOptions` instead.
     #[arg(long = "with-json-traces", global = true, hide = true, env = "AMARU_WITH_JSON_TRACES", action)]

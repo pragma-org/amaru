@@ -14,8 +14,9 @@
 
 #![cfg(unix)]
 
-use std::{process::Output, time::Duration};
+use std::{fs, process::Output, time::Duration};
 
+use amaru_stores::rocksdb::{RocksDbConfig, consensus::RocksDBStore};
 use assert_cmd::{Command, cargo::cargo_bin};
 use tempfile::TempDir;
 
@@ -112,6 +113,30 @@ fn amaru_help(args: &[&str]) -> anyhow::Result<String> {
     let output = command.output()?;
     assert!(output.status.success(), "amaru {} --help failed", args.join(" "));
     Ok(String::from_utf8(output.stdout)?)
+}
+
+#[test]
+fn rocksdb_stats_are_global_and_opt_in() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    RocksDBStore::create(RocksDbConfig::new(dir.path().into()))?;
+
+    for (args, enabled) in [
+        (vec!["dev", "chain", "migrate"], false),
+        (vec!["--rocksdb-stats", "dev", "chain", "migrate"], true),
+        (vec!["dev", "chain", "migrate", "--rocksdb-stats"], true),
+    ] {
+        Command::new(cargo_bin("amaru"))
+            .args(args)
+            .args(["--network", "preprod", "--db-chain"])
+            .arg(dir.path())
+            .env_remove("AMARU_ROCKSDB_STATS")
+            .assert()
+            .success();
+
+        let log = fs::read_to_string(dir.path().join("LOG"))?;
+        assert_eq!(log.lines().any(|line| line.ends_with("Options.stats_dump_period_sec: 5")), enabled);
+    }
+    Ok(())
 }
 
 #[test]

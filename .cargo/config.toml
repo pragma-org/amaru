@@ -5,6 +5,7 @@ fmt-amaru = "fmt --all -- --check"
 clippy-amaru = "clippy --workspace --all-targets -- -D warnings"
 check-amaru = "check --workspace --all-targets"
 build-amaru = "build --workspace --all-targets"
+build-profiling = "build -p amaru --bin amaru --profile profiling --features tikv-jemallocator/stats"
 deny-amaru = "deny --locked --config .cargo/deny.toml check licenses sources"
 
 [env]
