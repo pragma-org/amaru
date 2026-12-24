@@ -1,0 +1,26 @@
+{
+  "title": "datum list with a non-minimal length header",
+  "description": "An output carrying a datum hash, with the matching supplemental datum in a witness set datum list whose one-element length is written on two bytes.",
+  "category": "scripts",
+  "network": "preprod",
+  "era_history": {
+    "$ref": "common/era-history/preprod-conway.json"
+  },
+  "protocol_parameters": {
+    "$ref": "common/protocol-parameters/preprod-conway-v10.json"
+  },
+  "initial_state": {
+    "utxo": [
+      {
+        "input": "825820b39cc3037064590c2edcf39bba85f578b73666d99cdb2a0fe8b74cbb2627b44400",
+        "output": "a200581d6093c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8011a004c4b40"
+      }
+    ]
+  },
+  "point": {
+    "slot": 0,
+    "transaction_index": 0
+  },
+  "transaction": "84a500d9010281825820b39cc3037064590c2edcf39bba85f578b73666d99cdb2a0fe8b74cbb2627b444000181a300581d6093c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8011a0049bc830282005820923918e403bf43c34b4ef6b48eb2ee04babed17320d8d1b9ff9ad086e86f44ec021a00028ebd0b582087bbc9a67266d5cdcacc3a46549b56c25051037bf25bcc274b6aad9fbb4a381a0f00a200d90102818258202152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db125840ed5199e663df3faa542ccf64779309dd1655b05349bb522d719f177af329e1fef8bcd199937cb049bf63b796a08ec3f6684bc440537a65a8f8f3cb1c15cc500b049801d87980f5f6",
+  "expected": "Pass"
+}
