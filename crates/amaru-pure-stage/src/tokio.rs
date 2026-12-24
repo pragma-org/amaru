@@ -19,7 +19,8 @@
 
 use std::{
     any::Any,
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fmt::Write as _,
     future::{Future, poll_fn},
     marker::PhantomData,
     sync::{
@@ -35,10 +36,7 @@ use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
 use parking_lot::Mutex;
 use tokio::{
     runtime::Handle,
-    sync::{
-        mpsc::{self, Receiver},
-        oneshot, watch,
-    },
+    sync::{oneshot, watch},
     task::{JoinError, JoinHandle},
 };
 use tracing::trace_span;
@@ -49,10 +47,11 @@ use crate::{
     drop_guard::DropGuard,
     effect::{CallExtra, CallNotAdmitted, CallTimeout, CanSupervise, StageEffect, StageResponse, TransitionFactory},
     effect_box::EffectBox,
+    mailbox::{self, BlockedSend, mailbox},
     resources::Resources,
     sender::StageRefExtra,
     serde::NoDebug,
-    simulation::Transition,
+    simulation::{SendBlock, Transition},
     stage_name,
     stage_ref::StageStateRef,
     stagegraph::StageGraphRunning,
@@ -68,10 +67,11 @@ pub struct SendError {
 }
 
 struct TokioInner {
-    senders: Mutex<BTreeMap<Name, mpsc::Sender<Box<dyn SendData>>>>,
+    senders: Mutex<BTreeMap<Name, mailbox::Sender>>,
     handles: Mutex<Vec<JoinHandle<()>>>,
     failures: Mutex<Vec<JoinError>>,
     unexpected_exits: Mutex<Vec<Name>>,
+    deadlock: Mutex<Option<DeadlockReport>>,
     stopping: AtomicBool,
     clock: Arc<dyn Clock + Send + Sync>,
     global_epoch_offset: Duration,
@@ -90,6 +90,7 @@ impl TokioInner {
             handles: Default::default(),
             failures: Default::default(),
             unexpected_exits: Default::default(),
+            deadlock: Default::default(),
             stopping: AtomicBool::new(false),
             clock: Arc::new(TokioClock),
             global_epoch_offset: Duration::ZERO,
@@ -133,6 +134,35 @@ fn reap_finished_handles(handles: &mut Vec<JoinHandle<()>>, failures: &mut Vec<J
     });
 }
 
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct DeadlockReport {
+    pub blocks: Vec<SendBlock>,
+    pub description: String,
+}
+
+fn deadlock_report(cycle: &[BlockedSend], senders: &BTreeMap<Name, mailbox::Sender>) -> DeadlockReport {
+    let blocks =
+        cycle.iter().map(|e| SendBlock { from: e.from.clone(), to: e.to.clone(), is_call: false }).collect::<Vec<_>>();
+    let mut description = String::new();
+    let _ = writeln!(description, "blocked sends:");
+    for send in cycle {
+        let _ = writeln!(description, "  {} -> {} [cycle]: {}", send.from, send.to, send.msg);
+    }
+    let _ = writeln!(description, "cycle mailbox occupancy:");
+    for name in cycle.iter().map(|send| &send.from).collect::<BTreeSet<_>>() {
+        match senders.get(name) {
+            Some(tx) => {
+                let max = tx.max_capacity();
+                let _ = writeln!(description, "  {name}: {}/{max}", max - tx.capacity());
+            }
+            None => {
+                let _ = writeln!(description, "  {name}: <stage gone>");
+            }
+        }
+    }
+    DeadlockReport { blocks, description }
+}
+
 struct TokioClock;
 impl Clock for TokioClock {
     fn now(&self, global_epoch_offset: Duration) -> Instant {
@@ -142,20 +172,8 @@ impl Clock for TokioClock {
 }
 
 struct PendingStage {
-    mailbox_size: usize,
-    tx: mpsc::Sender<Box<dyn SendData>>,
-    rx: mpsc::Receiver<Box<dyn SendData>>,
+    rx: mailbox::Receiver,
     transition: TransitionFactory,
-}
-
-/// Open a bulk mailbox.
-///
-/// `tokio::sync::mpsc::channel(0)` panics (the buffer must be at least 1). Capacity zero is
-/// still a rendezvous: the channel has one slot, and the stage task holds that slot whenever
-/// it is not waiting to receive. A message is admitted only while the stage is idle, the
-/// slot is empty, and no blocking sender is already waiting on it.
-fn open_mailbox(size: usize) -> (mpsc::Sender<Box<dyn SendData>>, mpsc::Receiver<Box<dyn SendData>>) {
-    mpsc::channel(size.max(1))
 }
 
 /// A [`StageGraph`] implementation that dispatches each stage as a task on the Tokio global pool.
@@ -231,9 +249,12 @@ impl TokioBuilder {
     /// being processed does not count. Defaults to [`DEFAULT_MAILBOX_SIZE`], matching
     /// [`SimulationBuilder::with_mailbox_size`](crate::simulation::SimulationBuilder::with_mailbox_size).
     /// A single stage uses [`StageGraph::stage_with_mailbox_size`].
-    /// Zero is a rendezvous: a message is admitted only when the destination is already
-    /// waiting and no sender is parked ahead.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `size` is zero.
     pub fn with_mailbox_size(mut self, size: usize) -> Self {
+        assert!(size > 0, "the default mailbox size must be at least 1");
         self.inner.mailbox_size = size;
         self
     }
@@ -273,9 +294,10 @@ impl StageGraph for TokioBuilder {
         St: SendData,
     {
         // THIS MUST MATCH THE SIMULATION BUILDER
+        assert!(mailbox_size > 0, "stage `{}` needs a mailbox size of at least 1", name.as_ref());
         let name = stage_name(&mut self.inner.stage_counter.lock(), name.as_ref());
-        let (tx, rx) = open_mailbox(mailbox_size);
-        self.inner.senders.lock().insert(name.clone(), tx.clone());
+        let (tx, rx) = mailbox(name.clone(), mailbox_size);
+        self.inner.senders.lock().insert(name.clone(), tx);
 
         let me = StageRef::new(name.clone());
         let clock = self.inner.clock.clone();
@@ -303,7 +325,7 @@ impl StageGraph for TokioBuilder {
                     as BoxFuture<'static, Box<dyn SendData>>
             }) as Transition
         });
-        self.pending.insert(name.clone(), PendingStage { mailbox_size, tx, rx, transition: ff });
+        self.pending.insert(name.clone(), PendingStage { rx, transition: ff });
 
         StageBuildRef { name, network: Box::new(()), mailbox_size, _ph: PhantomData }
     }
@@ -315,13 +337,13 @@ impl StageGraph for TokioBuilder {
         state: St,
     ) -> StageStateRef<Msg, St> {
         let StageBuildRef { name, .. } = stage;
-        let PendingStage { rx, tx, mailbox_size, transition: ff } =
+        let PendingStage { rx, transition: ff } =
             self.pending.remove(&name).expect("stage was already wired or was not created here");
         let stage_name = name.clone();
         let state = Box::new(state);
         let termination_tx = self.termination_tx.clone();
         self.tasks.push(Box::new(move |inner| {
-            let stage = run_stage_boxed(state, rx, tx, mailbox_size, ff, stage_name.clone(), inner.clone());
+            let stage = run_stage_boxed(state, rx, ff, stage_name.clone(), inner.clone());
             Box::pin(async move {
                 let _termination = DropGuard::new(termination_tx, |tx| {
                     tx.send_replace(true);
@@ -388,9 +410,7 @@ fn new_senders_drop_guard(inner: Arc<TokioInner>, stage_name: Name) -> DropGuard
 // clippy is lying, changing to async fn does not work.
 fn run_stage_boxed(
     mut state: Box<dyn SendData>,
-    mut rx: Receiver<Box<dyn SendData + 'static>>,
-    tx: mpsc::Sender<Box<dyn SendData>>,
-    mailbox_size: usize,
+    rx: mailbox::Receiver,
     transition: TransitionFactory,
     stage_name: Name,
     inner: Arc<TokioInner>,
@@ -424,11 +444,6 @@ fn run_stage_boxed(
         });
 
         let mut msgs = VecDeque::new();
-        // Capacity zero: hold the only slot while this stage is not parked in `recv`, so a
-        // second message cannot sit in the buffer. Dropped just before waiting, reclaimed
-        // before the next transition. A blocking sender already queued on the semaphore is
-        // given the slot instead (`try_reserve_owned` fails); `try_send` cannot take it.
-        let mut idle_hold: Option<mpsc::OwnedPermit<Box<dyn SendData>>> = None;
 
         inner.trace_buffer.lock().push_state(&stage_name, &state);
 
@@ -438,9 +453,6 @@ fn run_stage_boxed(
             // A fired timeout stays in `TimeoutHeap::due` until it is chosen here, so
             // the next slot is not armed while this one is still unreceived.
             if msgs.is_empty() && !timeouts.has_due() {
-                if mailbox_size == 0 {
-                    idle_hold.take();
-                }
                 let poll_timers = !timers.is_empty();
                 // if multiple timers have fired since the last poll, we need them all so that we can deliver them in order
                 let mut timer_chunks = (&mut timers).ready_chunks(1000);
@@ -455,9 +467,6 @@ fn run_stage_boxed(
                         tracing::error!(%stage_name, "stage sender dropped");
                         break;
                     }
-                }
-                if mailbox_size == 0 {
-                    idle_hold = tx.clone().try_reserve_owned().ok();
                 }
             }
 
@@ -489,6 +498,7 @@ fn run_stage_boxed(
                 &inner,
                 &effect,
                 &stage_name,
+                &rx,
                 &mut timers,
                 &mut cancel_senders,
                 &mut scheduled_pending,
@@ -532,7 +542,7 @@ fn mk_sender<Msg: SendData>(stage: &StageRef<Msg>, inner: &TokioInner) -> Sender
             Some(transform) => transform(Box::new(msg)),
             None => Box::new(msg),
         };
-        Box::pin(async move { tx.send(payload).await.map_err(|_| crate::SendError::new(target)) })
+        Box::pin(async move { tx.send(payload, None).await.map_err(|_| crate::SendError::new(target)) })
     }))
 }
 
@@ -633,7 +643,7 @@ async fn poll_with_ingress<T>(
 /// send future leaves the mailbox unchanged. A closed mailbox or a dropped reply does not
 /// finish the call early; the caller stays suspended until the deadline.
 async fn await_call(
-    tx: Option<mpsc::Sender<Box<dyn SendData>>>,
+    tx: Option<mailbox::Sender>,
     msg: Box<dyn SendData>,
     rx: oneshot::Receiver<Box<dyn SendData>>,
     duration: Duration,
@@ -643,7 +653,7 @@ async fn await_call(
     // that has not been admitted is never delivered later. A send that already completed
     // stays in the mailbox; the deadline does not pull it back out.
     let response = match tx {
-        Some(tx) => match tokio::time::timeout_at(deadline, tx.send(msg)).await {
+        Some(tx) => match tokio::time::timeout_at(deadline, tx.send(msg, None)).await {
             Ok(Ok(())) => match reply_until(deadline, rx).await {
                 Some(msg) => msg,
                 // Admitted, then the deadline passed: `CallAdmission::TimedOut`. The request stays queued.
@@ -683,6 +693,7 @@ async fn interpreter(
     inner: &Arc<TokioInner>,
     effect: &EffectBox,
     name: &Name,
+    own_mailbox: &mailbox::Receiver,
     timers: &mut FuturesUnordered<BoxFuture<'static, PriorityMessage>>,
     cancel_senders: &mut BTreeMap<ScheduleId, watch::Sender<bool>>,
     scheduled_pending: &mut usize,
@@ -732,42 +743,35 @@ async fn interpreter(
             StageEffect::Send(target, None, msg) => {
                 let tx = inner.senders.lock().get(&target).cloned();
                 if let Some(tx) = tx {
-                    poll_with_ingress(tx.send(msg), timers, cancel_senders, timeouts, msgs).await.ok();
+                    let send = tx.send(msg, Some(own_mailbox));
+                    if let Err(mailbox::SendError::Deadlock(cycle)) =
+                        poll_with_ingress(send, timers, cancel_senders, timeouts, msgs).await
+                    {
+                        let report = deadlock_report(&cycle, &inner.senders.lock());
+                        tracing::error!(
+                            "stage messaging deadlock detected, aborting the stage graph:\n{}",
+                            report.description
+                        );
+                        inner.deadlock.lock().get_or_insert(report);
+                        inner.request_abort();
+                    }
                 } else {
                     tracing::debug!(stage = %target, "message send dropped: stage gone");
                 }
                 StageResponse::Unit
             }
             StageEffect::TrySend(target, msg) => {
-                // `None` is a blackhole (dropped, reported as queued). `Some` is a real mailbox.
-                enum Slot {
-                    Blackhole,
-                    Missing,
-                    Reserved(mpsc::OwnedPermit<Box<dyn SendData>>),
-                    Full,
-                    Closed,
-                }
-                let slot = if target.is_empty() {
+                let outcome = if target.is_empty() {
                     tracing::warn!(stage = %name, "try_send to blackhole stage dropped");
-                    Slot::Blackhole
+                    TrySend::Queued
                 } else {
-                    match inner.senders.lock().get(&target).cloned() {
-                        None => Slot::Missing,
-                        Some(tx) => match tx.try_reserve_owned() {
-                            Ok(permit) => Slot::Reserved(permit),
-                            Err(mpsc::error::TrySendError::Full(_)) => Slot::Full,
-                            Err(mpsc::error::TrySendError::Closed(_)) => Slot::Closed,
-                        },
+                    let tx = inner.senders.lock().get(&target).cloned();
+                    match tx.map(|tx| tx.try_send(msg)) {
+                        Some(Ok(())) => TrySend::Queued,
+                        Some(Err(mailbox::TrySendError::Full(_))) => TrySend::Full,
+                        Some(Err(mailbox::TrySendError::Closed(_))) | None => TrySend::Gone,
                     }
                 };
-                let outcome = match &slot {
-                    Slot::Blackhole | Slot::Reserved(_) => TrySend::Queued,
-                    Slot::Full => TrySend::Full,
-                    Slot::Missing | Slot::Closed => TrySend::Gone,
-                };
-                if let Slot::Reserved(permit) = slot {
-                    permit.send(msg);
-                }
                 StageResponse::TrySend(outcome)
             }
             StageEffect::Call(target, duration, msg) => {
@@ -827,7 +831,7 @@ async fn interpreter(
                     let msg = inject(result);
                     let tx = inner2.senders.lock().get(&target).cloned();
                     if let Some(tx) = tx {
-                        if tx.send(msg).await.is_err() {
+                        if tx.send(msg, None).await.is_err() {
                             tracing::debug!(stage = %target, "detach result dropped: stage gone");
                         }
                     } else {
@@ -848,17 +852,9 @@ async fn interpreter(
             }
             StageEffect::WireStage(name, transition, initial_state, tombstone, mailbox_size) => {
                 tracing::debug!("stage `{name}` wired");
-                let (tx, rx) = open_mailbox(mailbox_size);
-                inner.senders.lock().insert(name.clone(), tx.clone());
-                let stage = run_stage_boxed(
-                    initial_state,
-                    rx,
-                    tx,
-                    mailbox_size,
-                    transition.into_inner(),
-                    name.clone(),
-                    inner.clone(),
-                );
+                let (tx, rx) = mailbox(name.clone(), mailbox_size);
+                inner.senders.lock().insert(name.clone(), tx);
+                let stage = run_stage_boxed(initial_state, rx, transition.into_inner(), name.clone(), inner.clone());
                 let (done_tx, done_rx) = oneshot::channel();
                 let handle = tokio::spawn(async move {
                     stage.await;
@@ -931,6 +927,7 @@ async fn interpreter(
 #[must_use = "inspect unexpected_exits even when no task panicked"]
 pub struct TokioJoinReport {
     pub unexpected_exits: Vec<Name>,
+    pub deadlock: Option<DeadlockReport>,
 }
 
 /// Handle to the running stages.
@@ -991,7 +988,10 @@ impl TokioRunning {
         if let Some(error) = self.inner.failures.lock().drain(..).next() {
             return Err(error);
         }
-        Ok(TokioJoinReport { unexpected_exits: std::mem::take(&mut *self.inner.unexpected_exits.lock()) })
+        Ok(TokioJoinReport {
+            unexpected_exits: std::mem::take(&mut *self.inner.unexpected_exits.lock()),
+            deadlock: self.inner.deadlock.lock().take(),
+        })
     }
 
     pub fn trace_buffer(&self) -> &Arc<Mutex<TraceBuffer>> {

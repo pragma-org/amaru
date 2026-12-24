@@ -189,3 +189,47 @@ async fn terminating_dynamic_parent_drops_child() {
     assert!(running.join().await.unwrap().unexpected_exits.is_empty());
     dropped.unwrap().unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn input_send_into_full_mailbox_is_always_woken() {
+    const MESSAGES: u64 = 100_000;
+    let mut graph = TokioBuilder::default().with_mailbox_size(1);
+    let sink = graph.stage("sink", async |state: (), _msg: u64, _eff| state);
+    let sink = graph.wire_up(sink, ());
+    let input = graph.input(&sink);
+    let running = graph.run(tokio::runtime::Handle::current());
+    timeout(Duration::from_secs(10), async {
+        for msg in 0..MESSAGES {
+            input.send(msg).await.unwrap();
+        }
+    })
+    .await
+    .expect("a sender blocked on a full mailbox was never woken");
+    running.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn send_cycle_is_detected_across_threads() {
+    let mut graph = TokioBuilder::default().with_mailbox_size(1);
+    let flood = async |peer: StageRef<u8>, msg: u8, eff: amaru_pure_stage::Effects<u8>| {
+        eff.send(&peer, msg).await;
+        eff.send(&peer, msg).await;
+        peer
+    };
+    let a = graph.stage("a", flood);
+    let b = graph.stage("b", flood);
+    let a_ref = a.sender();
+    let b_ref = b.sender();
+    graph.wire_up(a, b_ref);
+    graph.wire_up(b, a_ref.clone());
+    let input = graph.input(&a_ref);
+    let running = graph.run(tokio::runtime::Handle::current());
+
+    input.send(0).await.unwrap();
+    let report = timeout(Duration::from_secs(10), running.join())
+        .await
+        .expect("two stages flooding each other must be stopped as a deadlock")
+        .unwrap();
+    let deadlock = report.deadlock.expect("the cycle must be reported");
+    assert_eq!(deadlock.blocks.len(), 2, "{deadlock:?}");
+}

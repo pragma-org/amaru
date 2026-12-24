@@ -107,7 +107,12 @@ impl SimulationBuilder {
     /// The default is [`DEFAULT_MAILBOX_SIZE`]. A stage created with
     /// [`StageGraph::stage_with_mailbox_size`]
     /// does not change this value for the stages it later wires up.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `size` is zero.
     pub fn with_mailbox_size(mut self, size: usize) -> Self {
+        assert!(size > 0, "the default mailbox size must be at least 1");
         self.mailbox_size = size;
         self
     }
@@ -310,6 +315,7 @@ impl StageGraph for SimulationBuilder {
         St: SendData,
     {
         // THIS MUST MATCH THE TOKIO BUILDER
+        assert!(mailbox_size > 0, "stage `{}` needs a mailbox size of at least 1", name.as_ref());
         let name = stage_name(&mut self.stage_counter, name.as_ref());
         let me = StageRef::new(name.clone());
         let child_mailbox = self.mailbox_size;
@@ -390,7 +396,7 @@ fn deliver_message(
     let Some(data) = stages.get_mut(&name) else {
         return Err(Box::new(format!("stage {name} does not exist")));
     };
-    if data.mailbox_size == 0 || data.mailbox.len() >= data.mailbox_size {
+    if data.mailbox.len() >= data.mailbox_size {
         return Err(msg);
     }
     data.mailbox.push_back(msg);
