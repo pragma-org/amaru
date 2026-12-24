@@ -20,11 +20,13 @@ use tempfile::NamedTempFile;
 
 use super::files::{ensure_absent, prepare_file, prepare_key, publish_new, sync_parent};
 
+pub mod blocks;
 pub mod cert;
 pub mod cold;
 pub mod create;
 pub mod id;
 pub mod kes;
+pub mod leadership;
 pub mod schedule;
 pub mod vrf;
 
@@ -49,6 +51,9 @@ pub(crate) enum PoolCommand {
     Schedule(schedule::ScheduleCommand),
 
     #[command(subcommand)]
+    Blocks(blocks::BlocksCommand),
+
+    #[command(subcommand)]
     Vrf(vrf::VrfCommand),
 }
 
@@ -61,6 +66,7 @@ impl PoolCommand {
             Self::Kes(cmd) => cmd.into_runnable(),
             Self::Id(cmd) => cmd.into_runnable(),
             Self::Schedule(cmd) => cmd.into_runnable(),
+            Self::Blocks(cmd) => cmd.into_runnable(),
             Self::Vrf(cmd) => cmd.into_runnable(),
         }
     }
