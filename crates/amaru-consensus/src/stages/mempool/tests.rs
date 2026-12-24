@@ -231,13 +231,13 @@ fn an_invalid_transaction_does_not_reject_the_same_body_with_other_witnesses() {
 
 #[test]
 fn new_tip_reports_transactions_included_in_the_adopted_block() {
-    use amaru_kernel::{IsHeader, cardano::network_block::EncodedTestBlock, cbor, make_header};
+    use amaru_kernel::{IsHeader, cardano::network_block::EncodedTestBlock, make_header};
     use amaru_ouroboros_traits::{WriteChainStore, in_memory_chain_store::InMemoryChainStore};
 
     let encoded = EncodedTestBlock::from_seed(&make_header(1, 1, None), &amaru_kernel::EraHistory::default());
     let header = encoded.header;
     let raw = encoded.raw;
-    let (_, block): (u16, amaru_kernel::Block) = cbor::decode(&raw).unwrap();
+    let block = raw.decode().unwrap();
 
     // The mempool holds the transaction carried by the adopted block (identified by its body
     // alone) and an unrelated one, both invalidated by the new tip.

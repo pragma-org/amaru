@@ -36,9 +36,9 @@ use amaru_consensus::{
     },
 };
 use amaru_kernel::{
-    Block, BlockBodyBuilder, BlockBuilderConstraints, ConsensusParameters, Epoch, HeaderHash, IsHeader,
+    Block, BlockBodyBuilder, BlockBuilderConstraints, BytesExt, ConsensusParameters, Epoch, HeaderHash, IsHeader,
     MempoolTransaction, Nonce, PREPROD_DEFAULT_PROTOCOL_PARAMETERS, PREPROD_ERA_HISTORY, PREPROD_GLOBAL_PARAMETERS,
-    Point, ProtocolVersion, Redeemers, ReferenceInputs, Slot, Transaction, TransactionBody, WitnessSet,
+    Point, Redeemers, ReferenceInputs, Slot, ToVersionedCbor, Transaction, TransactionBody, WitnessSet,
     maths::FixedDecimal,
 };
 use amaru_ledger::state::volatile::VolatileFragment;
@@ -143,7 +143,7 @@ impl ForgeWorld {
             PREPROD_GLOBAL_PARAMETERS.system_start,
             PREPROD_GLOBAL_PARAMETERS.consensus_security_param,
             credentials.pool_id(),
-            ProtocolVersion::new(11, 0),
+            PREPROD_DEFAULT_PROTOCOL_PARAMETERS.protocol_version,
             credentials.issuer_fields(),
         );
         state.data.adopted_tip = Point::Origin;
@@ -254,9 +254,10 @@ fn reference_script_transaction(id: u16) -> MempoolTransaction {
     let mut reference_input = vec![0x81, 0x82, 0x58, 0x20];
     reference_input.extend([0; 32]);
     reference_input.push(0);
-    let mut protocol_version = ProtocolVersion::default();
+    let protocol_version = PREPROD_DEFAULT_PROTOCOL_PARAMETERS.protocol_version;
     transaction.body.reference_inputs = Some(
-        amaru_kernel::cbor::from_cbor_no_leftovers_with::<_, ReferenceInputs>(&reference_input, &mut protocol_version)
+        reference_input
+            .decode_versioned_no_leftovers::<ReferenceInputs>(&protocol_version)
             .expect("valid reference input"),
     );
     transaction.body.fee = 1_000_000_000;
@@ -264,15 +265,12 @@ fn reference_script_transaction(id: u16) -> MempoolTransaction {
 }
 
 fn execution_units_transaction(id: u16) -> MempoolTransaction {
-    let mut protocol_version = ProtocolVersion::default();
-    let redeemers: Redeemers = amaru_kernel::cbor::from_cbor_no_leftovers_with(
-        &[0x81, 0x84, 0x00, 0x00, 0x00, 0x82, 0x07, 0x0b],
-        &mut protocol_version,
-    )
-    .expect("valid redeemer");
+    let protocol_version = PREPROD_DEFAULT_PROTOCOL_PARAMETERS.protocol_version;
+    let redeemers: Redeemers = [0x81, 0x84, 0x00, 0x00, 0x00, 0x82, 0x07, 0x0b]
+        .decode_versioned_no_leftovers(&protocol_version)
+        .expect("valid redeemer");
     let witnesses = WitnessSet { redeemer: Some(redeemers), ..WitnessSet::default() };
-    let witness_size =
-        amaru_kernel::cbor::to_vec_with(&witnesses, &mut protocol_version).expect("valid witness set").len();
+    let witness_size = witnesses.encode_versioned(&protocol_version).len();
     Transaction {
         witnesses: amaru_kernel::cbor::WithSize::new(witnesses, witness_size),
         ..create_transaction(id).into_inner()
@@ -293,8 +291,8 @@ fn capacity_transactions(dimension: CapacityDimension) -> (MempoolTransaction, M
 fn capacity_constraints(dimension: CapacityDimension, first: &MempoolTransaction) -> BlockBuilderConstraints {
     let mut parameters = (*PREPROD_DEFAULT_PROTOCOL_PARAMETERS).clone();
     let baseline = BlockBuilderConstraints::from(&parameters);
-    let mut builder = BlockBodyBuilder::default();
-    assert!(builder.try_push(first.transaction(), &baseline).expect("first transaction must be measurable"));
+    let mut builder = BlockBodyBuilder::new(&baseline);
+    assert!(builder.try_push(first.transaction()).expect("first transaction must be measurable"));
 
     match dimension {
         CapacityDimension::Size => parameters.max_block_body_size = builder.serialization_size(),

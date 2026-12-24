@@ -14,7 +14,9 @@
 
 use minicbor::{Decoder, decode::Error};
 
-use crate::{NonEmptyUniqueVec, Proposal, cbor};
+#[cfg(feature = "test-utils")]
+use crate::cbor::EncoderExt;
+use crate::{NonEmptyUniqueVec, Proposal, ProtocolVersion, cbor, cbor::DecoderExt};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Proposals(NonEmptyUniqueVec<Proposal>);
@@ -34,20 +36,20 @@ impl IntoIterator for Proposals {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for Proposals {
-    fn decode(d: &mut Decoder<'b>, ctx: &mut C) -> Result<Self, Error> {
-        let proposals = NonEmptyUniqueVec::<Proposal>::decode(d, ctx)?;
-        Ok(Self(proposals))
+impl<'b> cbor::Decode<'b, ProtocolVersion> for Proposals {
+    fn decode(d: &mut Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, Error> {
+        d.decode_versioned(version).map(Self)
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for Proposals {
+#[cfg(feature = "test-utils")]
+impl cbor::Encode<cbor::Storage> for Proposals {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut minicbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
-        self.0.encode(e, ctx)
+        e.encode_stored(&self.0, storage)?.ok()
     }
 }
 

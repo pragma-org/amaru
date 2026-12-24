@@ -46,7 +46,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
 
     Ok(info_span!(consensus::db_chain::OPEN, path = config_dir).in_scope(|| {
         let (basedir, db) = open_db(&config)?;
-        let store = RocksDBStore { db, basedir };
+        let store = RocksDBStore { db, basedir, storage: config.storage };
         match check_db_version(&store) {
             Ok(()) => {
                 info!(cli::dev::chain::MIGRATION_NOT_NEEDED);

@@ -15,37 +15,25 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::block_body_parts::hash_body_cbor;
+#[cfg(any(test, feature = "test-utils"))]
+use crate::cbor::EncoderExt;
 use crate::{
     AuxiliaryData, Hash, Header, HeaderHash, Point, ProtocolVersion, Transaction, TransactionBody, TransactionIndex,
-    TransactionRef, WitnessSet, cbor, cbor::WithSize, protocol_version::PROTOCOL_VERSION_12, size::BLOCK_BODY,
+    TransactionRef, WitnessSet, cbor,
+    cbor::{DecoderExt, WithSize},
+    size::BLOCK_BODY,
     traits::is_header::IsHeader,
 };
 
-#[derive(Debug, Clone, PartialEq, cbor::Encode)]
-#[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Block {
-    #[cbor(skip)]
     original_body_size: u64,
-
-    #[cbor(skip)]
     original_header_size: u64,
-
-    #[cbor(skip)]
     hash: Hash<BLOCK_BODY>,
-
-    #[n(0)]
     pub header: Header,
-
-    #[b(1)]
     pub transaction_bodies: Vec<TransactionBody>,
-
-    #[n(2)]
     pub transaction_witnesses: Vec<WithSize<WitnessSet>>,
-
-    #[n(3)]
     pub auxiliary_data: BTreeMap<TransactionIndex, AuxiliaryData>,
-
-    #[n(4)]
     pub invalid_transactions: BTreeSet<TransactionIndex>,
 }
 
@@ -118,23 +106,39 @@ impl<'a> IntoIterator for &'a Block {
     }
 }
 
-// FIXME(cbor): Multi-era decoding
-//
-// We will likely require multi-era decoding too here. Even if we don't expect blocks from
-// previous eras in normal operation (albeit, to be confirmed...), we will require to re-validate
-// that a given chain is indeed at least well-formed, and that means drilling through headers to
-// ensure they form a chain. So at least *some level* of multi-era decoding is necessary.
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for Block {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+#[cfg(any(test, feature = "test-utils"))]
+impl cbor::Encode<ProtocolVersion> for Block {
+    fn encode<W: cbor::encode::Write>(
+        &self,
+        e: &mut cbor::Encoder<W>,
+        version: &mut ProtocolVersion,
+    ) -> Result<(), cbor::encode::Error<W::Error>> {
+        e.encode_versioned(
+            (
+                &self.header,
+                &self.transaction_bodies,
+                &self.transaction_witnesses,
+                &self.auxiliary_data,
+                &self.invalid_transactions,
+            ),
+            version,
+        )?
+        .ok()
+    }
+}
+
+impl<'b> cbor::Decode<'b, ProtocolVersion> for Block {
+    fn decode(d: &mut cbor::Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(Block::CBOR_FIELD_COUNT)?;
 
-            let (header, header_bytes) = cbor::tee(d, |d| d.decode_with(ctx))?;
+            let (header, header_bytes) = cbor::tee(d, |d| d.decode_versioned(version))?;
 
-            let (transaction_bodies, transaction_bodies_bytes) = cbor::tee(d, |d| d.decode_with::<_, Vec<_>>(ctx))?;
+            let (transaction_bodies, transaction_bodies_bytes) =
+                cbor::tee(d, |d| d.decode_versioned::<Vec<_>>(version))?;
 
             let (transaction_witnesses, transaction_witnesses_bytes) =
-                cbor::tee(d, |d| d.decode_with::<_, Vec<_>>(ctx))?;
+                cbor::tee(d, |d| d.decode_versioned::<Vec<_>>(version))?;
 
             let transaction_count = transaction_bodies.len();
             if transaction_count != transaction_witnesses.len() {
@@ -160,14 +164,14 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for Block {
                                 "auxiliary data index {field} out of bounds for {transaction_count} transaction bodies"
                             )));
                         }
-                        st.insert(field, d.decode_with(ctx)?);
+                        st.insert(field, d.decode_versioned(version)?);
                         Ok(())
                     },
                 )
             })?;
 
             let (invalid_transactions, invalid_transactions_bytes) =
-                cbor::tee(d, |d| decode_invalid_transactions(d, transaction_count, ctx.protocol_version()))?;
+                cbor::tee(d, |d| decode_invalid_transactions(d, transaction_count, *version))?;
 
             Ok(Block {
                 original_body_size: (transaction_bodies_bytes.len()
@@ -202,7 +206,7 @@ fn decode_invalid_transactions(
     transaction_count: usize,
     protocol_version: ProtocolVersion,
 ) -> Result<BTreeSet<TransactionIndex>, cbor::decode::Error> {
-    let strictly_increasing = protocol_version < PROTOCOL_VERSION_12;
+    let strictly_increasing = protocol_version.requires_increasing_invalid_transaction_indices();
     let mut indexes = BTreeSet::new();
     for index in d.array_iter::<TransactionIndex>()? {
         let index = index?;
@@ -229,7 +233,11 @@ mod tests {
     use test_case::test_case;
 
     use super::*;
-    use crate::{EraName, protocol_version::PROTOCOL_VERSION_11, size::HEADER};
+    use crate::{
+        EraName,
+        protocol_version::{PROTOCOL_VERSION_11, PROTOCOL_VERSION_12},
+        size::HEADER,
+    };
 
     #[test_case(PROTOCOL_VERSION_11, "820001" => Some(vec![0, 1]) ; "sorted indexes")]
     #[test_case(PROTOCOL_VERSION_11, "9f0001ff" => Some(vec![0, 1]) ; "indefinite sorted indexes")]
@@ -278,11 +286,11 @@ mod tests {
         71419349,
         fixture!("0df40008e40348c40cdc3b92a1e31d0e55675ddf2bb05ff7683b38a837048bca")
     )]
-    fn decode_wellformed(slot: u64, (id, result): (Hash<HEADER>, Result<(EraName, Block), cbor::decode::Error>)) {
+    fn decode_wellformed(slot: u64, (id, result): (Hash<HEADER>, Result<(u8, Block), cbor::decode::Error>)) {
         match result {
             Err(err) => panic!("{err}"),
-            Ok((era_version, block)) => {
-                assert_eq!(era_version, EraName::Conway);
+            Ok((era_tag, block)) => {
+                assert_eq!(EraName::try_from(era_tag).unwrap(), EraName::Conway);
 
                 assert_eq!(hex::encode(&block.hash[..]), hex::encode(&block.header.body().block_body_hash[..]),);
 

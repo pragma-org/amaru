@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{
-    BlockBodyBuilder, Hash, Hasher, Header, Slot,
+    BlockBodyBuilderError, Hash, Hasher, Header, Slot, ToVersionedCbor,
     cardano::{era_history::EraHistory, raw_block::RawBlock},
     size::BLOCK_BODY,
 };
@@ -46,8 +46,14 @@ pub enum BlockBodyPartsError {
 }
 
 impl BlockBodyParts {
-    pub(crate) fn new(encoded: [Vec<u8>; 4], commitment: BlockBodyCommitment) -> Self {
-        Self { encoded, commitment }
+    /// Four indefinite-length containers, each with a start and a break byte.
+    pub(crate) const EMPTY_SIZE: u32 = 8;
+
+    pub(crate) fn new(encoded: [Vec<u8>; 4]) -> Result<Self, BlockBodyBuilderError> {
+        let size = u32::try_from(encoded.iter().map(Vec::len).sum::<usize>())
+            .map_err(|_| BlockBodyBuilderError::SizeOverflow)?;
+        let hash = hash_body_cbor(encoded.each_ref().map(Vec::as_slice));
+        Ok(Self { encoded, commitment: BlockBodyCommitment { hash, size } })
     }
 
     pub fn commitment(&self) -> BlockBodyCommitment {
@@ -56,10 +62,10 @@ impl BlockBodyParts {
 
     /// Return the encoded body containing no transactions.
     pub fn empty() -> Self {
-        BlockBodyBuilder::default()
-            .finalize()
-            .unwrap_or_else(|_| unreachable!("default BlockBodyBuilder can always be finalized"))
-            .0
+        let array = [0x9f, 0xff];
+        let map = [0xbf, 0xff];
+        Self::new([array.to_vec(), array.to_vec(), map.to_vec(), array.to_vec()])
+            .unwrap_or_else(|_| unreachable!("an eight-byte empty block body fits in a u32"))
     }
 
     /// Assemble a network block only when its header commits to these exact body parts.
@@ -70,7 +76,7 @@ impl BlockBodyParts {
         }
 
         let era_tag = era_history.slot_to_era_tag(Slot::from(header.body().slot))?;
-        let header_bytes = amaru_minicbor_extra::to_cbor(header);
+        let header_bytes = header.encode_versioned(&header.body().protocol_version);
         let mut out = Vec::with_capacity(3 + header_bytes.len() + commitment.size as usize);
         out.extend_from_slice(&[0x82, u8::from(era_tag), 0x85]);
         out.extend_from_slice(&header_bytes);

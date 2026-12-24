@@ -18,7 +18,7 @@ use proptest::{
     prelude::{Arbitrary, BoxedStrategy, Strategy, any},
 };
 
-use crate::{Anchor, Hash, cbor, size::SCRIPT};
+use crate::{Anchor, Hash, cbor, cbor::EncoderExt, size::SCRIPT};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Constitution {
@@ -26,7 +26,10 @@ pub struct Constitution {
     pub guardrail_script: Option<Hash<SCRIPT>>,
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for Constitution {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the enacted constitution in a ledger snapshot.
+/// - To decode data stored in the database: as the ledger's current constitution.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for Constitution {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array_v12(d, ctx, 2, |d, ctx| {
             let anchor = d.decode_with(ctx)?;
@@ -36,15 +39,15 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for Constitution {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for Constitution {
+impl cbor::Encode<cbor::Storage> for Constitution {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(2)?;
-        e.encode_with(&self.anchor, ctx)?;
-        e.encode_with(self.guardrail_script, ctx)?;
+        e.encode_stored(&self.anchor, storage)?;
+        e.encode_stored(self.guardrail_script, storage)?;
         Ok(())
     }
 }

@@ -22,7 +22,7 @@ use proptest::{
 
 use crate::{
     Constitution, Credential, Epoch, Hash, KeyValuePairs, Lovelace, ProposalId, ProtocolParamUpdate, ProtocolVersion,
-    RewardAccount, Set, UnitRationalNumber, cbor, hash,
+    RewardAccount, Set, UnitRationalNumber, cbor, cbor::EncoderExt, hash,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -37,7 +37,10 @@ pub enum GovernanceAction {
     Information,
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for GovernanceAction {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the action proposed in a transaction body.
+/// - To decode data stored in the database: as the action in a stored proposal.
+impl<'b, C: cbor::HasDecodingContext> cbor::decode::Decode<'b, C> for GovernanceAction {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             let variant = d.u16()?;
@@ -99,55 +102,55 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for Governance
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for GovernanceAction {
+impl cbor::encode::Encode<cbor::Storage> for GovernanceAction {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         match self {
             Self::ParameterChange(a, b, c) => {
                 e.array(4)?;
                 e.u16(0)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
-                e.encode_with(c, ctx)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
+                e.encode_stored(c, storage)?;
             }
 
             Self::HardForkInitiation(a, b) => {
                 e.array(3)?;
                 e.u16(1)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
             }
 
             Self::TreasuryWithdrawals(a, b) => {
                 e.array(3)?;
                 e.u16(2)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
             }
 
             Self::NoConfidence(a) => {
                 e.array(2)?;
                 e.u16(3)?;
-                e.encode_with(a, ctx)?;
+                e.encode_stored(a, storage)?;
             }
 
             Self::UpdateCommittee(a, b, c, d) => {
                 e.array(5)?;
                 e.u16(4)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
-                e.encode_with(c, ctx)?;
-                e.encode_with(d, ctx)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
+                e.encode_stored(c, storage)?;
+                e.encode_stored(d, storage)?;
             }
 
             Self::NewConstitution(a, b) => {
                 e.array(3)?;
                 e.u16(5)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
             }
 
             Self::Information => {
@@ -219,7 +222,7 @@ mod tests {
     use test_case::test_case;
 
     use super::*;
-    use crate::from_cbor_no_leftovers;
+    use crate::BytesExt;
 
     #[test_case(&[0x81, 0x06] => matches Ok(GovernanceAction::Information))]
     #[test_case(&[0x9f, 0x06, 0xff] => matches Ok(GovernanceAction::Information))]
@@ -228,6 +231,6 @@ mod tests {
     #[test_case(&[0x82, 0x03, 0xf6] => matches Ok(GovernanceAction::NoConfidence(None)))]
     #[test_case(&[0x83, 0x03, 0xf6, 0xf6] => matches Err(e) if e.to_string().contains("array length mismatch"))]
     fn decode_checks_array_length(bytes: &[u8]) -> Result<GovernanceAction, cbor::decode::Error> {
-        from_cbor_no_leftovers(bytes)
+        bytes.decode_versioned_default_no_leftovers()
     }
 }

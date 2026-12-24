@@ -19,6 +19,6 @@ use crate::rocksdb::consensus::RocksDBStore;
 
 impl ReadChainStore for RocksDBStore<DB> {
     fn snapshot(&self) -> Box<dyn BaseReadChainStore + '_> {
-        Box::new(RocksDBStore { basedir: self.basedir.clone(), db: self.db.snapshot() })
+        Box::new(RocksDBStore { basedir: self.basedir.clone(), db: self.db.snapshot(), storage: self.storage })
     }
 }

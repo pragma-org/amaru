@@ -137,7 +137,7 @@ impl FromStr for NetworkPoint {
     }
 }
 
-impl cbor::encode::Encode<()> for NetworkPoint {
+impl cbor::Encode<()> for NetworkPoint {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::encode::Encoder<W>,
@@ -152,7 +152,7 @@ impl cbor::encode::Encode<()> for NetworkPoint {
     }
 }
 
-impl<'b> cbor::decode::Decode<'b, ()> for NetworkPoint {
+impl<'b> cbor::Decode<'b, ()> for NetworkPoint {
     fn decode(d: &mut cbor::decode::Decoder<'b>, _ctx: &mut ()) -> Result<Self, cbor::decode::Error> {
         let size = d.array()?;
 
@@ -169,6 +169,22 @@ impl<'b> cbor::decode::Decode<'b, ()> for NetworkPoint {
             }
             _ => Err(cbor::decode::Error::message("can't decode NetworkPoint from array of size")),
         }
+    }
+}
+
+impl cbor::Encode<cbor::Storage> for NetworkPoint {
+    fn encode<W: cbor::encode::Write>(
+        &self,
+        e: &mut cbor::Encoder<W>,
+        _storage: &mut cbor::Storage,
+    ) -> Result<(), cbor::encode::Error<W::Error>> {
+        e.encode(self)?.ok()
+    }
+}
+
+impl<'b> cbor::Decode<'b, cbor::Storage> for NetworkPoint {
+    fn decode(d: &mut cbor::Decoder<'b>, _storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
+        d.decode()
     }
 }
 
@@ -208,9 +224,18 @@ impl Arbitrary for NetworkPoint {
 mod tests {
     use test_case::test_case;
 
-    use crate::{Hash, NetworkPoint, Slot, prop_cbor_roundtrip};
+    use crate::{BytesExt, Hash, NetworkPoint, Slot, ToCbor, ToStoredCbor, prop_cbor_roundtrip};
 
     prop_cbor_roundtrip!(NetworkPoint);
+
+    proptest::proptest! {
+        #[test]
+        fn storage_matches_chainsync(value in proptest::prelude::any::<NetworkPoint>()) {
+            let bytes = value.encode();
+            proptest::prop_assert_eq!(value.encode_stored_default(), &bytes[..]);
+            proptest::prop_assert_eq!(bytes.decode_stored_default_no_leftovers::<NetworkPoint>().unwrap(), value);
+        }
+    }
 
     #[test_case(NetworkPoint::Origin => "Origin")]
     #[test_case(
@@ -281,6 +306,6 @@ mod tests {
         // [42, (_ h'fefc9c037c3f9c8b4fb78a9b0f137b5e', h'd0803c3d46bd2d0e40c59fa90ca002c1')]
         let bytes =
             hex::decode("82182a5f50fefc9c037c3f9c8b4fb78a9b0f137b5e50d0803c3d46bd2d0e40c59fa90ca002c1ff").unwrap();
-        assert!(crate::from_cbor::<NetworkPoint>(&bytes).is_none());
+        assert!(bytes.decode::<NetworkPoint>().is_err());
     }
 }

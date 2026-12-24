@@ -26,7 +26,7 @@ use amaru_kernel::{
     ProposalId, ProposalPointer, ProposalState, ProposalsRoots, ProposalsRootsRc, ProtocolParameters, ProtocolVersion,
     RatificationStatus, Relay, Reward, RewardAccount, Slot, TransactionPointer, UnitRationalNumber, VecSet, Voter,
     cbor::{
-        self, HasProtocolVersion,
+        self, DecoderExt,
         lazy::{Checkpoint, LazyDecoder},
     },
     protocol_version, size,
@@ -164,13 +164,14 @@ fn import_rewards(
     decoder: &mut LazyDecoder<'_>,
     db: &impl Store,
     rewards_size: usize,
+    protocol_version: ProtocolVersion,
     with_progress: &impl ProgressBarFactory,
 ) -> anyhow::Result<u64> {
     let checkpoint = decoder.checkpoint_handle();
     let (progress, unclaimed_rewards, size) = decoder.stream_map(
         |d| {
-            let credential = d.decode()?;
-            let rewards: VecSet<Reward> = d.decode()?;
+            let credential = d.decode_versioned(&protocol_version)?;
+            let rewards: VecSet<Reward> = d.decode_versioned(&protocol_version)?;
             let amount = rewards.into_iter().fold(0, |total, reward| total + reward.amount);
             Ok((credential, amount))
         },
@@ -212,6 +213,7 @@ fn import_accounts(
     point: &Point,
     network: NetworkName,
     mut recently_unregistered_accounts: BTreeSet<Credential>,
+    protocol_version: ProtocolVersion,
     with_progress: &impl ProgressBarFactory,
 ) -> anyhow::Result<ImportedAccounts> {
     if db.iter_accounts()?.next().is_some() {
@@ -222,7 +224,12 @@ fn import_accounts(
 
     let checkpoint = decoder.checkpoint_handle();
     let (progress, size, awaiting_default_deposit) = decoder.stream_map(
-        |d| Ok((d.decode::<Credential>()?, d.decode::<NodeAccount>()?)),
+        |d| {
+            Ok((
+                d.decode_versioned::<Credential>(&protocol_version)?,
+                d.decode_versioned::<NodeAccount>(&protocol_version)?,
+            ))
+        },
         |length| {
             let estimated_size = length.map(|size| size as usize).unwrap_or(match network {
                 NetworkName::Mainnet => 1_500_000,
@@ -344,6 +351,7 @@ fn decode_initial_snapshot(
     expected_epoch: Epoch,
     network: NetworkName,
     era_history: &EraHistory,
+    snapshot_version: ProtocolVersion,
     with_progress: &impl ProgressBarFactory,
 ) -> anyhow::Result<InitialSnapshot> {
     let epoch: Epoch = decoder.with_decoder(|d| decode_initial_snapshot_prefix(d, expected_epoch))?;
@@ -354,7 +362,7 @@ fn decode_initial_snapshot(
     // do not know what the last block of an epoch is, and we can't reliably look at the number of
     // blocks either.
     decoder.skip()?; // Previous blocks made
-    let block_issuers: BTreeMap<PoolId, u64> = decoder.decode()?;
+    let block_issuers: BTreeMap<PoolId, u64> = decoder.with_decoder(|d| Ok(d.decode_versioned(&snapshot_version)?))?;
 
     decoder.begin_array()?; // Epoch State
     decoder.begin_array()?; // Epoch State / Account State
@@ -364,29 +372,32 @@ fn decode_initial_snapshot(
     decoder.begin_array()?; // Epoch State / Ledger State
     decoder.begin_array()?; // Epoch State / Ledger State / Cert State
     decoder.begin_array()?; // Epoch State / Ledger State / Cert State / Voting State
-    let dreps: BTreeMap<Credential, DRepState> = decoder.decode()?;
+    let dreps: BTreeMap<Credential, DRepState> =
+        decoder.with_decoder(|d| Ok(d.decode_versioned(&snapshot_version)?))?;
 
     // Committee cold -> hot delegations
-    let cc_members: BTreeMap<Credential, ConstitutionalCommitteeMemberStatus> = decoder.decode()?;
+    let cc_members: BTreeMap<Credential, ConstitutionalCommitteeMemberStatus> =
+        decoder.with_decoder(|d| Ok(d.decode_versioned(&snapshot_version)?))?;
 
     let dormant_epoch: Epoch = decoder.decode()?;
     let governance_activity = GovernanceActivity { consecutive_dormant_epochs: u64::from(dormant_epoch) as u32 };
     info!(bootstrap::governance_activity::IMPORT, dormant_epochs = governance_activity.consecutive_dormant_epochs);
 
     let pool_state_progress = with_progress.create_for("read_pool_state", 0, "{spinner:.green} Reading pool state");
-    // Pool parameters contain protocol-version-sensitive byte strings, but the snapshot's
-    // protocol version appears later in the payload. Keep the encoded pool state until then.
-    let raw_pool_state: Vec<u8> = decoder.with_decoder(|d| {
+    let (pools, pools_updates, pools_retirements) = decoder.with_decoder(|d| {
+        // Wait for the complete pool state before decoding it. The lazy decoder retries on incomplete input.
         let start = d.position();
         d.skip()?;
-        Ok(d.input()[start..d.position()].to_vec())
+        let mut pools = cbor::Decoder::new(&d.input()[start..d.position()]);
+        decode_node_pool_state(&mut pools, network, snapshot_version)
+            .map_err(|err| anyhow!("{}", format_pool_state_decode_error(err)))
     })?;
     pool_state_progress.finish(|| {
         info!(bootstrap::progress::PHASE_COMPLETED, phase = "read_pool_state");
     });
 
     let ImportedAccounts { recently_unregistered_accounts, awaiting_default_deposit, account_len } =
-        import_accounts(decoder, db, point, network, previous_accounts, with_progress)
+        import_accounts(decoder, db, point, network, previous_accounts, snapshot_version, with_progress)
             .map_err(|err| anyhow!("decode accounts: {err}"))?;
 
     let remaining_state_progress =
@@ -406,10 +417,10 @@ fn decode_initial_snapshot(
     decoder.begin_array()?; // Epoch State / Ledger State / UTxO State / utxosGovState
     decoder.begin_array()?; // Proposals
     decoder.begin_array()?;
-    let SerialisedAsArray(root_params) = decoder.decode()?;
-    let SerialisedAsArray(root_hard_fork) = decoder.decode()?;
-    let SerialisedAsArray(root_cc) = decoder.decode()?;
-    let SerialisedAsArray(root_constitution) = decoder.decode()?;
+    let SerialisedAsArray(root_params) = decoder.with_decoder(|d| Ok(d.decode_versioned(&snapshot_version)?))?;
+    let SerialisedAsArray(root_hard_fork) = decoder.with_decoder(|d| Ok(d.decode_versioned(&snapshot_version)?))?;
+    let SerialisedAsArray(root_cc) = decoder.with_decoder(|d| Ok(d.decode_versioned(&snapshot_version)?))?;
+    let SerialisedAsArray(root_constitution) = decoder.with_decoder(|d| Ok(d.decode_versioned(&snapshot_version)?))?;
 
     let proposals_roots = ProposalsRoots {
         protocol_parameters: root_params,
@@ -418,14 +429,15 @@ fn decode_initial_snapshot(
         constitution: root_constitution,
     };
 
-    let proposals: Vec<ProposalState> = decoder.decode()?;
+    let proposals: Vec<ProposalState> = decoder.with_decoder(|d| Ok(d.decode_versioned(&snapshot_version)?))?;
 
-    let SerialisedAsArray(cc_state) = decoder.decode()?;
+    let SerialisedAsArray(cc_state) = decoder.with_decoder(|d| Ok(d.decode_versioned(&snapshot_version)?))?;
 
-    let constitution: Constitution = decoder.decode()?;
+    let constitution: Constitution = decoder.with_decoder(|d| Ok(d.decode_versioned(&snapshot_version)?))?;
 
-    // Current Protocol Params — decode before any write so a stale snapshot fails cleanly.
-    let protocol_parameters: ProtocolParameters = decoder.decode()?;
+    // The active protocol version belongs to the ledger state. It does not select the snapshot encoding.
+    let protocol_parameters: ProtocolParameters =
+        decoder.with_decoder(|d| Ok(d.decode_versioned(&snapshot_version)?))?;
 
     protocol_version::validate(protocol_parameters.protocol_version, protocol_version::MINIMUM_SUPPORTED).map_err(
         |e| InitialSnapshotFormatError::ProtocolVersionTooOld {
@@ -444,11 +456,6 @@ fn decode_initial_snapshot(
         decoder.checkpoint_handle().as_ref(),
     )?;
 
-    let (pools, pools_updates, pools_retirements) =
-        decode_node_pool_state(&mut cbor::Decoder::new(&raw_pool_state), network, protocol_parameters.protocol_version)
-            .map_err(|err| anyhow!("{}", format_pool_state_decode_error(err)))?;
-    remaining_state_progress.increment();
-
     decoder.skip()?; // Previous Protocol Params
     decoder.skip()?; // Future Protocol Params
     decoder.begin_array()?; // DRep Pulsing State
@@ -464,8 +471,8 @@ fn decode_initial_snapshot(
             // Ratify state
             d.array()?;
             d.skip()?; // Enact state
-            let enacted = d.decode()?;
-            let expired = d.decode()?;
+            let enacted = d.decode_versioned(&snapshot_version)?;
+            let expired = d.decode_versioned(&snapshot_version)?;
             d.skip()?; // Delayed
             Ok((enacted, expired))
         })
@@ -517,7 +524,7 @@ fn decode_initial_snapshot(
     let (delta_treasury, delta_reserves, unclaimed_rewards, delta_fees) = if is_complete {
         let delta_treasury: i64 = decoder.decode()?;
         let delta_reserves: i64 = decoder.decode()?;
-        let unclaimed_rewards = import_rewards(decoder, db, account_len, with_progress)?;
+        let unclaimed_rewards = import_rewards(decoder, db, account_len, snapshot_version, with_progress)?;
         let delta_fees: i64 = decoder.decode()?;
         decoder.skip()?;
         (delta_treasury, delta_reserves, unclaimed_rewards, delta_fees)
@@ -573,6 +580,7 @@ pub fn import_initial_snapshot_with_decoder(
     previous_accounts: BTreeSet<Credential>,
     point: &Point,
     era_history: &EraHistory,
+    snapshot_version: ProtocolVersion,
     network: NetworkName,
     with_progress: &impl ProgressBarFactory,
 ) -> anyhow::Result<Epoch> {
@@ -611,6 +619,7 @@ pub fn import_initial_snapshot_with_decoder(
         expected_epoch,
         network,
         era_history,
+        snapshot_version,
         with_progress,
     )?;
 
@@ -1207,8 +1216,9 @@ pub fn decode_node_pool_state(
 {
     d.array()?;
 
-    let _pool_vrf_key_hashes: BTreeMap<Hash<{ size::VRF_KEY }>, u64> =
-        d.decode().map_err(|err| contextualize_decode_error("node pool vrf key hashes", err))?;
+    let _pool_vrf_key_hashes: BTreeMap<Hash<{ size::VRF_KEY }>, u64> = d
+        .decode_versioned(&protocol_version)
+        .map_err(|err| contextualize_decode_error("node pool vrf key hashes", err))?;
     let pools = decode_node_pool_map(d, network, protocol_version, "node pools", |d, (network, protocol_version)| {
         let params: NodePoolStateParams = d.decode_with(&mut (*network, *protocol_version))?;
         Ok(params)
@@ -1218,8 +1228,9 @@ pub fn decode_node_pool_state(
             let params: NodePoolUpdateParams = d.decode_with(&mut (*network, *protocol_version))?;
             Ok(params)
         })?;
-    let pools_retirements: BTreeMap<PoolId, Epoch> =
-        d.decode().map_err(|err| contextualize_decode_error("node pool retirements", err))?;
+    let pools_retirements: BTreeMap<PoolId, Epoch> = d
+        .decode_versioned(&protocol_version)
+        .map_err(|err| contextualize_decode_error("node pool retirements", err))?;
 
     Ok((
         pools.into_iter().map(|(id, params)| (id, params.into_pool_params(id))).collect(),
@@ -1241,7 +1252,6 @@ fn decode_node_pool_map<T>(
     let len = d.map().map_err(|err| contextualize_decode_error(field_name, err))?;
     let mut entries = BTreeMap::new();
     let mut index = 0_u64;
-    let mut protocol_version = protocol_version;
 
     loop {
         match len {
@@ -1254,7 +1264,7 @@ fn decode_node_pool_map<T>(
         }
 
         let key_offset = d.position();
-        let pool_id: PoolId = d.decode_with(&mut protocol_version).map_err(|err| {
+        let pool_id: PoolId = d.decode_versioned(&protocol_version).map_err(|err| {
             contextualize_decode_error(format!("{field_name} key at entry {index} offset {key_offset}"), err)
         })?;
         let value_offset = d.position();
@@ -1395,28 +1405,21 @@ impl<'b> cbor::decode::Decode<'b, (NetworkName, ProtocolVersion)> for NodePoolPa
         d: &mut cbor::Decoder<'b>,
         ctx: &mut (NetworkName, ProtocolVersion),
     ) -> Result<Self, cbor::decode::Error> {
-        let (_, mut protocol_version) = *ctx;
         let len = d.array().map_err(|err| contextualize_decode_error("node pool entry", err))?;
 
-        let vrf =
-            d.decode_with(&mut protocol_version).map_err(|err| contextualize_decode_error("node pool vrf", err))?;
-        let pledge =
-            d.decode_with(&mut protocol_version).map_err(|err| contextualize_decode_error("node pool pledge", err))?;
-        let cost =
-            d.decode_with(&mut protocol_version).map_err(|err| contextualize_decode_error("node pool cost", err))?;
-        let margin =
-            d.decode_with(&mut protocol_version).map_err(|err| contextualize_decode_error("node pool margin", err))?;
+        let vrf = d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool vrf", err))?;
+        let pledge = d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool pledge", err))?;
+        let cost = d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool cost", err))?;
+        let margin = d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool margin", err))?;
         let reward_account = {
             let reward_account: NodeRewardAccount =
                 d.decode_with(ctx).map_err(|err| contextualize_decode_error("node pool reward account", err))?;
             reward_account.0
         };
-        let owners =
-            d.decode_with(&mut protocol_version).map_err(|err| contextualize_decode_error("node pool owners", err))?;
-        let relays =
-            d.decode_with(&mut protocol_version).map_err(|err| contextualize_decode_error("node pool relays", err))?;
+        let owners = d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool owners", err))?;
+        let relays = d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool relays", err))?;
         let (metadata, consumed, break_consumed) = decode_optional_node_pool_metadata(d, len, 7, |d| {
-            d.decode_with(&mut protocol_version).map_err(|err| contextualize_decode_error("node pool metadata", err))
+            d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool metadata", err))
         })?;
 
         skip_remaining_array_fields(d, len, consumed, break_consumed)
@@ -1431,40 +1434,30 @@ impl<'b> cbor::decode::Decode<'b, (NetworkName, ProtocolVersion)> for NodePoolUp
         d: &mut cbor::Decoder<'b>,
         ctx: &mut (NetworkName, ProtocolVersion),
     ) -> Result<Self, cbor::decode::Error> {
-        let (_, mut protocol_version) = *ctx;
-
         let len = d.array().map_err(|err| contextualize_decode_error("node pool update entry", err))?;
 
-        let _operator: PoolId = d
-            .decode_with(&mut protocol_version)
-            .map_err(|err| contextualize_decode_error("node pool update operator", err))?;
+        let _operator: PoolId =
+            d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool update operator", err))?;
 
-        let vrf = d
-            .decode_with(&mut protocol_version)
-            .map_err(|err| contextualize_decode_error("node pool update vrf", err))?;
-        let pledge = d
-            .decode_with(&mut protocol_version)
-            .map_err(|err| contextualize_decode_error("node pool update pledge", err))?;
-        let cost = d
-            .decode_with(&mut protocol_version)
-            .map_err(|err| contextualize_decode_error("node pool update cost", err))?;
-        let margin = d
-            .decode_with(&mut protocol_version)
-            .map_err(|err| contextualize_decode_error("node pool update margin", err))?;
+        let vrf = d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool update vrf", err))?;
+        let pledge =
+            d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool update pledge", err))?;
+        let cost =
+            d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool update cost", err))?;
+        let margin =
+            d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool update margin", err))?;
         let reward_account = {
             let reward_account: NodeRewardAccount =
                 d.decode_with(ctx).map_err(|err| contextualize_decode_error("node pool update reward account", err))?;
             reward_account.0
         };
-        let owners = d
-            .decode_with(&mut protocol_version)
-            .map_err(|err| contextualize_decode_error("node pool update owners", err))?;
-        let relays = d
-            .decode_with(&mut protocol_version)
-            .map_err(|err| contextualize_decode_error("node pool update relays", err))?;
+        let owners =
+            d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool update owners", err))?;
+        let relays =
+            d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool update relays", err))?;
         let (metadata, consumed, break_consumed) = decode_optional_node_pool_metadata(d, len, 8, |d| {
             let metadata: NodePoolUpdateMetadata = d
-                .decode_with(&mut protocol_version)
+                .decode_versioned(&ctx.1)
                 .map_err(|err| contextualize_decode_error("node pool update metadata", err))?;
             Ok(metadata.0)
         })?;
@@ -1481,27 +1474,21 @@ impl<'b> cbor::decode::Decode<'b, (NetworkName, ProtocolVersion)> for NodePoolSt
         d: &mut cbor::Decoder<'b>,
         ctx: &mut (NetworkName, ProtocolVersion),
     ) -> Result<Self, cbor::decode::Error> {
-        let (_, mut protocol_version) = *ctx;
         let len = d.array().map_err(|err| contextualize_decode_error("node pool entry", err))?;
 
-        let vrf =
-            d.decode_with(&mut protocol_version).map_err(|err| contextualize_decode_error("node pool vrf", err))?;
-        let pledge =
-            d.decode_with(&mut protocol_version).map_err(|err| contextualize_decode_error("node pool pledge", err))?;
-        let cost =
-            d.decode_with(&mut protocol_version).map_err(|err| contextualize_decode_error("node pool cost", err))?;
-        let margin = d.decode_with(ctx).map_err(|err| contextualize_decode_error("node pool margin", err))?;
+        let vrf = d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool vrf", err))?;
+        let pledge = d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool pledge", err))?;
+        let cost = d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool cost", err))?;
+        let margin = d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool margin", err))?;
         let reward_account = {
             let reward_account: NodeRewardAccount =
                 d.decode_with(ctx).map_err(|err| contextualize_decode_error("node pool reward account", err))?;
             reward_account.0
         };
-        let owners =
-            d.decode_with(&mut protocol_version).map_err(|err| contextualize_decode_error("node pool owners", err))?;
-        let relays =
-            d.decode_with(&mut protocol_version).map_err(|err| contextualize_decode_error("node pool relays", err))?;
+        let owners = d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool owners", err))?;
+        let relays = d.decode_versioned(&ctx.1).map_err(|err| contextualize_decode_error("node pool relays", err))?;
         let (metadata, consumed, _) = decode_optional_node_pool_metadata(d, len, 7, |d| {
-            d.decode_with(&mut protocol_version)
+            d.decode_versioned(&ctx.1)
                 .map(|SerialisedAsArray(option)| option)
                 .map_err(|err| contextualize_decode_error("node pool metadata", err))
         })?;
@@ -1549,10 +1536,10 @@ impl<'b> cbor::decode::Decode<'b, ProtocolVersion> for NodePoolUpdateMetadata {
                     d.array()?;
                     Ok(Self(None))
                 } else if matches!(probe.datatype()?, cbor::data::Type::String | cbor::data::Type::StringIndef) {
-                    let metadata: PoolMetadata = d.decode_with(ctx)?;
+                    let metadata: PoolMetadata = d.decode_versioned(ctx)?;
                     Ok(Self(Some(metadata)))
                 } else {
-                    let SerialisedAsArray(metadata) = d.decode_with(ctx)?;
+                    let SerialisedAsArray(metadata) = d.decode_versioned(ctx)?;
                     Ok(Self(metadata))
                 }
             }
@@ -1599,13 +1586,13 @@ impl NodeAccount {
     }
 }
 
-impl<'b, C: HasProtocolVersion> cbor::decode::Decode<'b, C> for NodeAccount {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'b> cbor::decode::Decode<'b, ProtocolVersion> for NodeAccount {
+    fn decode(d: &mut cbor::Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
         d.array()?;
-        let rewards = d.decode_with(ctx)?;
-        let deposit = d.decode_with(ctx)?;
-        let pool = d.decode_with(ctx)?;
-        let drep = d.decode_with(ctx)?;
+        let rewards = d.decode_versioned(version)?;
+        let deposit = d.decode_versioned(version)?;
+        let pool = d.decode_versioned(version)?;
+        let drep = d.decode_versioned(version)?;
 
         Ok(NodeAccount { rewards, deposit, pool, drep })
     }
@@ -1622,9 +1609,9 @@ impl<'b> cbor::decode::Decode<'b, (NetworkName, ProtocolVersion)> for NodeReward
         let (network_name, protocol_version) = ctx;
         let network: Network = (*network_name).into();
         match d.datatype()? {
-            cbor::data::Type::Bytes | cbor::data::Type::BytesIndef => Ok(Self(d.decode_with(protocol_version)?)),
+            cbor::data::Type::Bytes | cbor::data::Type::BytesIndef => Ok(Self(d.decode_versioned(protocol_version)?)),
             cbor::data::Type::Array | cbor::data::Type::ArrayIndef => {
-                let credential: Credential = d.decode_with(protocol_version)?;
+                let credential: Credential = d.decode_versioned(protocol_version)?;
                 Ok(Self(RewardAccount::new(network, credential)))
             }
             other => Err(cbor::decode::Error::type_mismatch(other)),
@@ -1636,7 +1623,9 @@ impl<'b> cbor::decode::Decode<'b, (NetworkName, ProtocolVersion)> for NodeReward
 mod tests {
     use std::collections::BTreeMap;
 
-    use amaru_kernel::{Bytes, Credential, Epoch, Hash, NetworkName, cbor, protocol_version, to_cbor};
+    use amaru_kernel::{
+        Bytes, BytesExt, Credential, Epoch, Hash, NetworkName, ToStoredCbor, ToVersionedCbor, cbor, protocol_version,
+    };
 
     use super::{
         NodeRewardAccount, decode_initial_snapshot_prefix, decode_optional_node_pool_metadata,
@@ -1644,8 +1633,34 @@ mod tests {
     };
 
     #[test]
+    fn conway_snapshot_encoding_is_independent_of_the_active_protocol_version() {
+        use amaru_kernel::{EraName, PREPROD_DEFAULT_PROTOCOL_PARAMETERS, ProtocolParameters};
+
+        let snapshot_version = EraName::Conway.snapshot_protocol_version().unwrap();
+        assert_eq!(snapshot_version, protocol_version::PROTOCOL_VERSION_9);
+        for active in [protocol_version::PROTOCOL_VERSION_10, protocol_version::PROTOCOL_VERSION_11] {
+            let mut parameters = PREPROD_DEFAULT_PROTOCOL_PARAMETERS.clone();
+            parameters.protocol_version = active;
+            let bytes = parameters.encode_stored_default();
+            let decoded: ProtocolParameters = bytes.decode_versioned_no_leftovers(&snapshot_version).unwrap();
+            assert_eq!(decoded.protocol_version, active);
+        }
+    }
+
+    #[test]
+    fn conway_snapshot_allows_a_proposal_for_version_12() {
+        use amaru_kernel::{EraName, GovernanceAction};
+
+        let snapshot_version = EraName::Conway.snapshot_protocol_version().unwrap();
+        let action = GovernanceAction::HardForkInitiation(None, protocol_version::PROTOCOL_VERSION_12);
+        let bytes = action.encode_stored_default();
+        let decoded = bytes.decode_versioned_no_leftovers::<GovernanceAction>(&snapshot_version).unwrap();
+        assert_eq!(decoded, action);
+    }
+
+    #[test]
     fn accepts_new_epoch_state_prefix() {
-        let bytes = to_cbor(&(2_u64, BTreeMap::<u8, u8>::new()));
+        let bytes = (2_u64, BTreeMap::<u8, u8>::new()).encode_versioned_default();
         let mut decoder = cbor::Decoder::new(&bytes);
 
         let epoch = decode_initial_snapshot_prefix(&mut decoder, Epoch::from(2)).unwrap();
@@ -1655,7 +1670,7 @@ mod tests {
 
     #[test]
     fn rejects_unexpected_epoch_prefix() {
-        let bytes = to_cbor(&(2_u64, BTreeMap::<u8, u8>::new()));
+        let bytes = (2_u64, BTreeMap::<u8, u8>::new()).encode_versioned_default();
         let mut decoder = cbor::Decoder::new(&bytes);
 
         let err = decode_initial_snapshot_prefix(&mut decoder, Epoch::from(42)).unwrap_err();
@@ -1665,7 +1680,7 @@ mod tests {
 
     #[test]
     fn rejects_cardano_node_wrapper_shape() {
-        let bytes = to_cbor(&(2_u64, vec![0_u8]));
+        let bytes = (2_u64, vec![0_u8]).encode_versioned_default();
         let mut decoder = cbor::Decoder::new(&bytes);
 
         let err = decode_initial_snapshot_prefix(&mut decoder, Epoch::from(2)).unwrap_err();
@@ -1717,10 +1732,10 @@ mod tests {
     fn node_reward_account_bytes_preserve_embedded_network() {
         let reward_account =
             Bytes::from(hex::decode("e0e3af434a5516854f20191807cc5ea85b57b4fd0f050f3eab28af19ee").unwrap());
-        let bytes = cbor::to_vec(&reward_account).unwrap();
+        let protocol_version = protocol_version::MINIMUM_SUPPORTED;
+        let bytes = reward_account.encode_versioned(&protocol_version);
         let mut decoder = cbor::Decoder::new(bytes.as_slice());
         let network = NetworkName::Mainnet;
-        let protocol_version = protocol_version::MINIMUM_SUPPORTED;
 
         let decoded: NodeRewardAccount = decoder.decode_with(&mut (network, protocol_version)).unwrap();
 
@@ -1732,7 +1747,7 @@ mod tests {
         let credential = Credential::KeyHash(Hash::new(
             hex::decode("e3af434a5516854f20191807cc5ea85b57b4fd0f050f3eab28af19ee").unwrap().try_into().unwrap(),
         ));
-        let bytes = cbor::to_vec(credential).unwrap();
+        let bytes = credential.encode_stored_default();
         let mut decoder = cbor::Decoder::new(bytes.as_slice());
         let network = NetworkName::Mainnet;
         let protocol_version = protocol_version::MINIMUM_SUPPORTED;

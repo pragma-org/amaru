@@ -116,7 +116,7 @@ impl MempoolServices {
         if bytes.len() > Self::MAX_INPUT_SIZE_BYTES {
             return Err(MempoolError::InputTooLarge { size_bytes: bytes.len(), max_bytes: Self::MAX_INPUT_SIZE_BYTES });
         }
-        let tx = MempoolTransaction::from_untagged_bytes(bytes, self.era_history.current_era_tag())
+        let tx = MempoolTransaction::from_bytes(bytes, self.era_history.current_era_tag())
             .map_err(|error| MempoolError::InvalidCbor(error.to_string()))?;
         self.while_running(async {
             self.sender

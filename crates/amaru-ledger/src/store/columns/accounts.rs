@@ -13,7 +13,10 @@
 // limitations under the License.
 
 use amaru_iter_borrow::IterBorrow;
-use amaru_kernel::{CertificatePointer, Credential, DRep, Lovelace, PoolId, cbor};
+use amaru_kernel::{
+    CertificatePointer, Credential, DRep, Lovelace, PoolId, cbor,
+    cbor::{DecoderExt, EncoderExt},
+};
 
 use crate::state::volatile::Resettable;
 
@@ -43,36 +46,36 @@ pub struct Row {
     pub rewards: Lovelace,
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for Row {
+impl cbor::encode::Encode<cbor::Storage> for Row {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(4)?;
-        e.encode_with(self.pool.as_ref(), ctx)?;
-        e.encode_with(self.deposit, ctx)?;
-        e.encode_with(self.drep.as_ref(), ctx)?;
-        e.encode_with(self.rewards, ctx)?;
+        e.encode_stored(self.pool.as_ref(), storage)?;
+        e.encode_stored(self.deposit, storage)?;
+        e.encode_stored(self.drep.as_ref(), storage)?;
+        e.encode_stored(self.rewards, storage)?;
         Ok(())
     }
 }
 
-impl<'a, C: cbor::HasProtocolVersion> cbor::decode::Decode<'a, C> for Row {
-    fn decode(d: &mut cbor::Decoder<'a>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'a> cbor::decode::Decode<'a, cbor::Storage> for Row {
+    fn decode(d: &mut cbor::Decoder<'a>, storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
         d.array()?;
         Ok(Row {
-            pool: d.decode_with(ctx)?,
-            deposit: d.decode_with(ctx)?,
-            drep: d.decode_with(ctx)?,
-            rewards: d.decode_with(ctx)?,
+            pool: d.decode_stored(storage)?,
+            deposit: d.decode_stored(storage)?,
+            drep: d.decode_stored(storage)?,
+            rewards: d.decode_stored(storage)?,
         })
     }
 }
 
 #[cfg(any(test, feature = "test-utils"))]
 pub mod tests {
-    use amaru_kernel::{CertificatePointer, DRep, Lovelace, PoolId, Slot, SlotUpperBound, prop_cbor_roundtrip};
+    use amaru_kernel::{CertificatePointer, DRep, Lovelace, PoolId, Slot, SlotUpperBound};
     use proptest::{option, prelude::*, prop_compose};
 
     use super::Row;
@@ -94,6 +97,4 @@ pub mod tests {
             }
         }
     }
-
-    prop_cbor_roundtrip!(Row, any_row(u64::MAX));
 }

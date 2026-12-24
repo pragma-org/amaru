@@ -18,8 +18,8 @@ use std::{
 };
 
 use amaru_kernel::{
-    Block, BlockHeight, Epoch, EraHistory, Hash, Header, HeaderHash, PREPROD_ERA_HISTORY, Point, PoolId, Slot,
-    cardano::network_block::make_block, cbor, make_header, to_cbor,
+    Block, BlockHeight, BytesExt, Epoch, EraHistory, Hash, Header, HeaderHash, PREPROD_ERA_HISTORY, Point, PoolId,
+    Slot, ToVersionedCbor, cardano::network_block::make_block, make_header,
 };
 use amaru_ledger::{
     rules::block::BlockValidation,
@@ -149,10 +149,13 @@ pub fn empty_block(header: Header) -> Block {
     // The size and hash caches are `#[cbor(skip)]` and only populated on decode, so round-trip once
     // to recompute them over the stripped body, announce them in the header, then round-trip again
     // so the header hash follows.
-    let mut block: Block = cbor::decode(to_cbor(&block).as_slice()).expect("stripped block should round-trip");
+    let mut block: Block = block
+        .encode_versioned_default()
+        .decode_versioned_default_no_leftovers()
+        .expect("stripped block should round-trip");
     block.header.body_mut().block_body_size = block.body_len() as u32;
     block.header.body_mut().block_body_hash = block.body_hash();
-    cbor::decode(to_cbor(&block).as_slice()).expect("stripped block should round-trip")
+    block.encode_versioned_default().decode_versioned_default_no_leftovers().expect("stripped block should round-trip")
 }
 
 pub fn empty_block_at(slot: u64) -> Block {
@@ -185,7 +188,10 @@ pub fn epoch_of(slot: u64) -> Epoch {
 pub fn invalid_block_at(slot: u64) -> Block {
     let mut block = empty_block_at(slot);
     block.header.body_mut().block_body_size = (block.body_len() as u32).wrapping_add(1);
-    let block: Block = cbor::decode(to_cbor(&block).as_slice()).expect("tampered block should round-trip");
+    let block: Block = block
+        .encode_versioned_default()
+        .decode_versioned_default_no_leftovers()
+        .expect("tampered block should round-trip");
     block
 }
 

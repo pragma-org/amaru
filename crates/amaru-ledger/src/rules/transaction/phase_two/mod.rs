@@ -16,10 +16,9 @@ use std::{collections::BTreeMap, fmt, mem, time::Instant};
 
 use amaru_kernel::{
     BorrowedScript, EraHistory, GlobalParameters, HasScriptHash, HasTransactionId, Hash, PlutusVersion,
-    ProtocolParameters, RedeemerKey, Slot, TimeRange, TransactionBody, TransactionInput, TxInfo,
+    ProtocolParameters, RedeemerKey, Slot, TimeRange, ToVersionedCbor, TransactionBody, TransactionInput, TxInfo,
     TxInfoTranslationError, Utxos, WitnessSet, cbor,
     size::SCRIPT,
-    to_cbor,
     utils::{duration::elapsed_and_reset, string::display_collection},
 };
 use amaru_observability::debug_span;
@@ -279,7 +278,7 @@ where
             let constants = args
                 .iter()
                 .map(|arg| {
-                    let bytes = to_cbor(&arg);
+                    let bytes = arg.encode_versioned(&protocol_parameters.protocol_version);
                     #[allow(clippy::expect_used)]
                     let data = PlutusData::from_cbor(&arena, &bytes).expect("unable to decode PlutusData cbor");
                     Constant::Data(data)
@@ -356,7 +355,7 @@ mod tests {
 
     macro_rules! fixture {
         ($path:literal) => {
-            include_cbor!(concat!("phase-two/mainnet/74558bb6/", $path))
+            include_cbor!(concat!("phase-two/mainnet/74558bb6/", $path), amaru_kernel::PROTOCOL_VERSION_11)
         };
     }
 

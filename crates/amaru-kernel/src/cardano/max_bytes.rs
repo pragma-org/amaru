@@ -131,7 +131,10 @@ impl<const N: usize> fmt::Display for MaxBytes<N> {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion, const N: usize> cbor::Decode<'b, C> for MaxBytes<N> {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as an asset name in a transaction output.
+/// - To decode data stored in the database: as an asset name in a UTxO entry.
+impl<'b, C: cbor::HasDecodingContext, const N: usize> cbor::Decode<'b, C> for MaxBytes<N> {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         Self::checked(&cbor::decode_bytes_v12(d, ctx)?).map_err(|e| cbor::decode::Error::message(e.to_string()))
     }

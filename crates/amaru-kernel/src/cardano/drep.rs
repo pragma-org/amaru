@@ -20,6 +20,7 @@ use serde::ser::SerializeStruct;
 
 use crate::{
     Credential, Hash, cbor,
+    cbor::EncoderExt,
     size::{KEY, SCRIPT},
 };
 
@@ -42,7 +43,10 @@ impl fmt::Display for DRep {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for DRep {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the delegate in a vote delegation certificate.
+/// - To decode data stored in the database: as the voting delegation in an account row.
+impl<'b, C: cbor::HasDecodingContext> cbor::decode::Decode<'b, C> for DRep {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             let variant = d.u16()?;
@@ -70,36 +74,36 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for DRep {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for DRep {
+impl cbor::encode::Encode<cbor::Storage> for DRep {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         match self {
             DRep::Key(h) => {
                 e.array(2)?;
-                e.encode_with(0, ctx)?;
-                e.encode_with(h, ctx)?;
+                e.encode_stored(0, storage)?;
+                e.encode_stored(h, storage)?;
 
                 Ok(())
             }
             DRep::Script(h) => {
                 e.array(2)?;
-                e.encode_with(1, ctx)?;
-                e.encode_with(h, ctx)?;
+                e.encode_stored(1, storage)?;
+                e.encode_stored(h, storage)?;
 
                 Ok(())
             }
             DRep::Abstain => {
                 e.array(1)?;
-                e.encode_with(2, ctx)?;
+                e.encode_stored(2, storage)?;
 
                 Ok(())
             }
             DRep::NoConfidence => {
                 e.array(1)?;
-                e.encode_with(3, ctx)?;
+                e.encode_stored(3, storage)?;
 
                 Ok(())
             }

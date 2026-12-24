@@ -17,7 +17,7 @@ use std::ops::Deref;
 use amaru_minicbor_extra::{decode_bytes, decode_string};
 use stacksafe::{StackSafe, stacksafe};
 
-use crate::{Int, cbor};
+use crate::{Int, ProtocolVersion, cbor, cbor::DecoderExt};
 
 // ---------------------------------------------------------------------------------------------
 // Metadatum
@@ -77,14 +77,15 @@ impl Metadatum {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for Metadatum {
+impl<'b> cbor::Decode<'b, ProtocolVersion> for Metadatum {
     #[stacksafe]
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        d.decode_with(ctx).map(Self::new)
+    fn decode(d: &mut cbor::Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
+        d.decode_versioned(version).map(Self::new)
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for Metadatum {
+#[cfg(any(test, feature = "test-utils"))]
+impl<C> cbor::Encode<C> for Metadatum {
     #[stacksafe]
     fn encode<W: cbor::encode::Write>(
         &self,
@@ -128,9 +129,9 @@ enum MetadatumTree {
     Map(Vec<(Metadatum, Metadatum)>),
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for MetadatumTree {
+impl<'b> cbor::Decode<'b, ProtocolVersion> for MetadatumTree {
     #[stacksafe]
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+    fn decode(d: &mut cbor::Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
         use cbor::data::Type::*;
 
         #[allow(clippy::wildcard_enum_match_arm)]
@@ -156,14 +157,15 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for MetadatumTree {
                 }
                 Ok(Self::Text(text))
             }
-            Array | ArrayIndef => Ok(Self::Array(d.decode_with(ctx)?)),
+            Array | ArrayIndef => Ok(Self::Array(d.decode_versioned(version)?)),
             Map | MapIndef => {
-                let pairs = cbor::heterogeneous_map(
+                let pairs = cbor::heterogeneous_map_with(
                     d,
+                    version,
                     Vec::new(),
-                    |d| d.decode::<Metadatum>(),
-                    |d, pairs, key| {
-                        pairs.push((key, d.decode_with(ctx)?));
+                    |d, version| d.decode_versioned(version),
+                    |d, version, pairs, key| {
+                        pairs.push((key, d.decode_versioned(version)?));
                         Ok(())
                     },
                 )?;
@@ -176,7 +178,8 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for MetadatumTree {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for MetadatumTree {
+#[cfg(any(test, feature = "test-utils"))]
+impl<C> cbor::Encode<C> for MetadatumTree {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
@@ -184,13 +187,13 @@ impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for MetadatumTree {
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         match self {
             Self::Int(a) => {
-                e.encode_with(a, ctx)?;
+                e.encode(a)?;
             }
             Self::Bytes(a) => {
-                e.encode_with(<&cbor::bytes::ByteSlice>::from(a.as_slice()), ctx)?;
+                e.encode(<&cbor::bytes::ByteSlice>::from(a.as_slice()))?;
             }
             Self::Text(a) => {
-                e.encode_with(a, ctx)?;
+                e.encode(a)?;
             }
             Self::Array(a) => {
                 e.encode_with(a, ctx)?;
@@ -213,7 +216,7 @@ mod tests {
     use test_case::test_case;
 
     use super::Metadatum;
-    use crate::{Int, from_cbor_no_leftovers, to_cbor};
+    use crate::{BytesExt, Int, ToVersionedCbor};
 
     fn int(n: i128) -> Metadatum {
         Metadatum::int(Int::try_from(n).unwrap())
@@ -300,7 +303,7 @@ mod tests {
     #[test_case("A2026161016161", map(&[(int(2), text("a")), (int(1), text("a"))]); "unsorted keys")]
     fn decode_wellformed(fixture: &str, expected: Metadatum) {
         let bytes = hex::decode(fixture).unwrap();
-        match from_cbor_no_leftovers::<Metadatum>(bytes.as_slice()) {
+        match bytes.decode_versioned_default_no_leftovers::<Metadatum>() {
             Err(err) => panic!("{err}"),
             Ok(result) => assert_eq!(result, expected),
         }
@@ -333,7 +336,7 @@ mod tests {
     #[test_case("7F782161616161616161616161616161616161616161616161616161616161616161616178206161616161616161616161616161616161616161616161616161616161616161FF", "decode error: text exceeds 64 bytes: got 65"; "text - 33-byte and 32-byte chunks")]
     fn decode_malformed(fixture: &str, expected: &str) {
         let bytes = hex::decode(fixture).unwrap();
-        match from_cbor_no_leftovers::<Metadatum>(bytes.as_slice()) {
+        match bytes.decode_versioned_default_no_leftovers::<Metadatum>() {
             Err(err) => assert_eq!(err.to_string(), expected),
             Ok(result) => panic!("{result:#?}"),
         }
@@ -344,8 +347,8 @@ mod tests {
     #[test_case("A2416102036162"; "distinct keys")]
     fn encode_preserves_entries_verbatim(fixture: &str) {
         let original_bytes = hex::decode(fixture).unwrap();
-        let metadatum: Metadatum = from_cbor_no_leftovers(original_bytes.as_slice()).unwrap();
-        assert_eq!(hex::encode_upper(to_cbor(&metadatum)), fixture);
+        let metadatum: Metadatum = original_bytes.decode_versioned_default_no_leftovers().unwrap();
+        assert_eq!(hex::encode_upper(metadatum.encode_versioned_default()), fixture);
     }
 
     #[test]
@@ -375,7 +378,7 @@ mod tests {
 
     #[cfg(test)]
     mod stack_overflow {
-        use crate::{Metadatum, from_cbor, to_cbor, utils::stack};
+        use crate::{BytesExt, Metadatum, ToVersionedCbor, utils::stack};
 
         const TRANSACTION_MAX_SIZE: usize = 16384;
 
@@ -390,8 +393,8 @@ mod tests {
             stack::with_stack_size(stack::STACK_SIZE_512KIB, move || {
                 assert!(lhs != rhs);
                 assert!(lhs == lhs.clone());
-                let bytes = to_cbor(&lhs);
-                assert!(from_cbor(&bytes) == Some(lhs));
+                let bytes = lhs.encode_versioned_default();
+                assert!(bytes.decode_versioned_default::<Metadatum>().unwrap() == lhs);
             })
             .expect("couldn't run or spawn thread")
         }
@@ -407,8 +410,8 @@ mod tests {
             stack::with_stack_size(stack::STACK_SIZE_512KIB, move || {
                 assert!(lhs != rhs);
                 assert!(lhs == lhs.clone());
-                let bytes = to_cbor(&lhs);
-                assert!(from_cbor(&bytes) == Some(lhs));
+                let bytes = lhs.encode_versioned_default();
+                assert!(bytes.decode_versioned_default::<Metadatum>().unwrap() == lhs);
             })
             .expect("couldn't run or spawn thread")
         }

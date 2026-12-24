@@ -18,7 +18,7 @@ use std::{
 };
 
 use amaru::lifecycle::{Runnable, RuntimeKind};
-use amaru_kernel::{VerificationKey, cbor};
+use amaru_kernel::{ProtocolVersion, VerificationKey, cbor, cbor::DecoderExt};
 use amaru_ouroboros::{credentials::generate_cold_key_pair, envelope::HasEnvelope};
 use anyhow::{Context, ensure};
 use tempfile::NamedTempFile;
@@ -49,11 +49,11 @@ impl HasEnvelope for IssueCounter {
     const ACCEPTED_TYPES: &'static [&'static str] = &["NodeOperationalCertificateIssueCounter"];
 }
 
-impl<'d, C: cbor::HasProtocolVersion> cbor::Decode<'d, C> for IssueCounter {
-    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'d> cbor::Decode<'d, ProtocolVersion> for IssueCounter {
+    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(2)?;
-            Ok(Self { next: d.u64()?, cold: d.decode_with(ctx)? })
+            Ok(Self { next: d.u64()?, cold: d.decode_versioned(ctx)? })
         })
     }
 }

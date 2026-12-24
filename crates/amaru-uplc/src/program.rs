@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use amaru_kernel::PlutusVersion;
+#[cfg(test)]
+use amaru_kernel::{PlutusVersion, ProtocolVersion};
 
 use crate::{
     arena::Arena,
@@ -59,32 +60,14 @@ where
         EvalResult::new(value, info, arena)
     }
 
-    /// Evaluate with default (most recent) parameters.
-    pub fn eval_default(&'a self, arena: &'a Arena) -> EvalResult<'a, V> {
-        self.eval_version(arena, PlutusVersion::default())
-    }
-
-    /// Evaluate with explicit Plutus version but default budget. This uses the latest/default semantics.
-    pub fn eval_version(&'a self, arena: &'a Arena, plutus_version: PlutusVersion) -> EvalResult<'a, V> {
-        self.eval_version_budget(arena, plutus_version, ExBudget::default())
-    }
-
-    /// Evaluate with explicit Plutus version and budget, but default cost models for the given
-    /// version. This uses the latest/default semantics.
-    pub fn eval_version_budget(
+    /// Evaluate with the default cost model for the given versions and the default budget.
+    #[cfg(test)]
+    pub fn eval_version(
         &'a self,
         arena: &'a Arena,
         plutus_version: PlutusVersion,
-        budget: ExBudget,
+        protocol_version: ProtocolVersion,
     ) -> EvalResult<'a, V> {
-        self.eval(
-            arena,
-            match plutus_version {
-                PlutusVersion::V1 => CostModel::v1(),
-                PlutusVersion::V2 => CostModel::v2(),
-                PlutusVersion::V3 => CostModel::v3(),
-            },
-            budget,
-        )
+        self.eval(arena, CostModel::default_for(plutus_version, protocol_version), ExBudget::default())
     }
 }

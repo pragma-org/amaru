@@ -12,9 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use amaru_minicbor_extra::encode_optional;
+
 use crate::{
-    BootstrapWitness, NativeScript, NonEmptyUniqueVec, NonEmptyVec, PlutusDataSet, PlutusScript, Redeemers,
-    VerificationKeyWitness, cbor,
+    BootstrapWitness, NativeScript, NonEmptyUniqueVec, NonEmptyVec, PlutusDataSet, PlutusScript, ProtocolVersion,
+    Redeemers, VerificationKeyWitness, cbor, cbor::DecoderExt,
 };
 
 /// FIXME(cbor): Accidentally not a set
@@ -32,54 +34,65 @@ use crate::{
 ///   <https://github.com/IntersectMBO/cardano-ledger/blob/fe0af09c8667bf8ffdd17dd1a387515b9b0533bf/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs#L610-L624>
 ///
 ///   Importantly, this behaviour is changing again in v12, back to being a non-empty set / maps.
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, cbor::Encode)]
-#[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
-#[cbor(map)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct WitnessSet {
-    #[n(0)]
     pub verification_key_witness: Option<NonEmptyVec<VerificationKeyWitness>>,
-
-    #[n(1)]
     pub native_script: Option<NonEmptyVec<NativeScript>>,
 
     /// FIXME(cbor): Accidentally not a set
     ///
     /// See note on verification_key_witness.
-    #[n(2)]
     pub bootstrap_witness: Option<NonEmptyVec<BootstrapWitness>>,
-
-    #[n(3)]
     pub plutus_v1_script: Option<NonEmptyUniqueVec<PlutusScript<1>>>,
-
-    #[n(4)]
     pub plutus_data: Option<PlutusDataSet>,
-
-    #[n(5)]
     pub redeemer: Option<Redeemers>,
-
-    #[n(6)]
     pub plutus_v2_script: Option<NonEmptyUniqueVec<PlutusScript<2>>>,
-
-    #[n(7)]
     pub plutus_v3_script: Option<NonEmptyUniqueVec<PlutusScript<3>>>,
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for WitnessSet {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl cbor::Encode<ProtocolVersion> for WitnessSet {
+    fn encode<W: cbor::encode::Write>(
+        &self,
+        e: &mut cbor::Encoder<W>,
+        version: &mut ProtocolVersion,
+    ) -> Result<(), cbor::encode::Error<W::Error>> {
+        let len = u64::from(self.verification_key_witness.is_some())
+            + u64::from(self.native_script.is_some())
+            + u64::from(self.bootstrap_witness.is_some())
+            + u64::from(self.plutus_v1_script.is_some())
+            + u64::from(self.plutus_data.is_some())
+            + u64::from(self.redeemer.is_some())
+            + u64::from(self.plutus_v2_script.is_some())
+            + u64::from(self.plutus_v3_script.is_some());
+        e.map(len)?;
+        encode_optional(e, version, 0, &self.verification_key_witness)?;
+        encode_optional(e, version, 1, &self.native_script)?;
+        encode_optional(e, version, 2, &self.bootstrap_witness)?;
+        encode_optional(e, version, 3, &self.plutus_v1_script)?;
+        encode_optional(e, version, 4, &self.plutus_data)?;
+        encode_optional(e, version, 5, &self.redeemer)?;
+        encode_optional(e, version, 6, &self.plutus_v2_script)?;
+        encode_optional(e, version, 7, &self.plutus_v3_script)?;
+        Ok(())
+    }
+}
+
+impl<'b> cbor::Decode<'b, ProtocolVersion> for WitnessSet {
+    fn decode(d: &mut cbor::Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_map_unique_keys(
             d,
             WitnessSet::default(),
             |d| d.u64(),
             |d, st, k| {
                 match k {
-                    0 => st.verification_key_witness = Some(d.decode_with(ctx)?),
-                    1 => st.native_script = Some(d.decode_with(ctx)?),
-                    2 => st.bootstrap_witness = Some(d.decode_with(ctx)?),
-                    3 => st.plutus_v1_script = Some(d.decode_with(ctx)?),
-                    4 => st.plutus_data = Some(d.decode_with(ctx)?),
-                    5 => st.redeemer = Some(d.decode_with(ctx)?),
-                    6 => st.plutus_v2_script = Some(d.decode_with(ctx)?),
-                    7 => st.plutus_v3_script = Some(d.decode_with(ctx)?),
+                    0 => st.verification_key_witness = Some(d.decode_versioned(version)?),
+                    1 => st.native_script = Some(d.decode_versioned(version)?),
+                    2 => st.bootstrap_witness = Some(d.decode_versioned(version)?),
+                    3 => st.plutus_v1_script = Some(d.decode_versioned(version)?),
+                    4 => st.plutus_data = Some(d.decode_versioned(version)?),
+                    5 => st.redeemer = Some(d.decode_versioned(version)?),
+                    6 => st.plutus_v2_script = Some(d.decode_versioned(version)?),
+                    7 => st.plutus_v3_script = Some(d.decode_versioned(version)?),
                     _ => {
                         let position = d.position();
                         return Err(cbor::decode::Error::message(format!("unrecognised field key: {k}")).at(position));
@@ -97,40 +110,33 @@ mod tests {
     use test_case::test_case;
 
     use super::WitnessSet;
-    use crate::{cbor, from_cbor_no_leftovers, to_cbor};
+    use crate::{BytesExt, ToVersionedCbor, cbor};
 
     const KEY: &str = "0000000000000000000000000000000000000000000000000000000000000000";
     const SIGNATURE: &str = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
 
-    /// A set of verification key witnesses arrives on-chain in any of three shapes: a bare
-    /// definite-length array, an indefinite-length array, or the `#6.258(…)` form the Conway CDDL
-    /// prescribes. All three must decode. Before protocol version 12, the compact untagged form is
-    /// emitted; from protocol version 12, the set tag is mandatory.
-    #[test_case("81", ""; "bare definite array, as found on-chain before Conway")]
+    #[test_case("81", ""; "bare definite array")]
     #[test_case("9f", "ff"; "indefinite-length array")]
-    #[test_case("d9010281", ""; "tagged set, as the Conway CDDL prescribes")]
-    fn verification_key_witnesses_re_encode_for_the_target_protocol(prefix: &str, suffix: &str) {
-        let input = format!("a100{prefix}825820{KEY}5840{SIGNATURE}{suffix}");
-        let expected = format!("a10081825820{KEY}5840{SIGNATURE}");
+    #[test_case("d9010281", ""; "tagged set")]
+    fn verification_key_witnesses_re_encode_compactly(prefix: &str, suffix: &str) {
+        let input = hex::decode(format!("a100{prefix}825820{KEY}5840{SIGNATURE}{suffix}")).unwrap();
+        let expected = hex::decode(format!("a10081825820{KEY}5840{SIGNATURE}")).unwrap();
 
-        let witnesses: WitnessSet = from_cbor_no_leftovers(&hex::decode(&input).unwrap()).unwrap();
-
-        let encoded = to_cbor(&witnesses);
-        assert_eq!(hex::encode(&encoded), expected, "unexpected encoding");
-
-        let re_decoded: WitnessSet = from_cbor_no_leftovers(&encoded).unwrap();
-        assert_eq!(to_cbor(&re_decoded), encoded, "encoding is not a fixed point");
+        for version in [crate::PROTOCOL_VERSION_11, crate::protocol_version::PROTOCOL_VERSION_12] {
+            let witnesses: WitnessSet = input.decode_versioned_no_leftovers(&version).unwrap();
+            let encoded = witnesses.encode_versioned(&version);
+            assert_eq!(encoded, expected);
+            let re_decoded: WitnessSet = encoded.decode_versioned_no_leftovers(&version).unwrap();
+            assert_eq!(re_decoded.encode_versioned(&version), encoded, "encoding is not a fixed point");
+        }
     }
 
-    #[test]
-    fn verification_key_witnesses_include_the_set_tag_from_protocol_version_12() {
-        let input = format!("a10081825820{KEY}5840{SIGNATURE}");
-        let witnesses: WitnessSet = from_cbor_no_leftovers(&hex::decode(&input).unwrap()).unwrap();
-        let mut protocol_version = crate::protocol_version::PROTOCOL_VERSION_12;
-
-        let encoded = cbor::to_cbor_with(&witnesses, &mut protocol_version);
-        let expected = format!("a100d9010281825820{KEY}5840{SIGNATURE}");
-        assert_eq!(hex::encode(encoded), expected);
+    #[test_case("a0")]
+    #[test_case("a3038141010681410207814103")]
+    fn encoding_preserves_the_map_length_and_script_keys(input: &str) {
+        let bytes = hex::decode(input).unwrap();
+        let witnesses: WitnessSet = bytes.decode_versioned_default_no_leftovers().unwrap();
+        assert_eq!(witnesses.encode_versioned_default(), bytes);
     }
 
     /// The ledger reads this map with `decodeSparseKeyed`, which fails on a key it does not know
@@ -142,7 +148,7 @@ mod tests {
     #[test_case("a1186380"                        => matches Err(_) ; "an unknown key")]
     #[test_case("a20481182a186380"                => matches Err(_) ; "a known key and an unknown one")]
     fn decode_rejects_unknown_and_duplicate_keys(input: &str) -> Result<WitnessSet, cbor::decode::Error> {
-        from_cbor_no_leftovers(&hex::decode(input).unwrap())
+        hex::decode(input).unwrap().decode_versioned_default_no_leftovers()
     }
 
     /// The ledger reads the scripts of one language into a map keyed by script hash, and fails on a repeated script.
@@ -152,6 +158,6 @@ mod tests {
     #[test_case("a1078241004100"         => matches Err(_) ; "a repeated V3 script")]
     #[test_case("a107d901028241004100"   => matches Err(_) ; "a repeated V3 script in a tagged set")]
     fn decode_rejects_repeated_plutus_scripts(input: &str) -> Result<WitnessSet, cbor::decode::Error> {
-        from_cbor_no_leftovers(&hex::decode(input).unwrap())
+        hex::decode(input).unwrap().decode_versioned_default_no_leftovers()
     }
 }

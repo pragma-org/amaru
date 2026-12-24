@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use amaru_kernel::cbor::Storage;
 use amaru_ledger::store::{
     StoreError,
     columns::{pots::Row, unsafe_decode},
@@ -25,11 +26,15 @@ use crate::rocksdb::common::{PREFIX_LEN, as_value};
 pub const PREFIX: [u8; PREFIX_LEN] = [0x70, 0x6f, 0x74, 0x73];
 
 pub fn get<'a>(
+    storage: &Storage,
     db_get: impl Fn(&[u8]) -> Result<Option<DBPinnableSlice<'a>>, rocksdb::Error>,
 ) -> Result<Row, StoreError> {
     trace_span!(stores::ledger::pots::GET).in_scope(|| {
         let bytes = db_get(&PREFIX);
-        Ok(bytes.map_err(|err| StoreError::Internal(err.into()))?.map(|d| unsafe_decode::<Row>(&d)).unwrap_or_default())
+        Ok(bytes
+            .map_err(|err| StoreError::Internal(err.into()))?
+            .map(|d| unsafe_decode::<Row>(&d, storage))
+            .unwrap_or_default())
     })
 }
 

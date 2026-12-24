@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::cbor;
+use crate::{
+    cbor,
+    cbor::{DecoderExt, EncoderExt},
+};
 
 /// A self-documenting boolean
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,25 +24,18 @@ pub enum RatificationStatus {
     NotRatified,
 }
 
-impl<C> cbor::Encode<C> for RatificationStatus {
+impl cbor::Encode<cbor::Storage> for RatificationStatus {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
-        e.encode_with(
-            match self {
-                Self::Ratified => true,
-                Self::NotRatified => false,
-            },
-            ctx,
-        )?;
-        Ok(())
+        e.encode_stored(matches!(self, Self::Ratified), storage)?.ok()
     }
 }
 
-impl<'b, C> cbor::Decode<'b, C> for RatificationStatus {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        Ok(if bool::decode(d, ctx)? { Self::Ratified } else { Self::NotRatified })
+impl<'b> cbor::Decode<'b, cbor::Storage> for RatificationStatus {
+    fn decode(d: &mut cbor::Decoder<'b>, storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
+        Ok(if d.decode_stored(storage)? { Self::Ratified } else { Self::NotRatified })
     }
 }

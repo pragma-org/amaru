@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{Credential, Epoch, PoolId, Proposal, ProposalId, Vote, cbor};
+use crate::{Credential, Epoch, PoolId, Proposal, ProposalId, ProtocolVersion, Vote, cbor, cbor::DecoderExt};
 
 // TODO: Move out of the kernel?
 //
@@ -30,16 +30,16 @@ pub struct ProposalState {
     pub pools_votes: BTreeMap<PoolId, Vote>,
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for ProposalState {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'b> cbor::decode::Decode<'b, ProtocolVersion> for ProposalState {
+    fn decode(d: &mut cbor::Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
         d.array()?;
-        let id = d.decode_with(ctx)?;
-        let committee_votes = d.decode_with(ctx)?;
-        let dreps_votes = d.decode_with(ctx)?;
-        let pools_votes = d.decode_with(ctx)?;
-        let procedure = d.decode_with(ctx)?;
-        let proposed_in = d.decode_with(ctx)?;
-        let expires_after = d.decode_with(ctx)?;
+        let id = d.decode_versioned(version)?;
+        let committee_votes = d.decode_versioned(version)?;
+        let dreps_votes = d.decode_versioned(version)?;
+        let pools_votes = d.decode_versioned(version)?;
+        let procedure = d.decode_versioned(version)?;
+        let proposed_in = d.decode_versioned(version)?;
+        let expires_after = d.decode_versioned(version)?;
 
         Ok(ProposalState { id, procedure, proposed_in, expires_after, dreps_votes, pools_votes, committee_votes })
     }

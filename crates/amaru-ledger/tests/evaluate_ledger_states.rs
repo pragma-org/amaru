@@ -23,11 +23,11 @@ pub mod tests {
     };
 
     use amaru_kernel::{
-        Account, Bytes, CertificatePointer, Constitution, ConstitutionalCommittee, ConstitutionalCommitteeMemberStatus,
-        Credential, DRepRegistration, DRepState, Epoch, EraHistory, Lovelace, MemoizedTransactionOutput, NetworkName,
-        PROTOCOL_VERSION_10, Point, PoolId, PoolParams, ProposalId, ProposalSlim,
+        Account, Bytes, BytesExt, CertificatePointer, Constitution, ConstitutionalCommittee,
+        ConstitutionalCommitteeMemberStatus, Credential, DRepRegistration, DRepState, Epoch, EraHistory, Lovelace,
+        MemoizedTransactionOutput, NetworkName, PROTOCOL_VERSION_10, Point, PoolId, ProposalId, ProposalSlim,
         ProposalState as NewEpochProposalState, ProtocolParameters, Slot, Transaction, TransactionInput,
-        TransactionPointer, cbor, cbor as minicbor, utils::cbor::SerialisedAsArray,
+        TransactionPointer, cbor, cbor as minicbor, cbor::DecoderExt, utils::cbor::SerialisedAsArray,
     };
     use amaru_ledger::{
         self,
@@ -51,7 +51,7 @@ pub mod tests {
         expected_result: Result<(), &str>,
     ) -> anyhow::Result<()> {
         let vector_file = fs::read(test_data_dir.join(snapshot))?;
-        let record: TestVector = cbor::decode(&vector_file)?;
+        let record: TestVector = vector_file.decode_versioned_default_no_leftovers()?;
         let actual = evaluate_vector(record, &EraHistory::default(), PPARAMS_DIR.as_ref()).map_err(|e| e.to_string());
         if let Some(path) = std::env::var_os("AMARU_UPDATE_LEDGER_CONFORMANCE_SNAPSHOT_PATH") {
             // Append to the (toml format) snapshot file that tracks which tests are expected to fail.
@@ -66,8 +66,9 @@ pub mod tests {
         Ok(())
     }
 
+    // The derive forwards the vector's protocol version to its events. These fixtures have no storage path.
     #[derive(cbor::Decode)]
-    #[cbor(context_bound = "cbor::HasProtocolVersion")]
+    #[cbor(context_bound = "cbor::HasDecodingContext")]
     #[allow(dead_code)]
     struct TestVector {
         #[n(0)]
@@ -90,7 +91,8 @@ pub mod tests {
         PassEpoch(u64),
     }
 
-    impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for TestVectorEvent {
+    // The derived TestVector decoder passes its generic context through to the transaction byte string.
+    impl<'b, C: cbor::HasDecodingContext> cbor::decode::Decode<'b, C> for TestVectorEvent {
         fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
             d.array()?;
             let variant = d.u16()?;
@@ -129,23 +131,31 @@ pub mod tests {
         let _begin_epoch_state = d.array()?;
         // account_state (ChainAccountState) is `[treasury, reserves]`; only treasury is read.
         d.array()?;
-        let treasury: Lovelace = d.decode()?;
+        let treasury: Lovelace = d.decode_versioned_default()?;
         d.skip()?; // reserves
         let _begin_ledger_state = d.array()?;
         let _cert_state = d.array()?;
         let _voting_state = d.array()?;
-        let dreps = d.decode()?;
-        let cc_members = d.decode()?;
-        let dormant_epochs: Epoch = d.decode()?;
+        let dreps = d.decode_versioned_default()?;
+        let cc_members = d.decode_versioned_default()?;
+        let dormant_epochs: Epoch = d.decode_versioned_default()?;
 
         // PState: [stake pools, future pools, retiring, deposits]. Only pool existence matters here.
         let pools = {
             let len = d.array()?;
-            let params: BTreeMap<PoolId, PoolParams> = d.decode()?;
+            let ids = cbor::heterogeneous_map(
+                d,
+                BTreeSet::new(),
+                |d| d.decode_versioned_default::<PoolId>(),
+                |d, ids, id| {
+                    ids.insert(id);
+                    d.skip()
+                },
+            )?;
             for _ in 1..len.unwrap_or(0) {
                 d.skip()?;
             }
-            params.into_keys().collect()
+            ids
         };
 
         // DState: [unified map, future gen delegs, gen delegs, instantaneous rewards]. The unified map
@@ -160,7 +170,7 @@ pub mod tests {
         let accounts = {
             let len = d.array()?;
             let _umap_len = d.array()?;
-            let accounts: BTreeMap<Credential, Account> = d.decode()?;
+            let accounts: BTreeMap<Credential, Account> = d.decode_versioned_default()?;
             d.skip()?; // pointers
             for _ in 1..len.unwrap_or(0) {
                 d.skip()?;
@@ -175,8 +185,8 @@ pub mod tests {
         match utxos_count {
             Some(n) => {
                 for _ in 0..n {
-                    let tx_in = d.decode()?;
-                    let tx_out = d.decode()?;
+                    let tx_in = d.decode_versioned_default()?;
+                    let tx_out = d.decode_versioned_default()?;
                     utxos.insert(tx_in, tx_out);
                 }
             }
@@ -185,8 +195,8 @@ pub mod tests {
                 if ty == cbor::data::Type::Break {
                     break;
                 }
-                let tx_in = d.decode()?;
-                let tx_out = d.decode()?;
+                let tx_in = d.decode_versioned_default()?;
+                let tx_out = d.decode_versioned_default()?;
                 utxos.insert(tx_in, tx_out);
             },
         }
@@ -198,15 +208,15 @@ pub mod tests {
         d.array()?;
         d.array()?;
         let roots = [
-            d.decode::<SerialisedAsArray<_>>()?.0,
-            d.decode::<SerialisedAsArray<_>>()?.0,
-            d.decode::<SerialisedAsArray<_>>()?.0,
-            d.decode::<SerialisedAsArray<_>>()?.0,
+            d.decode_versioned_default::<SerialisedAsArray<_>>()?.0,
+            d.decode_versioned_default::<SerialisedAsArray<_>>()?.0,
+            d.decode_versioned_default::<SerialisedAsArray<_>>()?.0,
+            d.decode_versioned_default::<SerialisedAsArray<_>>()?.0,
         ];
-        let proposals = d.decode()?;
-        let cc_state = d.decode::<SerialisedAsArray<_>>()?.0;
-        let constitution: Constitution = d.decode()?;
-        let pparams_hash = d.decode()?;
+        let proposals = d.decode_versioned_default()?;
+        let cc_state = d.decode_versioned_default::<SerialisedAsArray<_>>()?.0;
+        let constitution: Constitution = d.decode_versioned_default()?;
+        let pparams_hash = d.decode_versioned_default()?;
         d.skip()?; // previous_pparams_hash
         d.skip()?; // future_pparams
         d.skip()?; // drep_pulsing_state
@@ -245,7 +255,7 @@ pub mod tests {
 
         let pparams_file = fs::read(pparams_file_path)?;
 
-        let pparams = cbor::Decoder::new(&pparams_file).decode()?;
+        let pparams = cbor::Decoder::new(&pparams_file).decode_versioned_default()?;
 
         Ok(pparams)
     }
@@ -329,7 +339,7 @@ pub mod tests {
                 TestVectorEvent::PassTick(..) | TestVectorEvent::PassEpoch(..) => continue,
             };
 
-            let tx: Transaction = cbor::decode(tx_bytes.as_slice())?;
+            let tx: Transaction = tx_bytes.decode_versioned_default_no_leftovers()?;
 
             let pointer = TransactionPointer {
                 slot: slot.into(),

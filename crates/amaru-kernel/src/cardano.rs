@@ -150,3 +150,8 @@ pub mod voting_procedures;
 pub mod vrf_cert;
 pub mod withdrawals;
 pub mod witness_set;
+
+#[cfg(test)]
+mod tests {
+    mod storage_roundtrip;
+}

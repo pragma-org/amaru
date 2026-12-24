@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{DRep, Lovelace, PoolId, VecSet, cbor};
+use crate::{DRep, Lovelace, PoolId, ProtocolVersion, VecSet, cbor, cbor::DecoderExt};
 
 #[derive(Debug)]
 pub struct Account {
@@ -22,14 +22,14 @@ pub struct Account {
     pub drep: Option<DRep>,
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for Account {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'b> cbor::decode::Decode<'b, ProtocolVersion> for Account {
+    fn decode(d: &mut cbor::Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
         d.array()?;
         Ok(Account {
-            rewards_and_deposit: d.decode_with(ctx)?,
-            pointers: d.decode_with(ctx)?,
-            pool: d.decode_with(ctx)?,
-            drep: d.decode_with(ctx)?,
+            rewards_and_deposit: d.decode_versioned(version)?,
+            pointers: d.decode_versioned(version)?,
+            pool: d.decode_versioned(version)?,
+            drep: d.decode_versioned(version)?,
         })
     }
 }

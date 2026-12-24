@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::PoolParams;
+#[cfg(any(test, feature = "test-utils"))]
+use crate::cbor::EncoderExt;
 pub use crate::{
     Anchor, Credential, DRep, Epoch, Hash, Lovelace, PoolId, PoolMetadata, RationalNumber, Relay, RewardAccount, cbor,
     size::{KEY, VRF_KEY},
 };
+use crate::{PoolParams, ProtocolVersion, cbor::DecoderExt};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Certificate {
@@ -39,30 +41,31 @@ pub enum Certificate {
     UpdateDRepCert(Credential, Option<Box<Anchor>>),
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for Certificate {
+#[cfg(any(test, feature = "test-utils"))]
+impl cbor::encode::Encode<cbor::Storage> for Certificate {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         match self {
             Self::StakeRegistration(a) => {
                 e.array(2)?;
                 e.u16(0)?;
-                e.encode_with(a, ctx)?;
+                e.encode_stored(a, storage)?;
             }
 
             Self::StakeDeregistration(a) => {
                 e.array(2)?;
                 e.u16(1)?;
-                e.encode_with(a, ctx)?;
+                e.encode_stored(a, storage)?;
             }
 
             Self::StakeDelegation(a, b) => {
                 e.array(3)?;
                 e.u16(2)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
             }
 
             Self::PoolRegistration(params) => {
@@ -72,113 +75,113 @@ impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for Certificate {
                 e.array(10)?;
                 e.u16(3)?;
 
-                e.encode_with(operator, ctx)?;
-                e.encode_with(vrf, ctx)?;
-                e.encode_with(pledge, ctx)?;
-                e.encode_with(cost, ctx)?;
-                e.encode_with(margin, ctx)?;
-                e.encode_with(reward_account, ctx)?;
-                e.encode_with(owners, ctx)?;
-                e.encode_with(relays, ctx)?;
-                e.encode_with(metadata, ctx)?;
+                e.encode_stored(operator, storage)?;
+                e.encode_stored(vrf, storage)?;
+                e.encode_stored(pledge, storage)?;
+                e.encode_stored(cost, storage)?;
+                e.encode_stored(margin, storage)?;
+                e.encode_stored(reward_account, storage)?;
+                e.encode_stored(owners, storage)?;
+                e.encode_stored(relays, storage)?;
+                e.encode_stored(metadata, storage)?;
             }
 
             Self::PoolRetirement(a, b) => {
                 e.array(3)?;
                 e.u16(4)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
             }
 
             // 5 and 6 removed since the Conway era
             Self::Reg(a, b) => {
                 e.array(3)?;
                 e.u16(7)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
             }
 
             Self::UnReg(a, b) => {
                 e.array(3)?;
                 e.u16(8)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
             }
 
             Self::VoteDeleg(a, b) => {
                 e.array(3)?;
                 e.u16(9)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
             }
 
             Self::StakeVoteDeleg(a, b, c) => {
                 e.array(4)?;
                 e.u16(10)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
-                e.encode_with(c, ctx)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
+                e.encode_stored(c, storage)?;
             }
 
             Self::StakeRegDeleg(a, b, c) => {
                 e.array(4)?;
                 e.u16(11)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
-                e.encode_with(c, ctx)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
+                e.encode_stored(c, storage)?;
             }
 
             Self::VoteRegDeleg(a, b, c) => {
                 e.array(4)?;
                 e.u16(12)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
-                e.encode_with(c, ctx)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
+                e.encode_stored(c, storage)?;
             }
 
             Self::StakeVoteRegDeleg(a, b, c, d) => {
                 e.array(5)?;
                 e.u16(13)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
-                e.encode_with(c, ctx)?;
-                e.encode_with(d, ctx)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
+                e.encode_stored(c, storage)?;
+                e.encode_stored(d, storage)?;
             }
 
             Self::AuthCommitteeHot(a, b) => {
                 e.array(3)?;
                 e.u16(14)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
             }
 
             Self::ResignCommitteeCold(a, b) => {
                 e.array(3)?;
                 e.u16(15)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
             }
 
             Self::RegDRepCert(a, b, c) => {
                 e.array(4)?;
                 e.u16(16)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
-                e.encode_with(c, ctx)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
+                e.encode_stored(c, storage)?;
             }
 
             Self::UnRegDRepCert(a, b) => {
                 e.array(3)?;
                 e.u16(17)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
             }
 
             Self::UpdateDRepCert(a, b) => {
                 e.array(3)?;
                 e.u16(18)?;
-                e.encode_with(a, ctx)?;
-                e.encode_with(b, ctx)?;
+                e.encode_stored(a, storage)?;
+                e.encode_stored(b, storage)?;
             }
         }
 
@@ -186,42 +189,42 @@ impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for Certificate {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for Certificate {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'b> cbor::decode::Decode<'b, ProtocolVersion> for Certificate {
+    fn decode(d: &mut cbor::Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             let variant = d.u16()?;
 
             match variant {
                 0 => {
                     assert_len(2)?;
-                    let a = d.decode_with(ctx)?;
+                    let a = d.decode_versioned(version)?;
                     Ok(Self::StakeRegistration(a))
                 }
 
                 1 => {
                     assert_len(2)?;
-                    let a = d.decode_with(ctx)?;
+                    let a = d.decode_versioned(version)?;
                     Ok(Self::StakeDeregistration(a))
                 }
 
                 2 => {
                     assert_len(3)?;
-                    let a = d.decode_with(ctx)?;
-                    let b = d.decode_with(ctx)?;
+                    let a = d.decode_versioned(version)?;
+                    let b = d.decode_versioned(version)?;
                     Ok(Self::StakeDelegation(a, b))
                 }
 
                 3 => {
                     assert_len(10)?;
-                    let id = d.decode_with(ctx)?;
-                    let vrf = d.decode_with(ctx)?;
-                    let pledge = d.decode_with(ctx)?;
-                    let cost = d.decode_with(ctx)?;
-                    let margin = d.decode_with(ctx)?;
-                    let reward_account = d.decode_with(ctx)?;
-                    let owners = d.decode_with(ctx)?;
-                    let relays = d.decode_with(ctx)?;
-                    let metadata = d.decode_with(ctx)?;
+                    let id = d.decode_versioned(version)?;
+                    let vrf = d.decode_versioned(version)?;
+                    let pledge = d.decode_versioned(version)?;
+                    let cost = d.decode_versioned(version)?;
+                    let margin = d.decode_versioned(version)?;
+                    let reward_account = d.decode_versioned(version)?;
+                    let owners = d.decode_versioned(version)?;
+                    let relays = d.decode_versioned(version)?;
+                    let metadata = d.decode_versioned(version)?;
 
                     Ok(Self::PoolRegistration(Box::new(PoolParams {
                         id,
@@ -238,99 +241,99 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for Certificat
 
                 4 => {
                     assert_len(3)?;
-                    let a = d.decode_with(ctx)?;
-                    let b = d.decode_with(ctx)?;
+                    let a = d.decode_versioned(version)?;
+                    let b = d.decode_versioned(version)?;
                     Ok(Self::PoolRetirement(a, b))
                 }
 
                 // 5 and 6 removed since the Conway era
                 7 => {
                     assert_len(3)?;
-                    let a = d.decode_with(ctx)?;
-                    let b = d.decode_with(ctx)?;
+                    let a = d.decode_versioned(version)?;
+                    let b = d.decode_versioned(version)?;
                     Ok(Self::Reg(a, b))
                 }
 
                 8 => {
                     assert_len(3)?;
-                    let a = d.decode_with(ctx)?;
-                    let b = d.decode_with(ctx)?;
+                    let a = d.decode_versioned(version)?;
+                    let b = d.decode_versioned(version)?;
                     Ok(Self::UnReg(a, b))
                 }
 
                 9 => {
                     assert_len(3)?;
-                    let a = d.decode_with(ctx)?;
-                    let b = d.decode_with(ctx)?;
+                    let a = d.decode_versioned(version)?;
+                    let b = d.decode_versioned(version)?;
                     Ok(Self::VoteDeleg(a, b))
                 }
 
                 10 => {
                     assert_len(4)?;
-                    let a = d.decode_with(ctx)?;
-                    let b = d.decode_with(ctx)?;
-                    let c = d.decode_with(ctx)?;
+                    let a = d.decode_versioned(version)?;
+                    let b = d.decode_versioned(version)?;
+                    let c = d.decode_versioned(version)?;
                     Ok(Self::StakeVoteDeleg(a, b, c))
                 }
 
                 11 => {
                     assert_len(4)?;
-                    let a = d.decode_with(ctx)?;
-                    let b = d.decode_with(ctx)?;
-                    let c = d.decode_with(ctx)?;
+                    let a = d.decode_versioned(version)?;
+                    let b = d.decode_versioned(version)?;
+                    let c = d.decode_versioned(version)?;
                     Ok(Self::StakeRegDeleg(a, b, c))
                 }
 
                 12 => {
                     assert_len(4)?;
-                    let a = d.decode_with(ctx)?;
-                    let b = d.decode_with(ctx)?;
-                    let c = d.decode_with(ctx)?;
+                    let a = d.decode_versioned(version)?;
+                    let b = d.decode_versioned(version)?;
+                    let c = d.decode_versioned(version)?;
                     Ok(Self::VoteRegDeleg(a, b, c))
                 }
 
                 13 => {
                     assert_len(5)?;
-                    let a = d.decode_with(ctx)?;
-                    let b = d.decode_with(ctx)?;
-                    let c = d.decode_with(ctx)?;
-                    let d = d.decode_with(ctx)?;
+                    let a = d.decode_versioned(version)?;
+                    let b = d.decode_versioned(version)?;
+                    let c = d.decode_versioned(version)?;
+                    let d = d.decode_versioned(version)?;
                     Ok(Self::StakeVoteRegDeleg(a, b, c, d))
                 }
 
                 14 => {
                     assert_len(3)?;
-                    let a = d.decode_with(ctx)?;
-                    let b = d.decode_with(ctx)?;
+                    let a = d.decode_versioned(version)?;
+                    let b = d.decode_versioned(version)?;
                     Ok(Self::AuthCommitteeHot(a, b))
                 }
 
                 15 => {
                     assert_len(3)?;
-                    let a = d.decode_with(ctx)?;
-                    let b = d.decode_with(ctx)?;
+                    let a = d.decode_versioned(version)?;
+                    let b = d.decode_versioned(version)?;
                     Ok(Self::ResignCommitteeCold(a, b))
                 }
 
                 16 => {
                     assert_len(4)?;
-                    let a = d.decode_with(ctx)?;
-                    let b = d.decode_with(ctx)?;
-                    let c = d.decode_with(ctx)?;
+                    let a = d.decode_versioned(version)?;
+                    let b = d.decode_versioned(version)?;
+                    let c = d.decode_versioned(version)?;
                     Ok(Self::RegDRepCert(a, b, c))
                 }
 
                 17 => {
                     assert_len(3)?;
-                    let a = d.decode_with(ctx)?;
-                    let b = d.decode_with(ctx)?;
+                    let a = d.decode_versioned(version)?;
+                    let b = d.decode_versioned(version)?;
                     Ok(Self::UnRegDRepCert(a, b))
                 }
 
                 18 => {
                     assert_len(3)?;
-                    let a = d.decode_with(ctx)?;
-                    let b = d.decode_with(ctx)?;
+                    let a = d.decode_versioned(version)?;
+                    let b = d.decode_versioned(version)?;
                     Ok(Self::UpdateDRepCert(a, b))
                 }
 

@@ -108,7 +108,10 @@ impl CostModels {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for CostModels {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as part of a snapshot's protocol parameters.
+/// - To decode data stored in the database: as the Plutus cost models in the ledger's protocol parameters.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for CostModels {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_map_with_unique_keys(
             d,
@@ -132,11 +135,11 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for CostModels {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for CostModels {
+impl cbor::Encode<cbor::Storage> for CostModels {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        ctx: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         // The known languages and the unknown ones form a single map, ordered by language id.
         let mut entries: Vec<(u8, &CostModel)> = [(0, &self.plutus_v1), (1, &self.plutus_v2), (2, &self.plutus_v3)]
@@ -211,7 +214,7 @@ mod tests {
     use test_case::test_case;
 
     use super::*;
-    use crate::protocol_version::PROTOCOL_VERSION_10;
+    use crate::{BytesExt, protocol_version};
 
     /// From protocol version 9 the ledger assembles cost models with `decodeMap`, which refuses a
     /// map that repeats a key, whether the language is a known one or not.
@@ -220,8 +223,8 @@ mod tests {
     #[test_case(&[0xa2, 0x00, 0x81, 0x01, 0x00, 0x81, 0x02]       => matches Err(_) ; "a known language twice")]
     #[test_case(&[0xa2, 0x18, 0x63, 0x80, 0x18, 0x63, 0x80]       => matches Err(_) ; "an unknown language twice")]
     fn decode_rejects_duplicate_languages(bytes: &[u8]) -> Result<CostModels, cbor::decode::Error> {
-        let mut version = PROTOCOL_VERSION_10;
-        cbor::from_cbor_no_leftovers_with(bytes, &mut version)
+        let version = protocol_version::DEFAULT;
+        bytes.decode_versioned_no_leftovers(&version)
     }
 
     fn cost_model(value: i64) -> CostModel {

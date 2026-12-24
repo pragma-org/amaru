@@ -20,7 +20,7 @@ use proptest::{
     sample::select,
 };
 
-use crate::cbor;
+use crate::{PROTOCOL_VERSION_11, ProtocolVersion, cbor, protocol_version};
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, PartialOrd, Ord, Hash)]
 #[repr(u8)]
@@ -51,6 +51,37 @@ const ERA_STRINGS: [&str; 8] = ["Byron", "Shelley", "Allegra", "Mary", "Alonzo",
 impl EraName {
     pub const fn is_tagged_on_network(self) -> bool {
         !matches!(self, EraName::Byron)
+    }
+
+    /// Only eras supported for block and header decoding have a protocol version here.
+    pub const fn supported_protocol_version(self) -> Option<ProtocolVersion> {
+        if matches!(self, EraName::Conway) { Some(PROTOCOL_VERSION_11) } else { None }
+    }
+
+    /// Snapshots use the first protocol version of their era, regardless of the active version.
+    pub const fn snapshot_protocol_version(self) -> Result<ProtocolVersion, EraNameError> {
+        match self {
+            Self::Conway => Ok(protocol_version::PROTOCOL_VERSION_9),
+            Self::Dijkstra => Ok(protocol_version::PROTOCOL_VERSION_12),
+            Self::Byron | Self::Shelley | Self::Allegra | Self::Mary | Self::Alonzo | Self::Babbage => {
+                Err(EraNameError::UnsupportedSnapshotEra(self))
+            }
+        }
+    }
+
+    /// Transaction tags identify an era, so use its highest protocol version for decoding.
+    /// The transaction submission protocol separately checks which era tags it accepts.
+    pub const fn transaction_protocol_version(self) -> ProtocolVersion {
+        match self {
+            Self::Byron => protocol_version::PROTOCOL_VERSION_1,
+            Self::Shelley => protocol_version::PROTOCOL_VERSION_2,
+            Self::Allegra => protocol_version::PROTOCOL_VERSION_3,
+            Self::Mary => protocol_version::PROTOCOL_VERSION_4,
+            Self::Alonzo => protocol_version::PROTOCOL_VERSION_6,
+            Self::Babbage => protocol_version::PROTOCOL_VERSION_8,
+            Self::Conway => PROTOCOL_VERSION_11,
+            Self::Dijkstra => protocol_version::PROTOCOL_VERSION_12,
+        }
     }
 
     pub const fn as_str(self) -> &'static str {
@@ -110,6 +141,8 @@ pub enum EraNameError {
     InvalidEraName(String),
     #[error("Invalid era tag: {0}")]
     InvalidEraTag(u8),
+    #[error("unsupported snapshot era: {0}")]
+    UnsupportedSnapshotEra(EraName),
 }
 
 impl TryFrom<u8> for EraName {
@@ -187,7 +220,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::to_cbor;
+    use crate::{BytesExt, ToCbor};
 
     proptest! {
         #[test]
@@ -204,8 +237,8 @@ mod tests {
 
         #[test]
         fn era_name_encode_decode_roundtrip(era_name in any::<EraName>()) {
-            let buffer = cbor::to_vec(era_name).unwrap();
-            let decoded: EraName = cbor::decode(&buffer).unwrap();
+            let buffer = era_name.encode();
+            let decoded: EraName = buffer.decode_no_leftovers().unwrap();
             assert_eq!(era_name, decoded);
         }
 
@@ -226,7 +259,7 @@ mod tests {
 
     #[test]
     fn cbor_encoding() {
-        let cbor = to_cbor(&ERA_NAMES);
+        let cbor = ERA_NAMES.encode();
         assert_eq!(cbor, &[0x88, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
     }
 

@@ -201,7 +201,7 @@ mod tests {
 
         let program = Program::<DeBruijn>::new(&arena, version, term);
 
-        let result = program.eval_default(&arena);
+        let result = program.eval_version(&arena, PlutusVersion::V3, PROTOCOL_VERSION_11);
 
         assert_eq!(result.into_term().unwrap(), Term::integer_from(&arena, 4));
     }
@@ -219,7 +219,7 @@ mod tests {
         let program = Program::<DeBruijn>::new(&arena, MachineVersion::V1_1_0, term);
 
         let used_before = arena.used_bytes();
-        let result = program.eval_default(&arena);
+        let result = program.eval_version(&arena, PlutusVersion::V3, PROTOCOL_VERSION_11);
         let used = arena.used_bytes() - used_before;
 
         assert_eq!(result.info.consumed_budget, ExBudget { mem: 102_600, cpu: 16_400_100 });
@@ -250,7 +250,11 @@ mod tests {
         let program = parse_program(&arena, &source, PROTOCOL_VERSION_11).into_result().unwrap();
 
         let used_before = arena.used_bytes();
-        let result = program.eval_version_budget(&arena, PlutusVersion::V3, ExBudget::new(16_500_000, 10_000_000_000));
+        let result = program.eval(
+            &arena,
+            CostModel::default_for(PlutusVersion::V3, PROTOCOL_VERSION_11),
+            ExBudget::new(16_500_000, 10_000_000_000),
+        );
         let used = arena.used_bytes() - used_before;
 
         assert!(result.is_unit(), "{result:?}");
@@ -274,7 +278,11 @@ mod tests {
         let program = parse_program(&arena, &source, PROTOCOL_VERSION_11).into_result().unwrap();
 
         let used_before = arena.used_bytes();
-        let result = program.eval_version_budget(&arena, PlutusVersion::V3, ExBudget::new(16_500_000, 10_000_000_000));
+        let result = program.eval(
+            &arena,
+            CostModel::default_for(PlutusVersion::V3, PROTOCOL_VERSION_11),
+            ExBudget::new(16_500_000, 10_000_000_000),
+        );
         let used = arena.used_bytes() - used_before;
 
         assert!(
@@ -302,7 +310,11 @@ mod tests {
             .apply(&arena, Term::byte_string(&arena, arena.alloc(*b"any message")))
             .apply(&arena, Term::byte_string(&arena, arena.alloc(signature)));
 
-        let result = Program::<DeBruijn>::new(&arena, MachineVersion::V1_1_0, term).eval_default(&arena);
+        let result = Program::<DeBruijn>::new(&arena, MachineVersion::V1_1_0, term).eval_version(
+            &arena,
+            PlutusVersion::V3,
+            PROTOCOL_VERSION_11,
+        );
 
         assert_eq!(result.into_term().unwrap(), Term::bool(&arena, false));
     }
@@ -330,7 +342,11 @@ mod tests {
             .apply(&arena, Term::byte_string(&arena, arena.alloc(message)))
             .apply(&arena, Term::byte_string(&arena, arena.alloc(signature)));
 
-        let result = Program::<DeBruijn>::new(&arena, MachineVersion::V1_1_0, term).eval_default(&arena);
+        let result = Program::<DeBruijn>::new(&arena, MachineVersion::V1_1_0, term).eval_version(
+            &arena,
+            PlutusVersion::V3,
+            PROTOCOL_VERSION_11,
+        );
 
         assert!(!result.is_success());
     }
@@ -422,7 +438,7 @@ mod tests {
 
         let program = Program::new(arena, version, term);
 
-        let result = program.eval_default(arena);
+        let result = program.eval_version(arena, PlutusVersion::V3, PROTOCOL_VERSION_11);
 
         assert_eq!(result.into_term().unwrap(), Term::integer_from(arena, 610));
     }
@@ -598,6 +614,6 @@ mod tests {
             "builtin introduced in v11 should be decoded successfully in v11"
         );
 
-        assert!(dbg!(program.eval_default(&arena).is_success()))
+        assert!(dbg!(program.eval_version(&arena, PlutusVersion::V3, PROTOCOL_VERSION_11).is_success()))
     }
 }

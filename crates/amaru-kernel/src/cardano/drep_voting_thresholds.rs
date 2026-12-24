@@ -17,7 +17,7 @@ use std::fmt;
 #[cfg(any(test, feature = "test-utils"))]
 use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any};
 
-use crate::{UnitRationalNumber, cbor};
+use crate::{UnitRationalNumber, cbor, cbor::EncoderExt};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DRepVotingThresholds {
@@ -33,7 +33,10 @@ pub struct DRepVotingThresholds {
     pub treasury_withdrawal: UnitRationalNumber,
 }
 
-impl<'b, C> cbor::Decode<'b, C> for DRepVotingThresholds {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as DRep voting thresholds in a parameter update.
+/// - To decode data stored in the database: as part of the current protocol parameters.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for DRepVotingThresholds {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(10)?;
@@ -53,24 +56,24 @@ impl<'b, C> cbor::Decode<'b, C> for DRepVotingThresholds {
     }
 }
 
-impl<C> cbor::Encode<C> for DRepVotingThresholds {
+impl cbor::Encode<cbor::Storage> for DRepVotingThresholds {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(10)?;
 
-        e.encode_with(self.motion_no_confidence, ctx)?;
-        e.encode_with(self.committee_normal, ctx)?;
-        e.encode_with(self.committee_no_confidence, ctx)?;
-        e.encode_with(self.update_constitution, ctx)?;
-        e.encode_with(self.hard_fork_initiation, ctx)?;
-        e.encode_with(self.pp_network_group, ctx)?;
-        e.encode_with(self.pp_economic_group, ctx)?;
-        e.encode_with(self.pp_technical_group, ctx)?;
-        e.encode_with(self.pp_governance_group, ctx)?;
-        e.encode_with(self.treasury_withdrawal, ctx)?;
+        e.encode_stored(self.motion_no_confidence, storage)?;
+        e.encode_stored(self.committee_normal, storage)?;
+        e.encode_stored(self.committee_no_confidence, storage)?;
+        e.encode_stored(self.update_constitution, storage)?;
+        e.encode_stored(self.hard_fork_initiation, storage)?;
+        e.encode_stored(self.pp_network_group, storage)?;
+        e.encode_stored(self.pp_economic_group, storage)?;
+        e.encode_stored(self.pp_technical_group, storage)?;
+        e.encode_stored(self.pp_governance_group, storage)?;
+        e.encode_stored(self.treasury_withdrawal, storage)?;
 
         Ok(())
     }

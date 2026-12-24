@@ -150,7 +150,10 @@ impl<'de> serde::Deserialize<'de> for PublicKey {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for PublicKey {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the VRF verification key in a peer's block header.
+/// - To decode data stored in the database: as the VRF key in a stored header.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for PublicKey {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let bytes: FixedBytes<PUBLIC_KEY_SIZE> = d.decode_with(ctx)?;
         Ok(Self::from(bytes.as_array()))

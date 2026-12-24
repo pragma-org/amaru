@@ -1739,12 +1739,12 @@ mod tests {
     async fn replay_retries_a_pending_block_on_stake_distribution_update() {
         let era_history = NetworkName::Preprod.as_era_history().unwrap().clone();
         let global = NetworkName::Preprod.as_global_parameters().unwrap().clone();
-        let epoch_two_start = era_history.epoch_bounds(Epoch::from(2)).unwrap().start.as_u64();
-        let parent = make_header(1, epoch_two_start, None);
-        let block =
-            EncodedTestBlock::from_seed(&make_header(2, epoch_two_start + 1, Some(parent.hash())), &era_history);
+        let epoch = Epoch::from(164);
+        let epoch_start = era_history.epoch_bounds(epoch).unwrap().start.as_u64();
+        let parent = make_header(1, epoch_start, None);
+        let block = EncodedTestBlock::from_seed(&make_header(2, epoch_start + 1, Some(parent.hash())), &era_history);
         let store = Arc::new(InMemoryChainStore::new());
-        let parent_nonces = Nonces { epoch: Epoch::from(2), ..Nonces::for_tests() };
+        let parent_nonces = Nonces { epoch, ..Nonces::for_tests() };
         store.store_validated_header(&parent, &parent_nonces).unwrap();
         let mut builder = TokioBuilder::default();
         builder.resources().put::<ResourceHeaderStore>(store.clone());

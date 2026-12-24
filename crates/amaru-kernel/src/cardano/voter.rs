@@ -19,6 +19,7 @@ use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any, prop_oneof};
 
 use crate::{
     Hash, PoolId, cbor,
+    cbor::EncoderExt,
     size::{KEY, SCRIPT},
 };
 
@@ -43,7 +44,10 @@ impl fmt::Display for Voter {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for Voter {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as a voter in a transaction's voting procedures.
+/// - To decode data stored in the database: as part of a ballot key.
+impl<'b, C: cbor::HasDecodingContext> cbor::decode::Decode<'b, C> for Voter {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(2)?;
@@ -60,38 +64,38 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for Voter {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for Voter {
+impl cbor::encode::Encode<cbor::Storage> for Voter {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(2)?;
 
         match self {
             Self::ConstitutionalCommitteeKey(h) => {
-                e.encode_with(0, ctx)?;
-                e.encode_with(h, ctx)?;
+                e.encode_stored(0, storage)?;
+                e.encode_stored(h, storage)?;
             }
 
             Self::ConstitutionalCommitteeScript(h) => {
-                e.encode_with(1, ctx)?;
-                e.encode_with(h, ctx)?;
+                e.encode_stored(1, storage)?;
+                e.encode_stored(h, storage)?;
             }
 
             Self::DRepKey(h) => {
-                e.encode_with(2, ctx)?;
-                e.encode_with(h, ctx)?;
+                e.encode_stored(2, storage)?;
+                e.encode_stored(h, storage)?;
             }
 
             Self::DRepScript(h) => {
-                e.encode_with(3, ctx)?;
-                e.encode_with(h, ctx)?;
+                e.encode_stored(3, storage)?;
+                e.encode_stored(h, storage)?;
             }
 
             Self::StakePoolKey(h) => {
-                e.encode_with(4, ctx)?;
-                e.encode_with(h, ctx)?;
+                e.encode_stored(4, storage)?;
+                e.encode_stored(h, storage)?;
             }
         }
 

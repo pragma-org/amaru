@@ -15,20 +15,26 @@
 use std::{borrow::Cow, collections::BTreeMap, ops::Deref};
 
 use crate::{
-    BorrowedScript, Bytes, ExUnits, PlutusData, Redeemer, RedeemerKey, RedeemerValue, ScriptPurpose, cbor,
-    protocol_version::PROTOCOL_VERSION_12, utils::serde::SerdeUsingCbor,
+    BorrowedScript, Bytes, BytesExt, ExUnits, PlutusData, ProtocolVersion, Redeemer, RedeemerKey, RedeemerValue,
+    ScriptPurpose, cbor,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(into = "SerdeUsingCbor<Self>", from = "SerdeUsingCbor<Self>")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Redeemers {
     original_bytes: Bytes,
     inner: RedeemersInner,
 }
 
-impl From<SerdeUsingCbor<Redeemers>> for Redeemers {
-    fn from(SerdeUsingCbor(redeemers): SerdeUsingCbor<Self>) -> Self {
-        redeemers
+impl serde::Serialize for Redeemers {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        crate::utils::serde::bytes::serialize(self.original_bytes(), serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Redeemers {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let bytes = crate::utils::serde::bytes::deserialize(deserializer)?;
+        bytes.decode_stored_no_leftovers(&cbor::Storage).map_err(serde::de::Error::custom)
     }
 }
 
@@ -38,17 +44,20 @@ enum RedeemersInner {
     Map(BTreeMap<RedeemerKey, RedeemerValue>),
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for Redeemers {
+impl cbor::Encode<ProtocolVersion> for Redeemers {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        _ctx: &mut C,
+        _ctx: &mut ProtocolVersion,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.writer_mut().write_all(self.original_bytes()).map_err(cbor::encode::Error::write)
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for Redeemers {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the redeemers in a transaction's witness set.
+/// - To decode data stored in a Serde trace: as the original list or map in a saved witness set.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for Redeemers {
     #[expect(clippy::wildcard_enum_match_arm)]
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let (inner, bytes) = cbor::tee(d, |d| match d.datatype()? {
@@ -56,7 +65,7 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for Redeemers {
                 // The list encoding was dropped from protocol version 12 onwards; only the map
                 // encoding survives, and the ledger refuses the list form outright rather than
                 // translating it.
-                if ctx.protocol_version() >= PROTOCOL_VERSION_12 {
+                if ctx.requires_redeemer_map() {
                     return Err(minicbor::decode::Error::message(
                         "list encoding of redeemers is not supported from protocol version 12",
                     ));
@@ -183,11 +192,13 @@ impl PlutusRedeemers<'_> {
 
 #[cfg(test)]
 mod tests {
-    use amaru_minicbor_extra::from_cbor_no_leftovers_with;
     use test_case::test_case;
 
     use super::*;
-    use crate::{Bytes, MemoizedPlutusData, PROTOCOL_VERSION_10, PlutusData, Redeemer, RedeemerTag};
+    use crate::{
+        Bytes, BytesExt, MemoizedPlutusData, PROTOCOL_VERSION_10, PlutusData, Redeemer, RedeemerTag,
+        protocol_version::PROTOCOL_VERSION_12,
+    };
 
     /// Empty redeemers must be rejected in both forms, from protocol version 9 onwards:
     /// both in the map branch and in the list branch.
@@ -196,8 +207,8 @@ mod tests {
     #[test_case(&[0x80]              ; "empty definite list")]
     #[test_case(&[0x9f, 0xff]        ; "empty indefinite list")]
     fn rejects_empty_redeemers(bytes: &[u8]) {
-        let mut version = PROTOCOL_VERSION_10;
-        assert!(from_cbor_no_leftovers_with::<_, Redeemers>(bytes, &mut version).is_err());
+        let version = PROTOCOL_VERSION_10;
+        assert!(bytes.decode_versioned_no_leftovers::<Redeemers>(&version).is_err());
     }
 
     /// One redeemer `[tag, index, data, ex_units]`, in the list form.
@@ -206,6 +217,14 @@ mod tests {
     /// The same redeemer, in the map form `{[tag, index] => [data, ex_units]}`.
     const MAP_WITH_ONE_REDEEMER: &[u8] = &[0xa1, 0x82, 0x00, 0x00, 0x82, 0x00, 0x82, 0x00, 0x00];
 
+    #[test_case(PROTOCOL_VERSION_10, LIST_WITH_ONE_REDEEMER ; "legacy list")]
+    #[test_case(PROTOCOL_VERSION_12, MAP_WITH_ONE_REDEEMER ; "map")]
+    #[test_case(PROTOCOL_VERSION_12, &[0xa1, 0x82, 0, 0, 0x9f, 0, 0x82, 0, 0, 0xff] ; "indefinite map value")]
+    fn serde_preserves_original_bytes(version: ProtocolVersion, bytes: &[u8]) {
+        let redeemers: Redeemers = bytes.decode_versioned_no_leftovers(&version).unwrap();
+        crate::utils::serde::bytes::assert_json_hex_and_cbor_bstr(&redeemers, bytes);
+    }
+
     /// The ledger drops the list encoding of redeemers at protocol version 12 and refuses it
     /// outright rather than translating it to the map form.
     #[test_case(PROTOCOL_VERSION_10, LIST_WITH_ONE_REDEEMER => matches Ok(_)  ; "list form before v12")]
@@ -213,10 +232,10 @@ mod tests {
     #[test_case(PROTOCOL_VERSION_10, MAP_WITH_ONE_REDEEMER  => matches Ok(_)  ; "map form before v12")]
     #[test_case(PROTOCOL_VERSION_12, MAP_WITH_ONE_REDEEMER  => matches Ok(_)  ; "map form from v12")]
     fn rejects_the_list_encoding_from_version_12(
-        mut version: crate::ProtocolVersion,
+        version: ProtocolVersion,
         bytes: &[u8],
     ) -> Result<Redeemers, cbor::decode::Error> {
-        from_cbor_no_leftovers_with(bytes, &mut version)
+        bytes.decode_versioned_no_leftovers(&version)
     }
 
     /// The ledger picks the map encoding of redeemers only when cborg reports `TypeMapLen` or
@@ -228,8 +247,8 @@ mod tests {
     #[test_case(&[0xbb, 0, 0, 0, 0, 0, 0, 0, 0x01] => false     ; "8-byte length")]
     fn decode_map_length_heads(map_head: &[u8]) -> bool {
         let bytes = [map_head, &MAP_WITH_ONE_REDEEMER[1..]].concat();
-        let mut version = PROTOCOL_VERSION_10;
-        from_cbor_no_leftovers_with::<_, Redeemers>(&bytes, &mut version).is_ok()
+        let version = PROTOCOL_VERSION_10;
+        bytes.decode_versioned_no_leftovers::<Redeemers>(&version).is_ok()
     }
 
     #[test]

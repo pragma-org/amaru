@@ -20,11 +20,11 @@ use std::{cell::RefCell, sync::LazyLock};
 use amaru_kernel::{
     Address, Block, BlockBodyBuilder, BlockBuilderConstraints, BlockHeight, Credential, Epoch, EraHistory,
     GlobalParameters, Hash, Hasher, Lovelace, MemoizedDatum, MemoizedTransactionOutput, Network, NetworkName,
-    NonEmptyVec, Point, PoolId, ProposalsRoots, ProtocolParameters, ShelleyAddress, Transaction, TransactionBody,
-    TransactionInput, Value, VerificationKey, VerificationKeyWitness, WitnessSet,
+    NonEmptyVec, Point, PoolId, ProposalsRoots, ProtocolParameters, ShelleyAddress, ToVersionedCbor, Transaction,
+    TransactionBody, TransactionInput, Value, VerificationKey, VerificationKeyWitness, WitnessSet,
     cbor::WithSize,
     ed25519::{Signer, SigningKey},
-    make_header, to_cbor,
+    make_header,
 };
 use amaru_ledger::{
     LedgerObservers, StakeDistribution,
@@ -306,7 +306,7 @@ impl Utxo {
             ..WitnessSet::default()
         };
 
-        let witnesses_size = to_cbor(&witnesses).len();
+        let witnesses_size = witnesses.encode_versioned_default().len();
 
         let transaction = Transaction {
             body,

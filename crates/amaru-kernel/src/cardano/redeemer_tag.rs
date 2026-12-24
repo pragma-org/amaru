@@ -16,10 +16,8 @@ use std::fmt;
 
 use crate::cbor;
 
-#[derive(
-    Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy, serde::Serialize, serde::Deserialize, cbor::Encode, cbor::Decode,
-)]
-#[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy, serde::Serialize, serde::Deserialize, cbor::Decode)]
+#[cfg_attr(any(test, feature = "test-utils"), derive(cbor::Encode))]
 #[cbor(index_only)]
 pub enum RedeemerTag {
     #[n(0)]

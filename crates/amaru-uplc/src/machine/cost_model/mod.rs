@@ -18,7 +18,6 @@ use amaru_kernel::{
         DEFAULT_COST_MODEL_A_V1, DEFAULT_COST_MODEL_A_V2, DEFAULT_COST_MODEL_B_V1, DEFAULT_COST_MODEL_B_V2,
         DEFAULT_COST_MODEL_C_V3, DEFAULT_COST_MODEL_D_V1, DEFAULT_COST_MODEL_D_V2, DEFAULT_COST_MODEL_E_V3,
     },
-    protocol_version,
 };
 
 use crate::machine::{
@@ -40,7 +39,7 @@ pub use param_name::*;
 mod step_kind;
 pub use step_kind::*;
 
-#[derive(Debug, PartialEq, Default, Clone)]
+#[derive(Debug, PartialEq, Clone)]
 pub struct CostModel {
     pub semantics: Semantics,
     pub case_on_constants: CaseOnConstants,
@@ -78,17 +77,5 @@ impl CostModel {
         };
 
         Self::new(plutus_version, protocol_version, costs)
-    }
-
-    pub fn v1() -> Self {
-        Self::default_for(PlutusVersion::V1, protocol_version::DEFAULT)
-    }
-
-    pub fn v2() -> Self {
-        Self::default_for(PlutusVersion::V2, protocol_version::DEFAULT)
-    }
-
-    pub fn v3() -> Self {
-        Self::default_for(PlutusVersion::V3, protocol_version::DEFAULT)
     }
 }

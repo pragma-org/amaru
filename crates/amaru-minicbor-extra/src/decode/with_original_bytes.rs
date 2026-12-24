@@ -14,7 +14,7 @@
 
 use std::ops::Deref;
 
-use crate::{cbor, tee, to_cbor};
+use crate::{cbor, tee};
 
 /// Decode an element and retain its original bytes.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, serde::Deserialize, serde::Serialize)]
@@ -86,12 +86,20 @@ impl<A: Default + cbor::encode::Encode<()>> Default for WithOriginalBytes<A> {
 }
 
 impl<A> WithOriginalBytes<A> {
-    /// Returns `true` if the len is null.
+    /// Encode the value without a context and retain its CBOR bytes.
     pub fn new(value: A) -> Self
     where
         A: cbor::encode::Encode<()>,
     {
-        Self { bytes: to_cbor(&value), value }
+        Self::new_with(value, &mut ())
+    }
+
+    /// Same as [`WithOriginalBytes::new`], encoding the value with the given context.
+    pub fn new_with<C>(value: A, ctx: &mut C) -> Self
+    where
+        A: cbor::encode::Encode<C>,
+    {
+        Self { bytes: crate::to_cbor_with(&value, ctx), value }
     }
 
     /// Returns `true` if the len is null.

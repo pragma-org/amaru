@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use amaru_iter_borrow::IterBorrow;
+use amaru_kernel::cbor::{DecoderExt, EncoderExt};
 /// This modules captures blocks made by slot leaders throughout epochs.
 use amaru_kernel::{
     cbor, {PoolId, Slot},
@@ -36,27 +37,27 @@ impl Row {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for Row {
+impl cbor::encode::Encode<cbor::Storage> for Row {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
-        e.encode_with(self.slot_leader, ctx)?;
+        e.encode_stored(self.slot_leader, storage)?;
         Ok(())
     }
 }
 
-impl<'a, C: cbor::HasProtocolVersion> cbor::decode::Decode<'a, C> for Row {
-    fn decode(d: &mut cbor::Decoder<'a>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        let slot_leader = d.decode_with(ctx)?;
+impl<'a> cbor::decode::Decode<'a, cbor::Storage> for Row {
+    fn decode(d: &mut cbor::Decoder<'a>, storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
+        let slot_leader = d.decode_stored(storage)?;
         Ok(Row::new(slot_leader))
     }
 }
 
 #[cfg(any(test, feature = "test-utils"))]
 pub mod tests {
-    use amaru_kernel::{PoolId, Slot, prop_cbor_roundtrip};
+    use amaru_kernel::{PoolId, Slot};
     use proptest::{prelude::*, prop_compose};
 
     use super::*;
@@ -76,6 +77,4 @@ pub mod tests {
             Row::new(slot_leader)
         }
     }
-
-    prop_cbor_roundtrip!(prop_cbor_roundtrip_row, Row, any_row());
 }

@@ -61,7 +61,10 @@ impl<C> cbor::Encode<C> for Bytes {
     }
 }
 
-impl<'d, C: cbor::HasProtocolVersion> cbor::Decode<'d, C> for Bytes {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the VRF output in a peer's block header.
+/// - To decode data stored in the database: as the VRF output in a stored header.
+impl<'d, C: cbor::HasDecodingContext> cbor::Decode<'d, C> for Bytes {
     fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         Ok(Bytes(cbor::bytes::ByteVec::from(cbor::decode_bytes_v12(d, ctx)?.into_owned())))
     }

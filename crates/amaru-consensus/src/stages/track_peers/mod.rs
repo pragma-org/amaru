@@ -19,7 +19,7 @@ use std::{
 };
 
 use amaru_kernel::{
-    BlockHeight, Epoch, EraHistory, EraName, Header, IsHeader, ORIGIN_HASH, Peer, Point, Slot, from_cbor_no_leftovers,
+    BlockHeight, BytesExt, Epoch, EraHistory, EraName, Header, IsHeader, ORIGIN_HASH, Peer, Point, Slot,
     num::CheckedSub,
 };
 use amaru_observability::{
@@ -1130,11 +1130,13 @@ impl TrackPeers {
 pub fn decode_header(raw_header: HeaderContent, peer: &Peer) -> Result<Header, ConsensusError> {
     let span = debug_span!(consensus::header::DECODE, peer);
     let _guard = span.enter();
-    // need to list all the variants supported by the current Amaru implementation
-    if !matches!(raw_header.variant, EraName::Conway) {
-        return Err(ConsensusError::InvalidHeaderVariant(raw_header.variant));
-    }
-    from_cbor_no_leftovers(&raw_header.cbor)
+    let version = raw_header
+        .variant
+        .supported_protocol_version()
+        .ok_or(ConsensusError::InvalidHeaderVariant(raw_header.variant))?;
+    raw_header
+        .cbor
+        .decode_versioned_no_leftovers(&version)
         .map_err(|reason| ConsensusError::CannotDecodeHeader { header: raw_header.cbor, reason: reason.to_string() })
 }
 

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use amaru_kernel::{AsHash, CredentialKind, Epoch, Lovelace};
+use amaru_kernel::{AsHash, CredentialKind, Epoch, Lovelace, cbor::Storage};
 use amaru_ledger::store::{
     StoreError,
     columns::{
@@ -32,13 +32,19 @@ use crate::rocksdb::{
 pub const PREFIX: [u8; PREFIX_LEN] = [0x61, 0x63, 0x63, 0x74];
 
 /// Register a new credential, with or without a stake pool.
-pub fn add<DB>(db: &Transaction<'_, DB>, rows: impl Iterator<Item = (Key, Value)>) -> Result<(), StoreError> {
+pub fn add<DB>(
+    storage: &Storage,
+    db: &Transaction<'_, DB>,
+    rows: impl Iterator<Item = (Key, Value)>,
+) -> Result<(), StoreError> {
     trace_span!(stores::ledger::accounts::ADD).in_scope(|| {
         for (credential, value) in rows {
             let key = as_key(&PREFIX, credential);
 
-            let existing =
-                db.get_pinned(&key).map_err(|err| StoreError::Internal(err.into()))?.map(|d| unsafe_decode::<Row>(&d));
+            let existing = db
+                .get_pinned(&key)
+                .map_err(|err| StoreError::Internal(err.into()))?
+                .map(|d| unsafe_decode::<Row>(&d, storage));
 
             let row = match (value, existing) {
                 (Value::Create { pool, drep, deposit, rewards }, _) => {
@@ -70,12 +76,18 @@ pub fn add<DB>(db: &Transaction<'_, DB>, rows: impl Iterator<Item = (Key, Value)
 }
 
 /// Reset rewards counter of many accounts.
-pub fn reset_many<DB>(db: &Transaction<'_, DB>, rows: impl Iterator<Item = Key>) -> Result<(), StoreError> {
+pub fn reset_many<DB>(
+    storage: &Storage,
+    db: &Transaction<'_, DB>,
+    rows: impl Iterator<Item = Key>,
+) -> Result<(), StoreError> {
     for credential in rows {
         let key = as_key(&PREFIX, credential);
 
-        if let Some(mut row) =
-            db.get_pinned(&key).map_err(|err| StoreError::Internal(err.into()))?.map(|d| unsafe_decode::<Row>(&d))
+        if let Some(mut row) = db
+            .get_pinned(&key)
+            .map_err(|err| StoreError::Internal(err.into()))?
+            .map(|d| unsafe_decode::<Row>(&d, storage))
         {
             row.rewards = 0;
             db.put(key, as_value(row)).map_err(|err| StoreError::Internal(err.into()))?;
@@ -89,19 +101,21 @@ pub fn reset_many<DB>(db: &Transaction<'_, DB>, rows: impl Iterator<Item = Key>)
 
 /// Obtain a account from the store
 pub fn get<'a>(
+    storage: &Storage,
     db_get: impl Fn(&[u8]) -> Result<Option<DBPinnableSlice<'a>>, rocksdb::Error>,
     credential: &Key,
 ) -> Result<Option<Row>, StoreError> {
     trace_span!(stores::ledger::accounts::GET).in_scope(|| {
         let key = as_key(&PREFIX, credential);
         let bytes = db_get(&key);
-        bytes.map_err(|err| StoreError::Internal(err.into())).map(|opt| opt.map(|d| unsafe_decode::<Row>(&d)))
+        bytes.map_err(|err| StoreError::Internal(err.into())).map(|opt| opt.map(|d| unsafe_decode::<Row>(&d, storage)))
     })
 }
 
 /// Alter balance of a specific account. If the account did not exist, returns the leftovers
 /// amount that couldn't be allocated to the account.
 pub fn set_rewards<DB>(
+    storage: &Storage,
     db: &Transaction<'_, DB>,
     credential: &Key,
     with_rewards: impl FnOnce(Lovelace) -> Lovelace,
@@ -109,7 +123,7 @@ pub fn set_rewards<DB>(
     let key = as_key(&PREFIX, credential);
 
     if let Some(mut row) =
-        db.get_pinned(&key).map_err(|err| StoreError::Internal(err.into()))?.map(|d| unsafe_decode::<Row>(&d))
+        db.get_pinned(&key).map_err(|err| StoreError::Internal(err.into()))?.map(|d| unsafe_decode::<Row>(&d, storage))
     {
         row.rewards = with_rewards(row.rewards);
         db.put(key, as_value(row)).map_err(|err| StoreError::Internal(err.into()))?;

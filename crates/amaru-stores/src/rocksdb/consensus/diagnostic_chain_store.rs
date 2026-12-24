@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use amaru_kernel::{Hash, Header, HeaderHash, PoolId, RawBlock, Slot, from_cbor, size, size::HEADER};
+use amaru_kernel::{BytesExt, Hash, Header, HeaderHash, PoolId, RawBlock, Slot, size, size::HEADER};
 use amaru_ouroboros_traits::{DiagnosticChainStore, Nonces, block_addressed_by, header_addressed_by};
 use rocksdb::{Direction, IteratorMode, PrefixRange, ReadOptions};
 
@@ -46,7 +46,7 @@ impl DiagnosticChainStore for RocksDBStore {
                         return None;
                     }
                     let hash = Hash::try_from(&k[CONSENSUS_PREFIX_LEN..]).ok()?;
-                    from_cbor(v.as_ref()).map(|header| header_addressed_by(header, &hash))
+                    v.decode_stored_no_leftovers(&self.storage).ok().map(|header| header_addressed_by(header, &hash))
                 }
                 Err(err) => panic!("error iterating over headers: {}", err),
             },
@@ -60,7 +60,7 @@ impl DiagnosticChainStore for RocksDBStore {
             |item| match item {
                 Ok((k, v)) => {
                     let hash = Hash::try_from(&k[CONSENSUS_PREFIX_LEN..]).ok()?;
-                    from_cbor(&v).map(|nonces| (hash, nonces))
+                    v.decode_stored_no_leftovers(&self.storage).ok().map(|nonces| (hash, nonces))
                 }
                 Err(err) => panic!("error iterating over nonces: {}", err),
             },
@@ -77,7 +77,7 @@ impl DiagnosticChainStore for RocksDBStore {
                         PoolId::try_from(&k[CONSENSUS_PREFIX_LEN..CONSENSUS_PREFIX_LEN + size::POOL_COLD_KEY])
                             .unwrap_or_else(|e| panic!("malformed opcert key: {e}"));
                     let (slot, hash) = decode_opcert_key(&k).unwrap_or_else(|_| panic!("can't decode the opcert key"));
-                    from_cbor(&v).map(|seq: u64| (pool_id, slot, hash, seq))
+                    v.decode_stored_no_leftovers(&self.storage).ok().map(|seq: u64| (pool_id, slot, hash, seq))
                 }
                 Err(err) => panic!("error iterating over opcert entries: {}", err),
             },

@@ -121,7 +121,7 @@ mod tests {
         stages::mempool::MempoolStageState,
     };
     use amaru_kernel::{
-        Block, MempoolTransaction, Transaction, cardano::network_block::NetworkBlock, from_cbor, include_cbor, to_cbor,
+        MempoolTransaction, ToVersionedCbor, Transaction, cardano::network_block::PREPROD_BLOCK_70175999,
     };
     use amaru_ledger::state::volatile::VolatileFragment;
     use amaru_mempool::MempoolConfig;
@@ -169,7 +169,7 @@ mod tests {
         let expected_tx_id = expected_tx.tx_id();
         assert_eq!(expected_tx_id.to_string(), TX_ID);
 
-        let resp = submit_tx(addr, to_cbor(&expected_tx)).await?;
+        let resp = submit_tx(addr, expected_tx.encode_versioned_default()).await?;
         assert_eq!(resp.status(), 202);
         assert_eq!(resp.headers()[CONTENT_TYPE], "application/json");
 
@@ -393,13 +393,7 @@ mod tests {
 
     /// Return a transaction extracted from an actual block
     fn fixture_transaction() -> Transaction {
-        let block: NetworkBlock = include_cbor!(concat!(
-            "../../../amaru-kernel/tests/data/cbor.decode/block/",
-            "b9bef52dd8dedf992837d20c18399a284d80fde0ae9435f2a33649aaee7c5698",
-            "/sample.cbor"
-        ));
-
-        let block: Block = from_cbor(block.encoded_block()).unwrap();
+        let block = PREPROD_BLOCK_70175999.decode_block().unwrap();
 
         block.into_iter().map(|(_, tx)| tx).next().expect("serialised fixture block contains at least one transaction")
     }

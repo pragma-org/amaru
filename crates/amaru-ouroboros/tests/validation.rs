@@ -15,8 +15,8 @@
 use std::{collections::BTreeMap, fs::File, io::BufReader, sync::Arc};
 
 use amaru_kernel::{
-    ConsensusParameters, Epoch, EraHistory, Header, IsHeader, NetworkName, Nonce, PoolId, Slot, cbor, ed25519,
-    hash::Hash, maths::FixedDecimal,
+    BytesExt, ConsensusParameters, Epoch, EraHistory, Header, IsHeader, NetworkName, Nonce, PoolId, Slot, cbor,
+    ed25519, hash::Hash, maths::FixedDecimal,
 };
 use amaru_ouroboros::{praos, praos::header::AssertHeaderError};
 use amaru_ouroboros_traits::{PoolSummaries, has_stake_distribution::mock_ledger_state::MockLedgerState};
@@ -260,7 +260,7 @@ struct HeaderWrapper {
 
 impl HeaderWrapper {
     fn get_header(&mut self) -> Result<Header, cbor::decode::Error> {
-        cbor::decode(self.bytes.as_slice())
+        self.bytes.decode_versioned_no_leftovers(&amaru_kernel::PROTOCOL_VERSION_11)
     }
 }
 

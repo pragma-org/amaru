@@ -16,19 +16,22 @@
 pub use cbor_array::CborArray;
 #[cfg(any(test, feature = "test-utils"))]
 pub use cbor_map::CborMap;
+pub use contexts::{
+    BytesExt, CodecContext, DecoderExt, EncoderExt, HasDecodingContext, HasEncodingContext, Storage, ToCbor,
+    ToCborWith, ToStoredCbor, ToVersionedCbor, decode_bytes_v12, decode_string_v12, heterogeneous_array_v12,
+};
 pub use serialised_as_array::SerialisedAsArray;
 pub use serialised_as_cbor::SerialisedAsCbor;
-pub use serialised_as_millis::SerialisedAsMillis;
 pub use serialised_as_pico::SerialisedAsPico;
+#[cfg(any(test, feature = "test-utils"))]
 pub use skip::Skip;
-pub use versioned::{HasProtocolVersion, decode_bytes_v12, decode_string_v12, heterogeneous_array_v12};
 
+mod contexts;
 mod serialised_as_array;
 mod serialised_as_cbor;
-mod serialised_as_millis;
 mod serialised_as_pico;
+#[cfg(any(test, feature = "test-utils"))]
 mod skip;
-mod versioned;
 
 #[cfg(any(test, feature = "test-utils"))]
 mod cbor_array;

@@ -27,7 +27,7 @@ use std::{
 };
 
 use amaru_kernel::{
-    Credential, Epoch, EraHistory, GlobalParameters, Hash, HeaderHash, MemoizedTransactionOutput, NetworkName, Point,
+    Credential, Epoch, GlobalParameters, Hash, HeaderHash, MemoizedTransactionOutput, NetworkName, ProtocolVersion,
     TransactionInput, cbor,
     cbor::lazy::{Checkpoint, LazyDecoder},
 };
@@ -39,7 +39,7 @@ use amaru_observability::info;
 use amaru_progress_bar::{ProgressBarExt, ProgressBarFactory};
 use anyhow::anyhow;
 
-use super::{extract_snapshot_chain_state_after_ledger, mempack, parse_state_snapshot_prefix};
+use super::{StateSnapshotPrefix, extract_snapshot_chain_state_after_ledger, mempack, parse_state_snapshot_prefix};
 use crate::bootstrap::{BootstrapCancellation, ChainState, checkpoint};
 
 #[expect(clippy::too_many_arguments)]
@@ -52,7 +52,7 @@ pub(crate) fn import_state_from_tvar(
     previous_accounts: BTreeSet<Credential>,
     with_progress: &impl ProgressBarFactory,
     cancellation: &BootstrapCancellation,
-) -> anyhow::Result<(Epoch, Point, EraHistory, Option<ChainState>)> {
+) -> anyhow::Result<(Epoch, StateSnapshotPrefix, Option<ChainState>)> {
     let decoder_control = cancellation.clone();
     let decoder_checkpoint: Arc<Checkpoint> = Arc::new(move || checkpoint(&decoder_control).map_err(Into::into));
     let mut decoder = LazyDecoder::with_checkpoint(state_file, decoder_checkpoint);
@@ -67,23 +67,27 @@ pub(crate) fn import_state_from_tvar(
         previous_accounts,
         &point,
         &parsed_snapshot.era_history,
+        parsed_snapshot.snapshot_version,
         network,
         with_progress,
     )?;
 
     let chain_state = nonce_tail
-        .map(|tail| decoder.with_decoder(|d| extract_snapshot_chain_state_after_ledger(d, point, epoch, tail)))
+        .map(|tail| {
+            decoder.with_decoder(|d| {
+                extract_snapshot_chain_state_after_ledger(d, point, epoch, tail, &parsed_snapshot.snapshot_version)
+            })
+        })
         .transpose()?;
 
-    Ok((epoch, point, parsed_snapshot.era_history, chain_state))
+    Ok((epoch, parsed_snapshot, chain_state))
 }
 
 pub(crate) fn import_utxo_from_tvar(
     utxo_file: &mut impl Read,
     db: &impl Store,
     with_progress: &impl ProgressBarFactory,
-    point: &Point,
-    era_history: &EraHistory,
+    snapshot: &StateSnapshotPrefix,
     network: NetworkName,
     cancellation: &BootstrapCancellation,
 ) -> anyhow::Result<()> {
@@ -97,7 +101,7 @@ pub(crate) fn import_utxo_from_tvar(
         |d| {
             let input = cbor::decode_bytes(d)?;
             let output = cbor::decode_bytes(d)?;
-            decode_tvar_entry(&input, &output).map_err(cbor::decode::Error::message)
+            decode_tvar_entry(&input, &output, &snapshot.snapshot_version).map_err(cbor::decode::Error::message)
         },
         |size| {
             (
@@ -116,11 +120,11 @@ pub(crate) fn import_utxo_from_tvar(
             if !utxo.is_empty() {
                 db.with_transaction(|transaction| {
                     transaction.save(
-                        era_history,
+                        &snapshot.era_history,
                         &protocol_parameters,
                         Default::default(),
                         None,
-                        point,
+                        &snapshot.point,
                         None,
                         Columns {
                             utxo: utxo.into_iter(),
@@ -148,7 +152,11 @@ pub(crate) fn import_utxo_from_tvar(
     Ok(())
 }
 
-fn decode_tvar_entry(input: &[u8], output: &[u8]) -> anyhow::Result<(TransactionInput, MemoizedTransactionOutput)> {
+fn decode_tvar_entry(
+    input: &[u8],
+    output: &[u8],
+    version: &ProtocolVersion,
+) -> anyhow::Result<(TransactionInput, MemoizedTransactionOutput)> {
     if input.len() != 34 {
         return Err(anyhow!("expected 34-byte TxIn key"));
     }
@@ -157,7 +165,7 @@ fn decode_tvar_entry(input: &[u8], output: &[u8]) -> anyhow::Result<(Transaction
         transaction_id: Hash::try_from(&input[..32])?,
         index: u16::from_be_bytes([input[32], input[33]]),
     };
-    let output = mempack::decode_transaction_output(output)?;
+    let output = mempack::decode_transaction_output(output, version)?;
 
     Ok((input, output))
 }

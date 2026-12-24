@@ -17,7 +17,7 @@ use std::time::Duration;
 #[cfg(any(test, feature = "test-utils"))]
 use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any, any_with};
 
-use crate::{Epoch, EraBound, Slot, cardano::era_params::EraParams, cbor};
+use crate::{Epoch, EraBound, Slot, cardano::era_params::EraParams};
 
 // The start is inclusive and the end is exclusive. In a valid EraHistory, the
 // end of each era will equal the start of the next one.
@@ -99,33 +99,6 @@ impl EraSummary {
     }
 }
 
-impl<C> cbor::Encode<C> for EraSummary {
-    fn encode<W: cbor::encode::Write>(
-        &self,
-        e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
-    ) -> Result<(), cbor::encode::Error<W::Error>> {
-        e.begin_array()?;
-        self.start.encode(e, ctx)?;
-        self.end.encode(e, ctx)?;
-        self.params.encode(e, ctx)?;
-        e.end()?;
-        Ok(())
-    }
-}
-
-impl<'b, C> cbor::Decode<'b, C> for EraSummary {
-    fn decode(d: &mut cbor::Decoder<'b>, _ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        cbor::heterogeneous_array(d, |d, assert_len| {
-            assert_len(3)?;
-            let start = d.decode()?;
-            let end = d.decode()?;
-            let params = d.decode()?;
-            Ok(EraSummary { start, end, params })
-        })
-    }
-}
-
 #[cfg(any(test, feature = "test-utils"))]
 impl Arbitrary for EraSummary {
     type Parameters = ();
@@ -150,12 +123,4 @@ impl Arbitrary for EraSummary {
             })
             .boxed()
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::EraSummary;
-    use crate::prop_cbor_roundtrip;
-
-    prop_cbor_roundtrip!(EraSummary);
 }

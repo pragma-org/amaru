@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Lovelace, PoolId, RewardKind, cbor};
+use crate::{Lovelace, PoolId, ProtocolVersion, RewardKind, cbor, cbor::DecoderExt};
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Reward {
@@ -21,12 +21,12 @@ pub struct Reward {
     pub amount: Lovelace,
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::decode::Decode<'b, C> for Reward {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'b> cbor::decode::Decode<'b, ProtocolVersion> for Reward {
+    fn decode(d: &mut cbor::Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
         d.array()?;
-        let kind = d.decode_with(ctx)?;
-        let pool = d.decode_with(ctx)?;
-        let amount = d.decode_with(ctx)?;
+        let kind = d.decode_versioned(version)?;
+        let pool = d.decode_versioned(version)?;
+        let amount = d.decode_versioned(version)?;
         Ok(Reward { kind, pool, amount })
     }
 }

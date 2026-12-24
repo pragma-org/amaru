@@ -23,7 +23,7 @@ use std::{fmt, path::Path, sync::Mutex};
 use amaru_kernel::{
     Bytes, Ed25519Signature, Hash, Header, HeaderBody, HeaderHash, KesPeriod, KesSignature, NetworkName,
     OperationalCert, Point, ProtocolVersion, TransactionId, VerificationKey, VerificationKeyWitness, VrfCert,
-    cardano::fixed_bytes::FixedBytes, cbor, ed25519, size::BLOCK_BODY,
+    cardano::fixed_bytes::FixedBytes, cbor, cbor::DecoderExt, ed25519, size::BLOCK_BODY,
 };
 use amaru_ouroboros_traits::{ChainStore, ForgingCredentials, ForgingCredentialsError, IssuerFields, StoreError};
 use thiserror::Error;
@@ -292,8 +292,8 @@ impl HasEnvelope for OperationalCertificateFile {
     const ACCEPTED_TYPES: &'static [&'static str] = &[OPERATIONAL_CERTIFICATE_ENVELOPE];
 }
 
-impl<'d, C: cbor::HasProtocolVersion> cbor::Decode<'d, C> for OperationalCertificateFile {
-    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'d> cbor::Decode<'d, ProtocolVersion> for OperationalCertificateFile {
+    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
         match d.array()? {
             Some(2) => {}
             Some(len) => {
@@ -307,7 +307,7 @@ impl<'d, C: cbor::HasProtocolVersion> cbor::Decode<'d, C> for OperationalCertifi
                 ));
             }
         }
-        Ok(Self { certificate: d.decode_with(ctx)?, cold: d.decode_with(ctx)? })
+        Ok(Self { certificate: d.decode_versioned(ctx)?, cold: d.decode_versioned(ctx)? })
     }
 }
 
@@ -445,9 +445,9 @@ impl HasEnvelope for ColdVerificationKeyFile {
     const ACCEPTED_TYPES: &'static [&'static str] = &["StakePoolVerificationKey_ed25519"];
 }
 
-impl<'d, C: cbor::HasProtocolVersion> cbor::Decode<'d, C> for ColdVerificationKeyFile {
-    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        Self::new(d.decode_with(ctx)?)
+impl<'d> cbor::Decode<'d, ProtocolVersion> for ColdVerificationKeyFile {
+    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
+        Self::new(d.decode_versioned(ctx)?)
     }
 }
 
@@ -473,6 +473,7 @@ mod tests {
 
     use amaru_kernel::{
         IsHeader, Slot, cbor,
+        cbor::EncoderExt,
         ed25519::Signer,
         protocol_version::{self, PROTOCOL_VERSION_10, PROTOCOL_VERSION_11, PROTOCOL_VERSION_12},
     };
@@ -574,10 +575,9 @@ mod tests {
     fn certificate_cbor(certificate: &OperationalCert, cold: &VerificationKey) -> String {
         let mut buf = Vec::new();
         let mut encoder = cbor::Encoder::new(&mut buf);
-        let mut ctx = PROTOCOL_VERSION_12;
         encoder.array(2).unwrap();
-        encoder.encode_with(certificate, &mut ctx).unwrap();
-        encoder.encode_with(cold, &mut ctx).unwrap();
+        encoder.encode_versioned(certificate, &PROTOCOL_VERSION_12).unwrap();
+        encoder.encode_versioned(cold, &PROTOCOL_VERSION_12).unwrap();
         hex::encode(buf)
     }
 

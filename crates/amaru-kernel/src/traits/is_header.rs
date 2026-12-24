@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{BlockHeight, HeaderHash, Point, Slot, cbor};
+use crate::{BlockHeight, HeaderHash, Point, Slot};
 
 /// Interface to a header for the purpose of chain selection.
-pub trait IsHeader: cbor::Encode<()> + Sized {
+pub trait IsHeader: Sized {
     /// Hash of the header
     ///
     /// This is used to identify the header in the chain selection.

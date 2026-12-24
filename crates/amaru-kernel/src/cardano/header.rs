@@ -22,10 +22,9 @@ use proptest::{
 };
 
 use crate::{
-    BlockHeight, Hasher, HeaderBody, HeaderHash, IsHeader, PoolId, Slot,
+    BlockHeight, Hasher, HeaderBody, HeaderHash, IsHeader, PoolId, Slot, ToVersionedCbor,
     cardano::fixed_bytes::FixedBytes,
     cbor, ed25519,
-    protocol_version::PROTOCOL_VERSION_12,
     size::{HEADER, POOL_COLD_KEY},
 };
 
@@ -124,11 +123,12 @@ impl IsHeader for Header {
 impl Header {
     /// Create a new Header from its constituant, recomputing the hash.
     pub fn new(body: HeaderBody, signature: KesSignature) -> Self {
-        use crate::{hash::ORIGIN_HASH, to_cbor};
+        use crate::hash::ORIGIN_HASH;
 
         let mut header = Self { body, signature, hash: ORIGIN_HASH };
 
-        header.hash = Hasher::<{ HEADER * 8 }>::hash(&to_cbor(&header));
+        let protocol_version = &header.body.protocol_version;
+        header.hash = Hasher::<{ HEADER * 8 }>::hash(&header.encode_versioned(protocol_version));
 
         header
     }
@@ -184,7 +184,10 @@ impl Header {
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for Header {
+/// This data type requires an [EncodingContext](crate::cbor::HasEncodingContext):
+/// - To encode data given a protocol version: as the signed header of a forged block.
+/// - To encode data stored in the database: as a header in the chain store.
+impl<C: cbor::HasEncodingContext> cbor::Encode<C> for Header {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
@@ -197,25 +200,21 @@ impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for Header {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for Header {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as a block header received from a peer.
+/// - To decode data stored in the database: as a header in the chain store.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for Header {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        let ((body, signature), header_bytes) = cbor::tee(d, |d| {
-            if ctx.protocol_version() < PROTOCOL_VERSION_12 {
-                cbor::heterogeneous_array_definite(d, 2, |d| decode_header_body_and_signature(d, ctx))
-            } else {
-                cbor::heterogeneous_array(d, |d, assert_len| {
-                    assert_len(2)?;
-                    decode_header_body_and_signature(d, ctx)
-                })
-            }
-        })?;
+        let ((body, signature), header_bytes) =
+            cbor::tee(d, |d| cbor::heterogeneous_array_v12(d, ctx, 2, decode_header_body_and_signature))?;
 
         let hash = Hasher::<{ HEADER * 8 }>::hash(header_bytes);
         Ok(Self { body, signature, hash })
     }
 }
 
-fn decode_header_body_and_signature<'b, C: cbor::HasProtocolVersion>(
+/// The body and KES signature share the decoding rules of the incoming or stored header.
+fn decode_header_body_and_signature<'b, C: cbor::HasDecodingContext>(
     d: &mut cbor::Decoder<'b>,
     ctx: &mut C,
 ) -> Result<(HeaderBody, KesSignature), cbor::decode::Error> {

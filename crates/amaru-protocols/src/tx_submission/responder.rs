@@ -943,7 +943,7 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    use amaru_kernel::{EraHistory, EraName, NonEmptyBytes, to_cbor};
+    use amaru_kernel::{EraHistory, EraName, NonEmptyBytes, ToCbor};
     use amaru_mempool::strategies::InMemoryMempool;
     use amaru_ouroboros::ResourceMempool;
     use amaru_ouroboros_traits::{
@@ -1152,12 +1152,12 @@ mod tests {
         let era = test_era();
         let body: u64 = txs.iter().map(|tx| tx.size_bytes() as u64).sum();
         let reply_txs = Message::ReplyTxs(txs.to_vec());
-        assert!(to_cbor(&reply_txs).len() as u64 <= reply_txs_wire_bytes(txs.len(), body));
+        assert!(reply_txs.encode().len() as u64 <= reply_txs_wire_bytes(txs.len(), body));
 
         let reply_ids = Message::ReplyTxIds(
             txs.iter().map(|tx| (MempoolTransactionId { era, id: tx.tx_id() }, tx.size_bytes() as u32)).collect(),
         );
-        assert!(to_cbor(&reply_ids).len() <= reply_tx_ids_max_bytes(txs.len()));
+        assert!(reply_ids.encode().len() <= reply_tx_ids_max_bytes(txs.len()));
     }
 
     #[tokio::test]

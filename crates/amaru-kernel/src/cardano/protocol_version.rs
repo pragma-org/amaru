@@ -19,6 +19,14 @@ use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any};
 
 use crate::cbor;
 
+pub const PROTOCOL_VERSION_1: ProtocolVersion = ProtocolVersion::new(1, 0);
+
+pub const PROTOCOL_VERSION_2: ProtocolVersion = ProtocolVersion::new(2, 0);
+
+pub const PROTOCOL_VERSION_3: ProtocolVersion = ProtocolVersion::new(3, 0);
+
+pub const PROTOCOL_VERSION_4: ProtocolVersion = ProtocolVersion::new(4, 0);
+
 pub const PROTOCOL_VERSION_5: ProtocolVersion = ProtocolVersion::new(5, 0);
 
 pub const PROTOCOL_VERSION_6: ProtocolVersion = ProtocolVersion::new(6, 0);
@@ -35,6 +43,8 @@ pub const PROTOCOL_VERSION_11: ProtocolVersion = ProtocolVersion::new(11, 0);
 
 pub const PROTOCOL_VERSION_12: ProtocolVersion = ProtocolVersion::new(12, 0);
 
+/// Default for tests and CLI commands that have no protocol version available.
+/// Use the actual protocol version when known and the storage context for database values.
 pub const DEFAULT: ProtocolVersion = PROTOCOL_VERSION_11;
 
 pub const MINIMUM_SUPPORTED: ProtocolVersion = PROTOCOL_VERSION_10;
@@ -46,12 +56,6 @@ pub struct ProtocolVersion {
     minor: u32,
 }
 
-impl Default for ProtocolVersion {
-    fn default() -> Self {
-        DEFAULT
-    }
-}
-
 impl Debug for ProtocolVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "({}, {})", self.major, self.minor)
@@ -59,9 +63,7 @@ impl Debug for ProtocolVersion {
 }
 
 impl ProtocolVersion {
-    /// Highest major version the ledger recognises.
-    ///
-    /// See <https://github.com/IntersectMBO/cardano-ledger/blob/9f6b6f1ab10d7cc730dae3328f4003e7fa55afe2/eras/conway/impl/cddl/data/conway.cddl#L105>
+    /// Highest major version allowed by the Conway CDDL.
     const MAX_MAJOR: u32 = PROTOCOL_VERSION_12.major();
 
     pub const fn new(major: u32, minor: u32) -> Self {
@@ -74,6 +76,19 @@ impl ProtocolVersion {
 
     pub const fn minor(&self) -> u32 {
         self.minor
+    }
+
+    /// Alonzo introduced the is_valid field in the transaction array.
+    pub(crate) fn requires_transaction_validity_flag(self) -> bool {
+        self >= PROTOCOL_VERSION_5
+    }
+
+    pub(crate) fn requires_increasing_invalid_transaction_indices(self) -> bool {
+        self < PROTOCOL_VERSION_12
+    }
+
+    pub(crate) fn requires_fixed_chain_code_length(self) -> bool {
+        self >= PROTOCOL_VERSION_12
     }
 
     pub fn can_follow(&self, other: ProtocolVersion) -> bool {
@@ -156,6 +171,7 @@ impl fmt::Display for MajorProtocolVersion {
     }
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 impl<C> cbor::Encode<C> for MajorProtocolVersion {
     fn encode<W: cbor::encode::Write>(
         &self,
@@ -195,7 +211,15 @@ pub fn validate(version: ProtocolVersion, minimum: ProtocolVersion) -> Result<()
 mod tests {
     use test_case::test_case;
 
-    use super::ProtocolVersion;
+    use super::{PROTOCOL_VERSION_12, ProtocolVersion};
+    use crate::{BytesExt, ToStoredCbor};
+
+    #[test]
+    fn rejects_major_versions_above_the_supported_limit() {
+        let bytes = ProtocolVersion::new(ProtocolVersion::MAX_MAJOR + 1, 0).encode_stored_default();
+        assert!(bytes.decode_versioned_no_leftovers::<ProtocolVersion>(&PROTOCOL_VERSION_12).is_err());
+        assert!(bytes.decode_stored_default_no_leftovers::<ProtocolVersion>().is_err());
+    }
 
     #[test_case(ProtocolVersion::new(10, 2), ProtocolVersion::new(11, 0) => true; "next major version")]
     #[test_case(ProtocolVersion::new(10, 2), ProtocolVersion::new(10, 3) => true; "next minor version")]

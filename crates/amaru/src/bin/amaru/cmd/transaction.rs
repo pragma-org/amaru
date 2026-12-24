@@ -16,8 +16,9 @@ use std::{collections::BTreeMap, fs, ops::Range, path::PathBuf};
 
 use amaru::lifecycle::{Runnable, RuntimeKind};
 use amaru_kernel::{
-    ProtocolVersion, Transaction, VerificationKeyWitness,
-    cbor::{self, WithOriginalBytes},
+    BytesExt, ProtocolVersion, ToVersionedCbor, Transaction, VerificationKeyWitness,
+    cbor::{self, EncoderExt, WithOriginalBytes},
+    protocol_version,
 };
 use amaru_ouroboros::credentials::TransactionSigningKey;
 use anyhow::Context;
@@ -64,10 +65,11 @@ impl SignArgs {
 
     pub fn run(self) -> anyhow::Result<()> {
         ensure_absent(&self.output)?;
-        let mut ctx = ProtocolVersion::default();
+        let version = protocol_version::DEFAULT;
         let bytes = fs::read(&self.transaction)
             .with_context(|| format!("could not read transaction {}", self.transaction.display()))?;
-        let transaction = cbor::from_cbor_no_leftovers_with(&bytes, &mut ctx)
+        let transaction = bytes
+            .decode_versioned_no_leftovers(&version)
             .with_context(|| format!("could not decode transaction {}", self.transaction.display()))?;
         let keys = self
             .signing_key
@@ -77,7 +79,7 @@ impl SignArgs {
                     .with_context(|| format!("could not read signing key {}", path.display()))
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
-        let signed = sign_transaction(transaction, &keys, &mut ctx)?;
+        let signed = sign_transaction(transaction, &keys, &version)?;
         let file = prepare_file(&self.output, &signed)?;
         publish_new([(self.output.as_path(), file)])
     }
@@ -87,7 +89,7 @@ impl SignArgs {
 fn sign_transaction(
     transaction: WithOriginalBytes<Transaction>,
     keys: &[TransactionSigningKey],
-    ctx: &mut ProtocolVersion,
+    version: &ProtocolVersion,
 ) -> anyhow::Result<Vec<u8>> {
     anyhow::ensure!(!keys.is_empty(), "at least one signing key is required");
     let witnesses = transaction
@@ -101,9 +103,9 @@ fn sign_transaction(
         .into_values()
         .collect::<Vec<VerificationKeyWitness>>();
 
-    let bytes = cbor::to_cbor_with(&transaction, ctx);
+    let bytes = transaction.encode_versioned(version);
     let (witness_range, fields) = read_witness_fields(&bytes)?;
-    let fields = replace_key_witnesses(fields, witnesses, ctx)?;
+    let fields = replace_key_witnesses(fields, witnesses, version)?;
     encode_transaction(&bytes, witness_range, fields)
 }
 
@@ -128,10 +130,10 @@ fn read_witness_fields(bytes: &[u8]) -> anyhow::Result<(Range<usize>, BTreeMap<u
 fn replace_key_witnesses(
     mut fields: BTreeMap<u64, Vec<u8>>,
     witnesses: Vec<VerificationKeyWitness>,
-    ctx: &mut ProtocolVersion,
+    version: &ProtocolVersion,
 ) -> anyhow::Result<BTreeMap<u64, Vec<u8>>> {
     let mut encoded_witnesses = cbor::Encoder::new(Vec::new());
-    encoded_witnesses.tag(cbor::TAG_SET_258)?.encode_with(witnesses, ctx)?;
+    encoded_witnesses.tag(cbor::TAG_SET_258)?.encode_versioned(witnesses, version)?;
     fields.insert(0, encoded_witnesses.into_writer());
     Ok(fields)
 }
@@ -152,6 +154,8 @@ fn encode_transaction(
 
 #[cfg(test)]
 mod tests {
+    use amaru_kernel::BytesExt;
+
     use super::*;
 
     #[test]
@@ -171,9 +175,9 @@ mod tests {
 
         args().run().unwrap();
         let signed = fs::read(&output).unwrap();
-        let mut ctx = ProtocolVersion::default();
-        let original: Transaction = cbor::from_cbor_no_leftovers_with(&bytes, &mut ctx).unwrap();
-        let decoded: Transaction = cbor::from_cbor_no_leftovers_with(&signed, &mut ctx).unwrap();
+        let version = protocol_version::DEFAULT;
+        let original: Transaction = bytes.decode_versioned_no_leftovers(&version).unwrap();
+        let decoded: Transaction = signed.decode_versioned_no_leftovers(&version).unwrap();
         assert_eq!(decoded.tx_id(), original.tx_id());
         assert_eq!(decoded.witnesses.verification_key_witness.as_ref().unwrap().len(), 1);
         assert!(args().run().is_err());

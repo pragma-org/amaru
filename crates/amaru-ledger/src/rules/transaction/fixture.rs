@@ -15,11 +15,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use amaru_kernel::{
-    CertificatePointer, ConstitutionalCommitteeMemberStatus, Credential, DRep, DRepRegistration, Epoch, EraHistory,
-    EraHistoryError, Hash, Lovelace, MemoizedTransactionOutput, NetworkName, PoolId, Pots, ProposalId, ProposalSlim,
-    ProposalsRoots, ProtocolParameters, TransactionInput, TransactionPointer, TxInfoTranslationError, cbor, json,
+    BytesExt, CertificatePointer, ConstitutionalCommitteeMemberStatus, Credential, DRep, DRepRegistration, Epoch,
+    EraHistory, EraHistoryError, Hash, Lovelace, MemoizedTransactionOutput, NetworkName, PoolId, Pots, ProposalId,
+    ProposalSlim, ProposalsRoots, ProtocolParameters, TransactionInput, TransactionPointer, TxInfoTranslationError,
+    cbor, json,
     size::SCRIPT,
-    utils::serde::{RefOrInline, deserialize_utxo, hex_to_bytes},
+    utils::serde::{RefOrInline, hex_to_bytes},
 };
 use amaru_plutus::to_plutus_data::{PlutusDataError, UnsupportedFeature};
 use serde::Deserialize;
@@ -101,11 +102,27 @@ pub(super) struct VotingState {
 fn deserialize_cbor_hex<'de, T, D>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
-    T: for<'b> cbor::Decode<'b, ()>,
+    T: for<'b> cbor::Decode<'b, amaru_kernel::ProtocolVersion>,
 {
     let hex = String::deserialize(deserializer)?;
     let bytes = hex::decode(hex).map_err(serde::de::Error::custom)?;
-    cbor::decode(&bytes).map_err(serde::de::Error::custom)
+    bytes.decode_versioned_default_no_leftovers().map_err(serde::de::Error::custom)
+}
+
+fn deserialize_utxo<'de, D>(deserializer: D) -> Result<BTreeMap<TransactionInput, MemoizedTransactionOutput>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    struct UtxoEntry {
+        #[serde(deserialize_with = "deserialize_cbor_hex")]
+        input: TransactionInput,
+        #[serde(deserialize_with = "deserialize_cbor_hex")]
+        output: MemoizedTransactionOutput,
+    }
+
+    let entries = Vec::<UtxoEntry>::deserialize(deserializer)?;
+    Ok(entries.into_iter().map(|entry| (entry.input, entry.output)).collect())
 }
 
 #[derive(Deserialize)]
@@ -214,8 +231,10 @@ where
                 Some(if st == "resigned" {
                     ConstitutionalCommitteeMemberStatus::Resigned
                 } else {
-                    let hot_credential = cbor::from_cbor(&hex::decode(&st).map_err(serde::de::Error::custom)?)
-                        .ok_or_else(|| serde::de::Error::custom("unable to decode hot credential"))?;
+                    let hot_credential = hex::decode(&st)
+                        .map_err(serde::de::Error::custom)?
+                        .decode_versioned_default()
+                        .map_err(serde::de::Error::custom)?;
                     ConstitutionalCommitteeMemberStatus::DelegatedToHotCredential(hot_credential)
                 })
             } else {

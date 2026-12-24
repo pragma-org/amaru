@@ -101,7 +101,10 @@ where
     }
 }
 
-impl<'b, C, T> cbor::Decode<'b, C> for Set<T>
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as transaction inputs or committee members to remove.
+/// - To decode data stored in the database: as members to remove in a pending committee update.
+impl<'b, C: cbor::HasDecodingContext, T> cbor::Decode<'b, C> for Set<T>
 where
     T: Ord + cbor::Decode<'b, C>,
 {
@@ -136,13 +139,13 @@ mod tests {
     use test_case::test_case;
 
     use super::Set;
-    use crate::{from_cbor_no_leftovers, to_cbor};
+    use crate::{BytesExt, ToVersionedCbor};
 
     proptest! {
         #[test]
         fn roundtrip_encode_decode(elems in collection::vec(any::<u8>(), 0..100)) {
             let set = Set::from_iter(elems);
-            assert_eq!(from_cbor_no_leftovers::<Set<u8>>(to_cbor(&set).as_slice()).unwrap(), set)
+            assert_eq!(set.encode_versioned_default().decode_versioned_default_no_leftovers::<Set<u8>>().unwrap(), set)
         }
     }
 
@@ -155,7 +158,7 @@ mod tests {
     #[test_case("D9010283040102", &[1, 2, 4]; "tagged out of order")]
     #[test_case("83040102", &[1, 2, 4]; "out of order")]
     fn from_cbor_success(s: &str, expected: &[u8]) {
-        match from_cbor_no_leftovers::<Set<u8>>(hex::decode(s).unwrap().as_slice()) {
+        match hex::decode(s).unwrap().decode_versioned_default_no_leftovers::<Set<u8>>() {
             Ok(set) => assert_eq!(set.deref(), &BTreeSet::from_iter(expected.iter().copied())),
             Err(err) => panic!("{err}"),
         }
@@ -167,6 +170,6 @@ mod tests {
     #[test_case("D9010282010203"; "leftovers")]
     #[test_case("D81B8101"; "unknown tag")]
     fn from_cbor_failures(s: &str) {
-        assert!(matches!(from_cbor_no_leftovers::<Set<u8>>(hex::decode(s).unwrap().as_slice()), Err(..)));
+        assert!(matches!(hex::decode(s).unwrap().decode_versioned_default_no_leftovers::<Set<u8>>(), Err(..)));
     }
 }

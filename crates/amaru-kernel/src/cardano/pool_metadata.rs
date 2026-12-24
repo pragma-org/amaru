@@ -14,20 +14,34 @@
 
 use std::fmt;
 
-use crate::{Bytes, MaxString128, cbor};
+use crate::{Bytes, MaxString128, cbor, cbor::EncoderExt};
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, cbor::Encode)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PoolMetadata {
     // NOTE: keep fields in lexicographic order
     //
     // The serde instance is used for canonical ledger state comparisons.
-    #[n(1)]
     pub content_hash: Bytes,
-    #[n(0)]
     pub url: MaxString128,
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for PoolMetadata {
+impl cbor::Encode<cbor::Storage> for PoolMetadata {
+    fn encode<W: cbor::encode::Write>(
+        &self,
+        e: &mut cbor::Encoder<W>,
+        storage: &mut cbor::Storage,
+    ) -> Result<(), cbor::encode::Error<W::Error>> {
+        e.array(2)?;
+        e.encode_stored(&self.url, storage)?;
+        e.encode_stored(&self.content_hash, storage)?;
+        Ok(())
+    }
+}
+
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as metadata in a pool registration certificate.
+/// - To decode data stored in the database: as part of a pool's parameters.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for PoolMetadata {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(2)?;

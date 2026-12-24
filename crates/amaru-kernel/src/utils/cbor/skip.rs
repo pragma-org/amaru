@@ -39,13 +39,3 @@ impl<'b, C> cbor::Decode<'b, C> for Skip {
         Ok(Self { skipped: Vec::from(&all[start..end]) })
     }
 }
-
-impl<C> cbor::Encode<C> for Skip {
-    fn encode<W: cbor::encode::Write>(
-        &self,
-        e: &mut cbor::Encoder<W>,
-        _ctx: &mut C,
-    ) -> Result<(), cbor::encode::Error<W::Error>> {
-        e.writer_mut().write_all(self.deref()).map_err(cbor::encode::Error::write)
-    }
-}

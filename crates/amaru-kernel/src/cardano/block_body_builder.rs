@@ -16,11 +16,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use amaru_minicbor_extra::{CborSizeOf, IndefiniteArray, IndefiniteMap};
 
-use super::block_body_parts::{BlockBodyCommitment, BlockBodyParts, TransactionIndex, hash_body_cbor};
+use super::block_body_parts::{BlockBodyParts, TransactionIndex};
 use crate::{
-    AuxiliaryData, ExUnitPrices, ExUnits, ProtocolParameters, ProtocolVersion, RationalNumber, Transaction,
-    TransactionBody, TransactionId, WitnessSet, cbor, cbor::WithSize, plutus_execution_fee, reference_scripts_fee,
-    size_fee, traits::HasExUnits,
+    AuxiliaryData, ExUnitPrices, ExUnits, ProtocolParameters, ProtocolVersion, RationalNumber, ToCbor, ToVersionedCbor,
+    Transaction, TransactionBody, TransactionId, WitnessSet, cbor::WithSize, plutus_execution_fee,
+    reference_scripts_fee, size_fee, traits::HasExUnits,
 };
 
 /// A mutable block body under construction.
@@ -29,6 +29,7 @@ use crate::{
 /// it can reject a transaction before mutating the body and verify the final encoding on completion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockBodyBuilder<'a> {
+    constraints: &'a BlockBuilderConstraints,
     transaction_bodies: Vec<&'a TransactionBody>,
     transaction_witnesses: Vec<WithSize<&'a WitnessSet>>,
     auxiliary_data: BTreeMap<TransactionIndex, &'a AuxiliaryData>,
@@ -36,10 +37,9 @@ pub struct BlockBodyBuilder<'a> {
     sizes: BlockBodyBuilderSizes,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BlockBodyBuilderSizes {
     index: TransactionIndex,
-    protocol_version: ProtocolVersion,
     serialization: u32,
     ex_units: ExUnits,
     ref_scripts: u64,
@@ -47,7 +47,6 @@ pub struct BlockBodyBuilderSizes {
 
 impl BlockBodyBuilderSizes {
     pub fn add(&mut self, rhs: &Self) {
-        self.protocol_version = rhs.protocol_version;
         self.serialization += rhs.serialization;
         self.ex_units = &self.ex_units + &rhs.ex_units;
         self.ref_scripts += rhs.ref_scripts;
@@ -75,6 +74,7 @@ impl BlockBuilderConstraints {
     ///
     /// This is only suitable while protocol parameters are unavailable; it disables the
     /// fee-based reference-script estimate until they can be supplied.
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn unlimited() -> Self {
         Self {
             max_size: u32::MAX,
@@ -87,7 +87,7 @@ impl BlockBuilderConstraints {
             max_ref_script_size_per_tx: 0,
             ref_script_cost_stride: u32::MAX,
             ref_script_cost_multiplier: RationalNumber::one(),
-            protocol_version: ProtocolVersion::default(),
+            protocol_version: crate::protocol_version::DEFAULT,
         }
     }
 }
@@ -118,27 +118,19 @@ pub enum BlockBodyBuilderError {
     SizeOverflow,
     #[error("serialized block body size mismatch: counted {counted} bytes, encoded {encoded} bytes")]
     SizeMismatch { counted: u32, encoded: u32 },
-    #[error("block body builder protocol version changed from {expected} to {actual}")]
-    ProtocolVersionMismatch { expected: ProtocolVersion, actual: ProtocolVersion },
 }
 
-impl Default for BlockBodyBuilder<'_> {
-    fn default() -> Self {
+impl<'a> BlockBodyBuilder<'a> {
+    /// Use the same ledger constraints for transaction selection and final serialization.
+    pub fn new(constraints: &'a BlockBuilderConstraints) -> Self {
         Self {
+            constraints,
             transaction_bodies: Vec::new(),
             transaction_witnesses: Vec::new(),
             auxiliary_data: BTreeMap::new(),
             invalid_transactions: BTreeSet::new(),
-            sizes: BlockBodyBuilderSizes { serialization: Self::FIXED_CBOR_OVERHEAD, ..Default::default() },
+            sizes: BlockBodyBuilderSizes { serialization: BlockBodyParts::EMPTY_SIZE, ..Default::default() },
         }
-    }
-}
-
-impl<'a> BlockBodyBuilder<'a> {
-    const FIXED_CBOR_OVERHEAD: u32 = 8;
-
-    pub fn protocol_version(&self) -> ProtocolVersion {
-        self.sizes.protocol_version
     }
 
     pub fn serialization_size(&self) -> u32 {
@@ -162,13 +154,14 @@ impl<'a> BlockBodyBuilder<'a> {
     }
 
     /// Build a body while deriving each transaction's reference-script bound from its fee.
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn try_from_iter(
         transactions: impl IntoIterator<Item = &'a Transaction>,
-        constraints: &BlockBuilderConstraints,
+        constraints: &'a BlockBuilderConstraints,
     ) -> Result<Self, BlockBodyBuilderError> {
-        let mut builder = Self::default();
+        let mut builder = Self::new(constraints);
         for transaction in transactions {
-            if !builder.try_push(transaction, constraints)? {
+            if !builder.try_push(transaction)? {
                 return Err(BlockBodyBuilderError::SizeOverflow);
             }
         }
@@ -176,18 +169,8 @@ impl<'a> BlockBodyBuilder<'a> {
     }
 
     /// Check whether a transaction can fit in the block, according to the given constraints.
-    pub fn try_fit(
-        &self,
-        transaction: &'a Transaction,
-        constraints: &BlockBuilderConstraints,
-    ) -> Result<Option<BlockBodyBuilderSizes>, BlockBodyBuilderError> {
-        if !self.transaction_bodies.is_empty() && self.protocol_version() != constraints.protocol_version {
-            return Err(BlockBodyBuilderError::ProtocolVersionMismatch {
-                expected: self.protocol_version(),
-                actual: constraints.protocol_version,
-            });
-        }
-
+    pub fn try_fit(&self, transaction: &Transaction) -> Result<Option<BlockBodyBuilderSizes>, BlockBodyBuilderError> {
+        let constraints = self.constraints;
         let index = TransactionIndex::try_from(self.transaction_bodies.len())
             .map_err(|_| BlockBodyBuilderError::TooManyTransactions)?;
 
@@ -195,12 +178,11 @@ impl<'a> BlockBodyBuilder<'a> {
         let witnesses = transaction.witnesses.as_ref();
         let auxiliary_data = transaction.auxiliary_data.as_ref();
 
-        let mut protocol_version = constraints.protocol_version;
-
         // Compute sizes and check whether the transaction pushes us off limit.
         let serialization_size = Some(body.len())
             .and_then(|size| {
-                let witnesses_size = u64::try_from(cbor::to_cbor_with(&witnesses, &mut protocol_version).len()).ok()?;
+                let witnesses_size =
+                    u64::try_from(witnesses.encode_versioned(&constraints.protocol_version).len()).ok()?;
                 size.checked_add(witnesses_size)
             })
             .and_then(|size| {
@@ -233,7 +215,6 @@ impl<'a> BlockBodyBuilder<'a> {
 
         Ok(Some(BlockBodyBuilderSizes {
             index,
-            protocol_version,
             serialization: serialization_size as u32,
             ex_units,
             ref_scripts: ref_scripts_size,
@@ -262,12 +243,8 @@ impl<'a> BlockBodyBuilder<'a> {
     }
 
     /// Combination of try_fit + push, does not change the builder if the transaction cannot fit. Returns Ok(true) when it was added.
-    pub fn try_push(
-        &mut self,
-        transaction: &'a Transaction,
-        constraints: &BlockBuilderConstraints,
-    ) -> Result<bool, BlockBodyBuilderError> {
-        Ok(if let Some(sizes) = self.try_fit(transaction, constraints)? {
+    pub fn try_push(&mut self, transaction: &'a Transaction) -> Result<bool, BlockBodyBuilderError> {
+        Ok(if let Some(sizes) = self.try_fit(transaction)? {
             self.push(transaction, sizes);
             true
         } else {
@@ -278,38 +255,22 @@ impl<'a> BlockBodyBuilder<'a> {
     /// Seal the block builder and construct the relevant block body parts for signature. Also
     /// returns the id of all selected transactions in the block.
     pub fn finalize(self) -> Result<(BlockBodyParts, Vec<TransactionId>), BlockBodyBuilderError> {
-        let mut protocol_version = self.sizes.protocol_version;
+        let protocol_version = &self.constraints.protocol_version;
         let encoded = [
-            cbor::to_cbor_with(&IndefiniteArray(self.transaction_bodies.iter().copied()), &mut protocol_version),
-            cbor::to_cbor_with(&IndefiniteArray(self.transaction_witnesses.iter().copied()), &mut protocol_version),
-            cbor::to_cbor_with(
-                &IndefiniteMap(self.auxiliary_data.iter().map(|(index, data)| (index, *data))),
-                &mut protocol_version,
-            ),
-            cbor::to_cbor_with(&IndefiniteArray(self.invalid_transactions.iter()), &mut protocol_version),
+            IndefiniteArray(self.transaction_bodies.iter().copied()).encode(),
+            IndefiniteArray(self.transaction_witnesses.iter().copied()).encode_versioned(protocol_version),
+            IndefiniteMap(self.auxiliary_data.iter().map(|(index, data)| (index, *data))).encode(),
+            IndefiniteArray(self.invalid_transactions.iter()).encode_versioned(protocol_version),
         ];
 
-        let encoded_size = encoded.iter().try_fold(0u32, |size, part| {
-            let part_size = u32::try_from(part.len()).map_err(|_| BlockBodyBuilderError::SizeOverflow)?;
-            size.checked_add(part_size).ok_or(BlockBodyBuilderError::SizeOverflow)
-        })?;
-
-        if encoded_size != self.serialization_size() {
-            return Err(BlockBodyBuilderError::SizeMismatch {
-                counted: self.serialization_size(),
-                encoded: encoded_size,
-            });
+        let parts = BlockBodyParts::new(encoded)?;
+        let counted = self.serialization_size();
+        let encoded = parts.commitment().size;
+        if encoded != counted {
+            return Err(BlockBodyBuilderError::SizeMismatch { counted, encoded });
         }
 
-        let commitment = BlockBodyCommitment {
-            hash: hash_body_cbor([&encoded[0], &encoded[1], &encoded[2], &encoded[3]]),
-            size: encoded_size,
-        };
-
-        Ok((
-            BlockBodyParts::new(encoded, commitment),
-            self.transaction_bodies.iter().map(|body| TransactionId::new(body.id())).collect(),
-        ))
+        Ok((parts, self.transaction_bodies.iter().map(|body| TransactionId::new(body.id())).collect()))
     }
 }
 
@@ -355,25 +316,24 @@ fn ref_scripts_size_upper_bound(transaction: &Transaction, constraints: &BlockBu
 
 #[cfg(test)]
 mod tests {
-
     use proptest::prelude::*;
 
     use super::*;
     use crate::{
-        EraHistory, Header, PREPROD_DEFAULT_PROTOCOL_PARAMETERS, ProtocolVersion, Redeemers, ReferenceInputs, cbor,
-        utils::tests::run_strategy,
+        BytesExt, EraHistory, Header, PREPROD_DEFAULT_PROTOCOL_PARAMETERS, PROTOCOL_VERSION_11, Redeemers,
+        ReferenceInputs, protocol_version, protocol_version::PROTOCOL_VERSION_12, utils::tests::run_strategy,
     };
 
     #[test]
     fn try_push_returns_false_without_mutating_when_size_limit_is_reached() {
-        let mut builder = BlockBodyBuilder::default();
-        let initial_size = builder.serialization_size();
         let mut constraints = BlockBuilderConstraints::unlimited();
-        constraints.max_size = initial_size;
+        constraints.max_size = BlockBodyParts::EMPTY_SIZE;
+        let mut builder = BlockBodyBuilder::new(&constraints);
+        let initial_size = builder.serialization_size();
         let initial_ex_units = builder.ex_units();
         let transaction = default_transaction();
 
-        assert!(!builder.try_push(&transaction, &constraints).unwrap());
+        assert!(!builder.try_push(&transaction).unwrap());
 
         assert_eq!(builder.serialization_size(), initial_size);
         assert_eq!(builder.ex_units(), initial_ex_units);
@@ -382,14 +342,14 @@ mod tests {
 
     #[test]
     fn try_push_returns_false_without_mutating_when_execution_limit_is_reached() {
-        let mut builder = BlockBodyBuilder::default();
         let mut constraints = BlockBuilderConstraints::unlimited();
         constraints.max_ex_units = ExUnits { mem: 0, steps: 0 };
+        let mut builder = BlockBodyBuilder::new(&constraints);
         let initial_size = builder.serialization_size();
         let initial_ex_units = builder.ex_units();
         let transaction = transaction_with_ex_units();
 
-        assert!(!builder.try_push(&transaction, &constraints).unwrap());
+        assert!(!builder.try_push(&transaction).unwrap());
 
         assert_eq!(builder.serialization_size(), initial_size);
         assert_eq!(builder.ex_units(), initial_ex_units);
@@ -403,17 +363,17 @@ mod tests {
             is_expected_valid: false,
             ..default_transaction()
         };
-        let expected_size = BlockBodyBuilder::FIXED_CBOR_OVERHEAD
+        let expected_size = BlockBodyParts::EMPTY_SIZE
             + u32::try_from(transaction.body.len()).unwrap()
             + u32::try_from(transaction.witnesses.len()).unwrap()
             + 1
             + u32::try_from(transaction.auxiliary_data.as_ref().unwrap().len()).unwrap()
             + 1;
 
-        let mut builder = BlockBodyBuilder::default();
         let constraints = BlockBuilderConstraints::unlimited();
+        let mut builder = BlockBodyBuilder::new(&constraints);
         let expected_ref_scripts_size = ref_scripts_size_upper_bound(&transaction, &constraints);
-        assert!(builder.try_push(&transaction, &constraints).unwrap());
+        assert!(builder.try_push(&transaction).unwrap());
         assert_eq!(builder.serialization_size(), expected_size);
         assert_eq!(builder.ref_scripts_size(), expected_ref_scripts_size);
 
@@ -435,13 +395,12 @@ mod tests {
 
     #[test]
     fn try_push_derives_a_reference_script_bound_from_fee_headroom() {
-        let mut protocol_version = ProtocolVersion::default();
+        let protocol_version = protocol_version::DEFAULT;
         let mut encoded_reference_input = vec![0x81, 0x82, 0x58, 0x20];
         encoded_reference_input.extend([0; 32]);
         encoded_reference_input.push(0);
         let reference_inputs: ReferenceInputs =
-            cbor::from_cbor_no_leftovers_with(&encoded_reference_input, &mut protocol_version)
-                .expect("valid reference input");
+            encoded_reference_input.decode_versioned_no_leftovers(&protocol_version).expect("valid reference input");
         let mut transaction = default_transaction();
         transaction.body.reference_inputs = Some(reference_inputs);
         transaction.body.fee = 1_000_000_000;
@@ -450,8 +409,8 @@ mod tests {
         let estimated = ref_scripts_size_upper_bound(&transaction, &constraints);
         assert!(estimated > 0);
 
-        let mut builder = BlockBodyBuilder::default();
-        assert!(builder.try_push(&transaction, &constraints).unwrap());
+        let mut builder = BlockBodyBuilder::new(&constraints);
+        assert!(builder.try_push(&transaction).unwrap());
         assert_eq!(builder.ref_scripts_size(), estimated);
     }
 
@@ -459,11 +418,11 @@ mod tests {
     fn try_push_accumulates_execution_units() {
         let transaction = transaction_with_ex_units();
         let expected = transaction.witnesses.total_ex_units();
-        let mut builder = BlockBodyBuilder::default();
         let mut constraints = BlockBuilderConstraints::unlimited();
         constraints.max_ex_units = expected;
+        let mut builder = BlockBodyBuilder::new(&constraints);
 
-        assert!(builder.try_push(&transaction, &constraints).unwrap());
+        assert!(builder.try_push(&transaction).unwrap());
         assert_eq!(builder.ex_units(), expected);
         assert_eq!(builder.ref_scripts_size(), 0);
         builder.finalize().expect("tracked size matches encoded body");
@@ -487,53 +446,67 @@ mod tests {
         // An indefinite witness map can be decoded into the same value as a definite map. The
         // block encoder emits the latter, so the input size retained by WithSize is not the size
         // that the block body will contain.
-        let mut protocol_version = ProtocolVersion::default();
+        let protocol_version = protocol_version::DEFAULT;
         let witnesses: WithSize<WitnessSet> =
-            cbor::from_cbor_no_leftovers_with(&[0xbf, 0xff], &mut protocol_version).expect("indefinite witness map");
+            [0xbf, 0xff].decode_versioned_no_leftovers(&protocol_version).expect("indefinite witness map");
         let transaction = Transaction { witnesses, ..default_transaction() };
         let constraints = BlockBuilderConstraints::unlimited();
-        let mut builder = BlockBodyBuilder::default();
+        let mut builder = BlockBodyBuilder::new(&constraints);
 
-        assert!(builder.try_push(&transaction, &constraints).unwrap());
+        assert!(builder.try_push(&transaction).unwrap());
         assert!(builder.finalize().is_ok());
     }
 
-    #[test]
-    fn finalize_uses_the_protocol_version_from_the_constraints() {
-        let witnesses = WitnessSet {
-            verification_key_witness: Some(crate::NonEmptyVec::singleton(crate::VerificationKeyWitness {
-                verification_key: crate::VerificationKey::zeroes(),
-                signature: crate::Ed25519Signature::zeroes(),
-            })),
-            ..WitnessSet::default()
-        };
-        let witness_size = cbor::to_cbor_with(&witnesses, &mut ProtocolVersion::new(12, 0)).len();
-        let transaction = Transaction { witnesses: WithSize::new(witnesses, witness_size), ..default_transaction() };
-        let mut constraints = BlockBuilderConstraints::unlimited();
-        constraints.protocol_version = ProtocolVersion::new(12, 0);
-        let mut builder = BlockBodyBuilder::default();
+    proptest! {
+        #[test]
+        fn forging_never_increases_witness_size(
+            key_tag in any::<bool>(),
+            script_tag in any::<bool>(),
+            script_count in 1u8..=32,
+            script_field in prop::sample::select(vec![3u8, 6, 7]),
+        ) {
+            // Build the submitted bytes independently of the encoder used by the block builder.
+            let mut e = crate::cbor::Encoder::new(Vec::new());
+            e.map(2)?.u8(0)?;
+            if key_tag {
+                e.tag(crate::cbor::TAG_SET_258)?;
+            }
+            e.array(1)?.array(2)?.bytes(&[0; 32])?.bytes(&[0; 64])?;
+            e.u8(script_field)?;
+            if script_tag {
+                e.tag(crate::cbor::TAG_SET_258)?;
+            }
+            e.array(u64::from(script_count))?;
+            for i in 0..script_count {
+                e.bytes(&[i])?;
+            }
+            let submitted = e.into_writer();
 
-        assert!(builder.try_push(&transaction, &constraints).unwrap());
-        assert!(builder.finalize().is_ok());
+            for version in [PROTOCOL_VERSION_11, PROTOCOL_VERSION_12] {
+                let witnesses = submitted.decode_versioned_no_leftovers(&version)?;
+                let transaction = Transaction { witnesses, ..default_transaction() };
+                let mut constraints = BlockBuilderConstraints::unlimited();
+                constraints.protocol_version = version;
+                let mut builder = BlockBodyBuilder::new(&constraints);
+                prop_assert!(builder.try_push(&transaction)?);
+                let (parts, _) = builder.finalize()?;
+                let forged: Vec<WithSize<WitnessSet>> = parts.encoded[1].decode_versioned_no_leftovers(&version)?;
+                prop_assert_eq!(forged.len(), 1);
+                prop_assert!(forged[0].len() <= submitted.len());
+                prop_assert_eq!(&*forged[0], &*transaction.witnesses);
+            }
+        }
     }
 
     #[test]
-    fn try_push_rejects_mixed_protocol_versions() {
-        let transaction = default_transaction();
-        let mut first = BlockBuilderConstraints::unlimited();
-        first.protocol_version = ProtocolVersion::new(11, 0);
-        let mut second = BlockBuilderConstraints::unlimited();
-        second.protocol_version = ProtocolVersion::new(12, 0);
-        let mut builder = BlockBodyBuilder::default();
-
-        assert!(builder.try_push(&transaction, &first).unwrap());
-        assert!(matches!(
-            builder.try_push(&transaction, &second),
-            Err(BlockBodyBuilderError::ProtocolVersionMismatch {
-                expected: ProtocolVersion { .. },
-                actual: ProtocolVersion { .. },
-            })
-        ));
+    fn empty_body_matches_the_builder_at_each_version() {
+        for version in [PROTOCOL_VERSION_11, PROTOCOL_VERSION_12] {
+            let mut constraints = BlockBuilderConstraints::unlimited();
+            constraints.protocol_version = version;
+            let (parts, ids) = BlockBodyBuilder::new(&constraints).finalize().unwrap();
+            assert!(ids.is_empty());
+            assert_eq!(parts, BlockBodyParts::empty());
+        }
     }
 
     #[test]
@@ -542,31 +515,28 @@ mod tests {
         // auxiliary-data bytes are committed by the transaction body, so re-serialization must
         // preserve the original encoding.
         let auxiliary_data: AuxiliaryData =
-            cbor::from_cbor_no_leftovers(&[0xbf, 0xff]).expect("indefinite metadata map");
-        assert_eq!(cbor::to_cbor(&auxiliary_data), [0xbf, 0xff]);
+            [0xbf, 0xff].decode_versioned_default_no_leftovers().expect("indefinite metadata map");
+        assert_eq!(auxiliary_data.encode(), [0xbf, 0xff]);
         let transaction = Transaction { auxiliary_data: Some(auxiliary_data), ..default_transaction() };
         let constraints = BlockBuilderConstraints::unlimited();
-        let mut builder = BlockBodyBuilder::default();
+        let mut builder = BlockBodyBuilder::new(&constraints);
 
-        assert!(builder.try_push(&transaction, &constraints).unwrap());
+        assert!(builder.try_push(&transaction).unwrap());
         let parts = builder.finalize().expect("original auxiliary data encoding is preserved").0;
-        assert_eq!(
-            parts.commitment().size,
-            BlockBodyBuilder::FIXED_CBOR_OVERHEAD + transaction.body.len() as u32 + 1 + 1 + 2
-        );
+        assert_eq!(parts.commitment().size, BlockBodyParts::EMPTY_SIZE + transaction.body.len() as u32 + 1 + 1 + 2);
     }
 
     #[test]
     fn try_push_returns_false_when_reference_script_limit_is_reached() {
-        let mut builder = BlockBodyBuilder::default();
-        let initial_size = builder.serialization_size();
         let mut transaction = default_transaction();
         transaction.body.fee = 1_000_000_000;
         let mut constraints = BlockBuilderConstraints::from(&*PREPROD_DEFAULT_PROTOCOL_PARAMETERS);
         let estimated = ref_scripts_size_upper_bound(&transaction, &constraints);
         constraints.max_ref_scripts_size = u32::try_from(estimated - 1).unwrap();
+        let mut builder = BlockBodyBuilder::new(&constraints);
+        let initial_size = builder.serialization_size();
 
-        assert!(!builder.try_push(&transaction, &constraints).unwrap());
+        assert!(!builder.try_push(&transaction).unwrap());
 
         assert_eq!(builder.serialization_size(), initial_size);
         assert_eq!(builder.ref_scripts_size(), 0);
@@ -575,7 +545,8 @@ mod tests {
 
     #[test]
     fn finalize_rejects_an_inconsistent_tracked_size() {
-        let mut builder = BlockBodyBuilder::default();
+        let constraints = BlockBuilderConstraints::unlimited();
+        let mut builder = BlockBodyBuilder::new(&constraints);
         builder.sizes.serialization += 1;
 
         assert!(matches!(builder.finalize(), Err(BlockBodyBuilderError::SizeMismatch { .. })));
@@ -583,7 +554,7 @@ mod tests {
 
     #[test]
     fn finalize_commitment_matches_the_indefinite_body_encoding() {
-        let parts = BlockBodyBuilder::default().finalize().unwrap().0;
+        let parts = BlockBodyParts::empty();
         let commitment = parts.commitment();
         let mut header = run_strategy(any::<Header>());
         header.body_mut().block_body_hash = commitment.hash;
@@ -598,7 +569,7 @@ mod tests {
 
     #[test]
     fn try_into_block_rejects_a_header_with_a_different_commitment() {
-        let parts = BlockBodyBuilder::default().finalize().unwrap().0;
+        let parts = BlockBodyParts::empty();
         let header = run_strategy(any::<Header>());
         assert!(parts.try_into_block(&header, &EraHistory::default()).is_err());
     }
@@ -610,8 +581,8 @@ mod tests {
             0,
         );
         let witnesses = WitnessSet::default();
-        let mut protocol_version = ProtocolVersion::default();
-        let witness_size = cbor::to_vec_with(&witnesses, &mut protocol_version).expect("valid witness set").len();
+        let protocol_version = protocol_version::DEFAULT;
+        let witness_size = witnesses.encode_versioned(&protocol_version).len();
         Transaction {
             body,
             witnesses: WithSize::new(witnesses, witness_size),
@@ -621,12 +592,12 @@ mod tests {
     }
 
     fn transaction_with_ex_units() -> Transaction {
-        let mut protocol_version = ProtocolVersion::default();
-        let redeemers: Redeemers =
-            cbor::from_cbor_no_leftovers_with(&[0x81, 0x84, 0x00, 0x00, 0x00, 0x82, 0x07, 0x0b], &mut protocol_version)
-                .expect("valid redeemer");
+        let protocol_version = protocol_version::DEFAULT;
+        let redeemers: Redeemers = [0x81, 0x84, 0x00, 0x00, 0x00, 0x82, 0x07, 0x0b]
+            .decode_versioned_no_leftovers(&protocol_version)
+            .expect("valid redeemer");
         let witnesses = WitnessSet { redeemer: Some(redeemers), ..WitnessSet::default() };
-        let witness_size = cbor::to_vec_with(&witnesses, &mut protocol_version).expect("valid witness set").len();
+        let witness_size = witnesses.encode_versioned(&protocol_version).len();
         Transaction { witnesses: WithSize::new(witnesses, witness_size), ..default_transaction() }
     }
 }

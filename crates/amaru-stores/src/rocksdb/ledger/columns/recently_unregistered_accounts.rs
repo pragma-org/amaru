@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use amaru_kernel::Epoch;
+use amaru_kernel::{Epoch, cbor::Storage};
 use amaru_ledger::store::{
     StoreError,
     columns::recently_unregistered_accounts::{Key, Value},
@@ -57,9 +57,9 @@ pub fn remove<DB>(db: &Transaction<'_, DB>, key: &Key) -> Result<(), StoreError>
 ///
 /// So any de-registration from `e-2`, `e-1` or `e` must survive until the end of `e`. Then, `e+2`
 /// can be cleared at the start of the next epoch `e+1`.
-pub fn prune<DB>(db: &Transaction<'_, DB>, epoch: Epoch) -> Result<(), StoreError> {
+pub fn prune<DB>(storage: &Storage, db: &Transaction<'_, DB>, epoch: Epoch) -> Result<(), StoreError> {
     trace_span!(stores::ledger::recently_unregistered_accounts::PRUNE, epoch).in_scope(|| {
-        with_prefix_iterator::<Key, Value, DB>(db, PREFIX, COLLECTION_NAME, |iterator| {
+        with_prefix_iterator::<Key, Value, DB>(storage, db, PREFIX, COLLECTION_NAME, |iterator| {
             for (_, mut row) in iterator {
                 let value = row.borrow_mut();
                 if value.is_some_and(|unregistered_at| unregistered_at + 3 <= epoch) {

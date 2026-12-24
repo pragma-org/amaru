@@ -15,7 +15,10 @@
 #[cfg(any(test, feature = "test-utils"))]
 use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any};
 
-use crate::{ProposalId, Voter, cbor};
+use crate::{
+    ProposalId, Voter, cbor,
+    cbor::{DecoderExt, EncoderExt},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct BallotId {
@@ -24,36 +27,35 @@ pub struct BallotId {
 }
 
 impl BallotId {
-    /// Returns the CBOR prefix resulting from encoding this ballot with a given proposal id but an
-    /// unknown voter.
+    /// Writes the prefix shared by all stored ballot keys for this proposal.
     pub fn encode_prefix<W: cbor::encode::Write>(
         proposal: &ProposalId,
         e: &mut cbor::Encoder<W>,
+        storage: &cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
         e.array(2)?;
-        e.encode(proposal)?;
+        e.encode_stored(proposal, storage)?;
         Ok(())
     }
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::encode::Encode<C> for BallotId {
+impl cbor::encode::Encode<cbor::Storage> for BallotId {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        storage: &mut cbor::Storage,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
-        e.array(2)?;
-        e.encode_with(self.proposal, ctx)?;
-        e.encode_with(self.voter, ctx)?;
+        Self::encode_prefix(&self.proposal, e, storage)?;
+        e.encode_stored(self.voter, storage)?;
         Ok(())
     }
 }
 
-impl<'d, C: cbor::HasProtocolVersion> cbor::decode::Decode<'d, C> for BallotId {
-    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
+impl<'d> cbor::decode::Decode<'d, cbor::Storage> for BallotId {
+    fn decode(d: &mut cbor::Decoder<'d>, storage: &mut cbor::Storage) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array(d, |d, assert_len| {
             assert_len(2)?;
-            Ok(Self { proposal: d.decode_with(ctx)?, voter: d.decode_with(ctx)? })
+            Ok(Self { proposal: d.decode_stored(storage)?, voter: d.decode_stored(storage)? })
         })
     }
 }
@@ -66,12 +68,4 @@ impl Arbitrary for BallotId {
     fn arbitrary_with(_: Self::Parameters) -> Self::Strategy {
         (any::<ProposalId>(), any::<Voter>()).prop_map(|(proposal, voter)| BallotId { proposal, voter }).boxed()
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::BallotId;
-    use crate::prop_cbor_roundtrip;
-
-    prop_cbor_roundtrip!(BallotId);
 }

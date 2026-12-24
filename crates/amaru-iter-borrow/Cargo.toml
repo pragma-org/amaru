@@ -16,6 +16,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+amaru-minicbor-extra.workspace = true
 minicbor.workspace = true
 
 [target.'cfg(all(not(target_family="wasm"), not(target_arch="riscv32")))'.dependencies]

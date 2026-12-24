@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use amaru_kernel::cbor;
+use amaru_kernel::{BytesExt, cbor::Storage};
 use amaru_ledger::store::{
     StoreError,
     columns::utxo::{Key, Value},
@@ -27,6 +27,7 @@ pub const PREFIX: [u8; PREFIX_LEN] = [0x75, 0x74, 0x78, 0x6f];
 
 #[expect(clippy::panic)]
 pub fn get<'a>(
+    storage: &Storage,
     db_get: impl Fn(&[u8]) -> Result<Option<DBPinnableSlice<'a>>, rocksdb::Error>,
     key: &Key,
 ) -> Result<Option<Value>, StoreError> {
@@ -34,8 +35,8 @@ pub fn get<'a>(
         let key = as_key(&PREFIX, key);
         let bytes = db_get(&key);
         Ok(bytes.map_err(|err| StoreError::Internal(err.into()))?.map(|bytes| {
-            cbor::decode(&bytes).unwrap_or_else(|e| {
-                panic!("unable to decode TransactionOutput from CBOR ({}): {e:?}", hex::encode(&bytes))
+            bytes.decode_stored_no_leftovers(storage).unwrap_or_else(|e| {
+                panic!("unable to decode TransactionOutput from CBOR ({}): {e}", hex::encode(&bytes))
             })
         }))
     })

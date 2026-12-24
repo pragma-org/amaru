@@ -14,7 +14,7 @@
 
 use std::{hint::black_box, time::Duration};
 
-use amaru_kernel::{NetworkPoint, NetworkTip, make_header, to_cbor};
+use amaru_kernel::{NetworkPoint, NetworkTip, ToCbor, ToVersionedCbor, make_header};
 use criterion::{Criterion, criterion_group, criterion_main};
 
 fn kernel_types(c: &mut Criterion) {
@@ -25,9 +25,9 @@ fn kernel_types(c: &mut Criterion) {
     let point = NetworkPoint::Origin;
     let tip = NetworkTip::origin();
 
-    group.bench_function("Header", |b| b.iter(|| black_box(to_cbor(black_box(&header)))));
-    group.bench_function("NetworkPoint", |b| b.iter(|| black_box(to_cbor(black_box(&point)))));
-    group.bench_function("NetworkTip", |b| b.iter(|| black_box(to_cbor(black_box(&tip)))));
+    group.bench_function("Header", |b| b.iter(|| black_box(black_box(&header).encode_versioned_default())));
+    group.bench_function("NetworkPoint", |b| b.iter(|| black_box(black_box(&point).encode())));
+    group.bench_function("NetworkTip", |b| b.iter(|| black_box(black_box(&tip).encode())));
 
     group.finish();
 }

@@ -16,8 +16,11 @@ use crate::{Bytes, cardano::fixed_bytes::FixedBytes, cbor};
 
 pub const VRF_PROOF: usize = 80;
 
+/// This data type requires an [EncodingContext](crate::cbor::HasEncodingContext):
+/// - To encode data given a protocol version: as the VRF output and proof in a forged header.
+/// - To encode data stored in the database: as part of a header in the chain store.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, cbor::Encode)]
-#[cbor(context_bound = "crate::cbor::HasProtocolVersion")]
+#[cbor(context_bound = "crate::cbor::HasEncodingContext")]
 pub struct VrfCert {
     #[n(0)]
     pub output: Bytes,
@@ -27,7 +30,11 @@ pub struct VrfCert {
 
 /// Unlike most records, the ledger reads this one with `enforceSize`, which asks for the array
 /// length outright. An indefinite-length encoding is rejected at every protocol version.
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for VrfCert {
+///
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as the VRF output and proof in a peer's header.
+/// - To decode data stored in the database: as part of a header in the chain store.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for VrfCert {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         cbor::heterogeneous_array_definite(d, 2, |d| {
             Ok(Self { output: d.decode_with(ctx)?, proof: d.decode_with(ctx)? })
@@ -40,7 +47,10 @@ mod tests {
     use test_case::test_case;
 
     use super::*;
-    use crate::protocol_version::{PROTOCOL_VERSION_10, PROTOCOL_VERSION_12};
+    use crate::{
+        BytesExt,
+        protocol_version::{PROTOCOL_VERSION_10, PROTOCOL_VERSION_12},
+    };
 
     /// `[h'00', h'00..00']`, the shortest well-formed certificate.
     fn definite() -> Vec<u8> {
@@ -69,9 +79,9 @@ mod tests {
     #[test_case(PROTOCOL_VERSION_12, indefinite() => matches Err(_) ; "indefinite from v12")]
     #[test_case(PROTOCOL_VERSION_10, too_long()   => matches Err(_) ; "three elements")]
     fn decode_requires_a_definite_two_element_array(
-        mut version: crate::ProtocolVersion,
+        version: crate::ProtocolVersion,
         bytes: Vec<u8>,
     ) -> Result<VrfCert, cbor::decode::Error> {
-        cbor::from_cbor_no_leftovers_with(&bytes, &mut version)
+        bytes.decode_versioned_no_leftovers(&version)
     }
 }

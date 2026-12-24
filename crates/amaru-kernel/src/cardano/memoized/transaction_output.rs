@@ -18,8 +18,9 @@ use std::collections::BTreeMap;
 use proptest::prelude::{Arbitrary, BoxedStrategy, Strategy, any};
 
 use crate::{
-    Address, AssetName, Assets, Credential, Hash, Legacy, MemoizedDatum, MemoizedScript, StakeReference, Value, cbor,
-    serialize_memoized_script, size::CREDENTIAL, to_cbor, utils::cbor::SerialisedAsCbor,
+    Address, AssetName, Assets, Credential, Hash, Legacy, MemoizedDatum, MemoizedScript, ProtocolVersion,
+    StakeReference, ToStoredCbor, ToVersionedCbor, Value, cbor, serialize_memoized_script, size::CREDENTIAL,
+    utils::cbor::SerialisedAsCbor,
 };
 #[cfg(any(test, feature = "test-utils"))]
 use crate::{MemoizedPlutusData, ShelleyAddress};
@@ -60,7 +61,7 @@ impl From<MemoizedTransactionOutputDe> for MemoizedTransactionOutput {
     fn from(de: MemoizedTransactionOutputDe) -> Self {
         let mut output =
             Self { original_size: 0, address: de.address, value: de.value, datum: de.datum, script: de.script };
-        output.original_size = to_cbor(&output).len();
+        output.original_size = output.encode_stored(&cbor::Storage).len();
         output
     }
 }
@@ -68,9 +69,21 @@ impl From<MemoizedTransactionOutputDe> for MemoizedTransactionOutput {
 impl MemoizedTransactionOutput {
     /// In-memory construction, used for tests. Re-encodes once to compute the on-wire size.
     /// Decoded values populate `original_size` directly from the input position, avoiding the re-encode.
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn new(address: Address, value: Value, datum: MemoizedDatum, script: Option<MemoizedScript>) -> Self {
+        Self::new_at_version(address, value, datum, script, &crate::protocol_version::DEFAULT)
+    }
+
+    /// Reconstruct an output from its parts and measure its size at the supplied protocol version.
+    pub fn new_at_version(
+        address: Address,
+        value: Value,
+        datum: MemoizedDatum,
+        script: Option<MemoizedScript>,
+        version: &ProtocolVersion,
+    ) -> Self {
         let mut output = Self { original_size: 0, address, value, datum, script: script.map(Box::new) };
-        output.original_size = to_cbor(&output).len();
+        output.original_size = output.encode_versioned(version).len();
         output
     }
 
@@ -94,7 +107,10 @@ impl MemoizedTransactionOutput {
     }
 }
 
-impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for MemoizedTransactionOutput {
+/// This data type requires a [DecodingContext](crate::cbor::HasDecodingContext):
+/// - To decode data given a protocol version: as an output in a transaction body or snapshot.
+/// - To decode data stored in the database: as the output in a UTxO entry.
+impl<'b, C: cbor::HasDecodingContext> cbor::Decode<'b, C> for MemoizedTransactionOutput {
     fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
         let data_type = d.datatype()?;
         let start_pos = d.position();
@@ -116,7 +132,8 @@ impl<'b, C: cbor::HasProtocolVersion> cbor::Decode<'b, C> for MemoizedTransactio
     }
 }
 
-fn decode_legacy_output<C: cbor::HasProtocolVersion>(
+/// Both transactions and stored UTxOs can use the array format with an optional bare datum hash.
+fn decode_legacy_output<C: cbor::HasDecodingContext>(
     d: &mut cbor::Decoder<'_>,
     ctx: &mut C,
 ) -> Result<MemoizedTransactionOutput, cbor::decode::Error> {
@@ -152,7 +169,8 @@ fn decode_legacy_output<C: cbor::HasProtocolVersion>(
     })
 }
 
-fn decode_modern_output<C: cbor::HasProtocolVersion>(
+/// Embedded datums and reference scripts follow the same rules as the incoming or stored output.
+fn decode_modern_output<C: cbor::HasDecodingContext>(
     d: &mut cbor::Decoder<'_>,
     ctx: &mut C,
 ) -> Result<MemoizedTransactionOutput, cbor::decode::Error> {
@@ -184,7 +202,10 @@ fn decode_modern_output<C: cbor::HasProtocolVersion>(
     })
 }
 
-impl<C: cbor::HasProtocolVersion> cbor::Encode<C> for MemoizedTransactionOutput {
+/// This data type requires an [EncodingContext](crate::cbor::HasEncodingContext):
+/// - To encode data given a protocol version: to measure an output rebuilt from a snapshot.
+/// - To encode data stored in the database: as the output in a UTxO entry.
+impl<C: cbor::HasEncodingContext> cbor::Encode<C> for MemoizedTransactionOutput {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
@@ -349,83 +370,30 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::cbor::Encode;
+    use crate::BytesExt;
 
     #[test]
-    fn test_encode_decode_output_with_datum_hash() {
-        let hash_bytes = [1u8; 32];
-        let datum_hash = Hash::<32>::from(hash_bytes);
+    fn serde_reconstructs_size_from_stored_encoding() {
+        let output: MemoizedTransactionOutput = crate::json::from_str(
+            r#"{
+                "address": "61bbe56449ba4ee08c471d69978e01db384d31e29133af4546e6057335",
+                "value": {"Coin": 1500000},
+                "datum": {"Data": "1801"},
+                "script": null
+            }"#,
+        )
+        .unwrap();
 
-        let datum = MemoizedDatum::from(datum_hash);
-
-        let original = MemoizedTransactionOutput::new(
-            Address::from_hex("61bbe56449ba4ee08c471d69978e01db384d31e29133af4546e6057335").unwrap(),
-            Value::Coin(1500000),
-            datum,
-            None,
-        );
-
-        let mut encoder = cbor::Encoder::new(Vec::new());
-        let mut ctx = ();
-        original.encode(&mut encoder, &mut ctx).unwrap();
-        let encoded_bytes = encoder.writer().clone();
-
-        let mut decoder = cbor::Decoder::new(&encoded_bytes);
-        let decoded: MemoizedTransactionOutput = decoder.decode_with(&mut ctx).unwrap();
-
-        assert_eq!(original, decoded);
-    }
-
-    #[test]
-    fn test_encode_decode_output_with_datum_hash_legacy() {
-        let hash_bytes = [1u8; 32];
-        let datum_hash = Hash::<32>::from(hash_bytes);
-
-        let datum = MemoizedDatum::from(datum_hash);
-
-        let original = MemoizedTransactionOutput::new(
-            Address::from_hex("61bbe56449ba4ee08c471d69978e01db384d31e29133af4546e6057335").unwrap(),
-            Value::Coin(1500000),
-            datum,
-            None,
-        );
-
-        let mut encoder = cbor::Encoder::new(Vec::new());
-        let mut ctx = ();
-        original.encode(&mut encoder, &mut ctx).unwrap();
-        let encoded_bytes = encoder.writer().clone();
-
-        let mut decoder = cbor::Decoder::new(&encoded_bytes);
-        let decoded: MemoizedTransactionOutput = decoder.decode_with(&mut ctx).unwrap();
-
-        assert_eq!(original, decoded);
-    }
-
-    #[test]
-    fn test_encode_decode_output_no_datum_no_script() {
-        let original = MemoizedTransactionOutput::new(
-            Address::from_hex("61bbe56449ba4ee08c471d69978e01db384d31e29133af4546e6057335").unwrap(),
-            Value::Coin(1500000),
-            MemoizedDatum::None,
-            None,
-        );
-
-        let mut encoder = cbor::Encoder::new(Vec::new());
-        let mut ctx = ();
-        original.encode(&mut encoder, &mut ctx).unwrap();
-        let encoded_bytes = encoder.writer().clone();
-
-        let mut decoder = cbor::Decoder::new(&encoded_bytes);
-        let decoded: MemoizedTransactionOutput = decoder.decode_with(&mut ctx).unwrap();
-
-        assert_eq!(original, decoded);
+        let MemoizedDatum::Inline(data) = &output.datum else { panic!("expected an inline datum") };
+        assert_eq!(data.original_bytes(), &[0x18, 0x01]);
+        assert_eq!(output.original_size(), output.encode_stored_default().len());
     }
 
     proptest! {
         #[test]
         fn decoded_size_matches_re_encoded_len_modern(output in any::<MemoizedTransactionOutput>()) {
-            let bytes = to_cbor(&output);
-            let decoded: MemoizedTransactionOutput = crate::from_cbor(&bytes).unwrap();
+            let bytes = output.encode_versioned_default();
+            let decoded: MemoizedTransactionOutput = bytes.decode_versioned_default().unwrap();
             prop_assert_eq!(decoded.original_size(), bytes.len());
             prop_assert_eq!(decoded.original_size(), output.original_size());
         }
@@ -434,8 +402,8 @@ mod tests {
         fn decoded_size_matches_re_encoded_len_legacy(
             output in any_with::<MemoizedTransactionOutput>(OutputFormat::Legacy)
         ) {
-            let bytes = to_cbor(&output);
-            let decoded: MemoizedTransactionOutput = crate::from_cbor(&bytes).unwrap();
+            let bytes = output.encode_versioned_default();
+            let decoded: MemoizedTransactionOutput = bytes.decode_versioned_default().unwrap();
             prop_assert_eq!(decoded.original_size(), bytes.len());
             prop_assert_eq!(decoded.original_size(), output.original_size());
         }
@@ -451,8 +419,8 @@ mod tests {
     #[test_case::test_case(&[0xa2, 0x01, 0x00, 0x01, 0x01] ; "the value key twice")]
     #[test_case::test_case(&[0xa1, 0x04, 0x00]             ; "a key beyond the last one")]
     fn decode_rejects_unknown_and_duplicate_keys(input: &[u8]) {
-        let mut version = crate::protocol_version::PROTOCOL_VERSION_10;
-        let decoded: Result<MemoizedTransactionOutput, _> = cbor::from_cbor_no_leftovers_with(input, &mut version);
+        let version = crate::protocol_version::PROTOCOL_VERSION_10;
+        let decoded: Result<MemoizedTransactionOutput, _> = input.decode_versioned_no_leftovers(&version);
         assert!(decoded.is_err(), "expected a decoding failure, got {decoded:?}");
     }
 
@@ -463,8 +431,8 @@ mod tests {
     #[test_case::test_case(&[0xa2, 0x00], 0xf0, &[0x01, 0x00] ; "modern output with a script stake address")]
     fn decode_rejects_stake_address(prefix: &[u8], header: u8, suffix: &[u8]) {
         let input = [prefix, &[0x58, 0x1d, header], &[0x42; 28], suffix].concat();
-        let mut version = crate::protocol_version::PROTOCOL_VERSION_10;
-        let decoded: Result<MemoizedTransactionOutput, _> = cbor::from_cbor_no_leftovers_with(&input, &mut version);
+        let version = crate::protocol_version::PROTOCOL_VERSION_10;
+        let decoded: Result<MemoizedTransactionOutput, _> = input.decode_versioned_no_leftovers(&version);
         assert!(decoded.is_err(), "expected a decoding failure, got {decoded:?}");
     }
 
@@ -479,7 +447,7 @@ mod tests {
     #[test_case::test_case(&[0xbb, 0, 0, 0, 0, 0, 0, 0, 0x02] => false         ; "8-byte length")]
     fn decode_map_length_heads(map_head: &[u8]) -> bool {
         let input = [map_head, &[0x00, 0x58, 0x1d, 0x61], &[0x42; 28], &[0x01, 0x00]].concat();
-        let mut version = crate::protocol_version::PROTOCOL_VERSION_10;
-        cbor::from_cbor_no_leftovers_with::<_, MemoizedTransactionOutput>(&input, &mut version).is_ok()
+        let version = crate::protocol_version::PROTOCOL_VERSION_10;
+        input.decode_versioned_no_leftovers::<MemoizedTransactionOutput>(&version).is_ok()
     }
 }

@@ -14,7 +14,7 @@
 
 use std::ops::Deref;
 
-use crate::cbor;
+use crate::{ProtocolVersion, cbor, cbor::DecoderExt};
 
 /// A read-only non-empty vector of unique values, kept in the order they arrived.
 #[derive(Debug, PartialEq, Eq, Clone, PartialOrd, serde::Serialize, serde::Deserialize)]
@@ -61,30 +61,40 @@ impl<T: Eq> Deref for NonEmptyUniqueVec<T> {
     }
 }
 
-impl<C, T> cbor::encode::Encode<C> for NonEmptyUniqueVec<T>
+/// Omit the optional set tag to keep Plutus script witnesses compact when forging.
+impl<T> cbor::Encode<ProtocolVersion> for NonEmptyUniqueVec<T>
 where
-    C: cbor::HasProtocolVersion,
-    T: Eq + cbor::Encode<C>,
+    T: Eq + cbor::Encode<ProtocolVersion>,
 {
     fn encode<W: cbor::encode::Write>(
         &self,
         e: &mut cbor::Encoder<W>,
-        ctx: &mut C,
+        version: &mut ProtocolVersion,
     ) -> Result<(), cbor::encode::Error<W::Error>> {
-        if ctx.protocol_version() >= crate::protocol_version::PROTOCOL_VERSION_12 {
-            e.tag(cbor::TAG_SET_258)?;
-        }
-        cbor::encode_variable_length_array(e, self.iter(), ctx)?;
-        Ok(())
+        cbor::encode_variable_length_array(e, self.iter(), version)
     }
 }
 
-impl<'b, C, T> cbor::Decode<'b, C> for NonEmptyUniqueVec<T>
+/// The CBOR conformance suite re-encodes certificate and proposal sets as untagged arrays.
+#[cfg(feature = "test-utils")]
+impl<T> cbor::Encode<cbor::Storage> for NonEmptyUniqueVec<T>
 where
-    T: Eq + cbor::Decode<'b, C>,
+    T: Eq + cbor::Encode<cbor::Storage>,
 {
-    fn decode(d: &mut cbor::Decoder<'b>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        // optional set tag (this will be required in era following Conway)
+    fn encode<W: cbor::encode::Write>(
+        &self,
+        e: &mut cbor::Encoder<W>,
+        storage: &mut cbor::Storage,
+    ) -> Result<(), cbor::encode::Error<W::Error>> {
+        cbor::encode_variable_length_array(e, self.iter(), storage)
+    }
+}
+
+impl<'b, T> cbor::Decode<'b, ProtocolVersion> for NonEmptyUniqueVec<T>
+where
+    T: Eq + cbor::Decode<'b, ProtocolVersion>,
+{
+    fn decode(d: &mut cbor::Decoder<'b>, version: &mut ProtocolVersion) -> Result<Self, cbor::decode::Error> {
         if d.datatype()? == cbor::Type::Tag {
             let expected_tag = cbor::TAG_SET_258;
             let found_tag = d.tag()?;
@@ -95,7 +105,7 @@ where
 
         let position = d.position();
 
-        let vec: Vec<T> = d.decode_with(ctx)?;
+        let vec: Vec<T> = d.decode_versioned(version)?;
 
         Self::try_from(vec).map_err(|e| cbor::decode::Error::message(e).at(position))
     }
@@ -132,7 +142,23 @@ mod tests {
     use test_case::test_case;
 
     use super::NonEmptyUniqueVec;
-    use crate::{from_cbor_no_leftovers, to_cbor};
+    use crate::{BytesExt, ToVersionedCbor};
+
+    #[test]
+    fn script_witnesses_stay_untagged() {
+        let set = NonEmptyUniqueVec::try_from(vec![2u8, 1]).unwrap();
+        assert_eq!(set.encode_versioned(&crate::PROTOCOL_VERSION_11), [0x82, 2, 1]);
+        assert_eq!(set.encode_versioned(&crate::protocol_version::PROTOCOL_VERSION_12), [0x82, 2, 1]);
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[test]
+    fn conformance_encoding_keeps_the_set_untagged() {
+        use crate::ToStoredCbor;
+
+        let set = NonEmptyUniqueVec::try_from(vec![2u8, 1]).unwrap();
+        assert_eq!(set.encode_stored_default(), [0x82, 2, 1]);
+    }
 
     proptest! {
         #[test]
@@ -140,7 +166,7 @@ mod tests {
             let set: Vec<u8> = BTreeSet::from_iter(elems).into_iter().collect();
             let non_empty_set: NonEmptyUniqueVec<u8> = NonEmptyUniqueVec::try_from(set).unwrap();
             assert_eq!(
-                from_cbor_no_leftovers::<NonEmptyUniqueVec<u8>>(to_cbor(&non_empty_set).as_slice()).unwrap(),
+                non_empty_set.encode_versioned_default().decode_versioned_default_no_leftovers::<NonEmptyUniqueVec<u8>>().unwrap(),
                 non_empty_set,
             )
         }
@@ -154,10 +180,10 @@ mod tests {
     #[test_case("83040102", &[4, 1, 2], true; "def array")]
     fn from_cbor_success(s: &str, expected: &[u8], expected_roundtrip: bool) {
         let original_bytes = hex::decode(s).unwrap();
-        match from_cbor_no_leftovers::<NonEmptyUniqueVec<u8>>(original_bytes.as_slice()) {
+        match original_bytes.decode_versioned_default_no_leftovers::<NonEmptyUniqueVec<u8>>() {
             Ok(set) => {
                 assert_eq!(set.deref(), expected);
-                let bytes = to_cbor(&set);
+                let bytes = set.encode_versioned_default();
                 assert_eq!(
                     bytes == original_bytes,
                     expected_roundtrip,
@@ -177,8 +203,9 @@ mod tests {
     #[test_case("D9010282010203"; "leftovers")]
     #[test_case("D81B8101"; "unknown tag")]
     fn from_cbor_failures(s: &str) {
-        assert!(
-            matches!(from_cbor_no_leftovers::<NonEmptyUniqueVec<u8>>(hex::decode(s).unwrap().as_slice()), Err(..),)
-        );
+        assert!(matches!(
+            hex::decode(s).unwrap().decode_versioned_default_no_leftovers::<NonEmptyUniqueVec<u8>>(),
+            Err(..),
+        ));
     }
 }

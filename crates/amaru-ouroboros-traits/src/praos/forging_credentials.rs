@@ -14,7 +14,7 @@
 
 use amaru_kernel::{
     Hash, Hasher, HeaderBody, HeaderHash, KesPeriod, KesPeriodError, KesSignature, OperationalCert, PoolId,
-    ProtocolVersion, Slot, VerificationKey, VrfCert, size::POOL_COLD_KEY, to_cbor, vrf,
+    ProtocolVersion, Slot, ToVersionedCbor, VerificationKey, VrfCert, size::POOL_COLD_KEY, vrf,
 };
 use thiserror::Error;
 
@@ -76,7 +76,7 @@ pub struct IssuerFields {
 ///
 /// Header validation checks the signature against this same encoding.
 pub fn kes_message(body: &HeaderBody) -> Vec<u8> {
-    to_cbor(body)
+    body.encode_versioned(&body.protocol_version)
 }
 
 /// A block producer's identity: the keys every forged header carries, and the
