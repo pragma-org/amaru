@@ -1,0 +1,32 @@
+{
+  "title": "stake re-registration with a different deposit",
+  "description": "A stake credential registered with a 1.5 ADA deposit unregistering with a 1.5 ADA refund and re-registering with a 2 ADA deposit in the same transaction.",
+  "network": "preprod",
+  "era_history": {
+    "$ref": "common/era-history/preprod-conway.json"
+  },
+  "protocol_parameters": {
+    "$ref": "common/protocol-parameters/preprod-conway-v10.json"
+  },
+  "initial_state": {
+    "utxo": [
+      {
+        "input": "825820fa784f164ea477d3c388fb735654bfc9a8efc1e8cd80b9afa03a13c0cf1a526a00",
+        "output": "a200581d6093c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8011a004c4b40"
+      }
+    ],
+    "accounts": [
+      {
+        "credential": "8200581c93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8",
+        "deposit": 1500000,
+        "rewards": 0
+      }
+    ]
+  },
+  "point": {
+    "slot": 0,
+    "transaction_index": 0
+  },
+  "transaction": "84a500d9010281825820fa784f164ea477d3c388fb735654bfc9a8efc1e8cd80b9afa03a13c0cf1a526a000181a200581d6093c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8011a00419ce0021a00030d4004d901028283088200581c93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd81a0016e36083078200581c93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd81a001e84800f00a100d90102818258202152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db125840be7aef9ccb2d222324359aec77b94c5e7dc917fe4ab5f919a2e44862f75246bf90bb660e3fce617c7d16a36bc5c0a63e843ae5c7648bdbe3494936b8b7158e02f5f6",
+  "expected": "Pass"
+}

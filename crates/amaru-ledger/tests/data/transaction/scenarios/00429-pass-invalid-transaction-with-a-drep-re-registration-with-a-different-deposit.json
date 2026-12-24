@@ -1,0 +1,43 @@
+{
+  "title": "invalid transaction with a drep re-registration with a different deposit",
+  "description": "An is_valid=false transaction spending a Plutus V3 input whose script fails, unregistering a DRep registered with a 400 ADA deposit with a 300 ADA refund declared in the certificate, and re-registering it with a 500 ADA deposit.",
+  "network": "preprod",
+  "era_history": {
+    "$ref": "common/era-history/preprod-conway.json"
+  },
+  "protocol_parameters": {
+    "$ref": "common/protocol-parameters/preprod-conway-v10.json"
+  },
+  "initial_state": {
+    "utxo": [
+      {
+        "input": "8258207e9779c9169a5aebbfcadd2d4c6b15bcc7eb741c4ccef306613458a029398b4000",
+        "output": "a200581d70994b345acef955ada938b01e9f0405ab57743d41f0b398de604d0969011a0c380d40"
+      },
+      {
+        "input": "8258202256e9fd6496c0c80e44580b8196eebf3446a231b197c260381acc5779444e4100",
+        "output": "a200581d6093c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8011a002dc6c0"
+      }
+    ],
+    "dreps": [
+      {
+        "credential": "8200581c93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8",
+        "deposit": 400000000,
+        "registered_at": {
+          "transaction": {
+            "slot": 0,
+            "transaction_index": 0
+          },
+          "certificate_index": 0
+        },
+        "valid_until": 1000
+      }
+    ]
+  },
+  "point": {
+    "slot": 0,
+    "transaction_index": 0
+  },
+  "transaction": "84a700d90102818258207e9779c9169a5aebbfcadd2d4c6b15bcc7eb741c4ccef306613458a029398b40000181a200581d6093c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8011a00487ab0021a0003d09004d901028283118200581c93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd81a11e1a30084108200581c93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd81a1dcd6500f60b58200ddcceb08dbb394c29ef7fa4c16f8e738daf1333cafe4d28ba9e0f67aeaf97bb0dd90102818258202256e9fd6496c0c80e44580b8196eebf3446a231b197c260381acc5779444e41000f00a300d90102818258202152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db1258403c79a63e295944e9d1502a0f444ff28ae0bf7089364e817df9540060886a4e6b1d0306384eac436c99a20eebb349ca6cc34ea1d8c471c446d805ce2e14e96f0805a18200008200821907d01a000f424007d9010281454401010061f4f6",
+  "expected": "Pass"
+}
