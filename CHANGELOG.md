@@ -35,6 +35,24 @@ Other guiding principles:
   ```
 -->
 
+## [v10.11.20261224](https://github.com/pragma-org/amaru/releases/tag/v10.11.20261224)
+
+### Added
+
+- **amaru**: Use the global `--rocksdb-stats` flag or set `AMARU_ROCKSDB_STATS=true` to write RocksDB counters to the chain and ledger `LOG` files every five seconds. Statistics are disabled by default.
+
+### Fixed
+
+- **amaru-kernel**: Transaction witnesses keep their original encoding more faithfully when re-serialised.
+- **amaru-ledger / amaru-consensus**: Forecast horizon checks now exclude the horizon slot itself.
+- **amaru-ledger**: Constitutional committee votes are now counted once per member when several members authorize the same hot credential.
+- **amaru-ledger**: Corrected deposit and refund accounting for some transactions.
+- **amaru-ledger**: The node now rejects blocks whose body exceeds the maximum size set by the current protocol parameters.
+
+### Security
+
+- **amaru-protocols**: Prevented bursts of transient inbound handshakes (above `--peers-max-downstream` within 1s) from overflowing the connection manager's priority mailbox and crashing the node.
+
 ## [v10.11.20261217](https://github.com/pragma-org/amaru/releases/tag/v10.11.20261217)
 
 ### Changed
