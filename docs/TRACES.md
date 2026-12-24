@@ -310,6 +310,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | --- | --- | --- | --- | --- | --- | --- |
 | `complete` | `event` | info | public | Report successful bootstrap completion | epoch, point |  |
 | `download` | `event` | info | public | Report absolute aggregate snapshot download progress | downloaded_bytes, completed_snapshots |  |
+| `historical_blocks` | `event` | info | public | Historical block import progress by verified chunk, with completion after the final database batch | downloaded_chunks, total_chunks, completed |  |
 | `phase_completed` | `event` | info | public | A bootstrap phase completed; size counts entries and downloaded_bytes counts bytes | phase | size, downloaded_bytes, completed_snapshots |
 | `snapshots_selected` | `event` | info | public | Report the selected snapshot window and its aggregate compressed size | snapshot_count | total_bytes |
 | `stage` | `event` | info | public | Enter a canonical bootstrap stage | stage |  |
@@ -329,6 +330,16 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | --- | --- | --- |
 | `downloaded_bytes` | `integer` | ✓ |
 | `completed_snapshots` | `integer` | ✓ |
+
+</details>
+
+<details><summary>event: `historical_blocks`</summary>
+
+| field | type | required |
+| --- | --- | --- |
+| `downloaded_chunks` | `integer` | ✓ |
+| `total_chunks` | `integer` | ✓ |
+| `completed` | `boolean` | ✓ |
 
 </details>
 

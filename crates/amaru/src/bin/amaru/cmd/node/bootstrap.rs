@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[cfg(feature = "mithril")]
+use std::path::PathBuf;
 use std::{fs, io, path::Path};
 
 use amaru::{
@@ -45,6 +47,14 @@ pub struct Args {
 
     #[command(flatten, next_help_heading = "Storage options")]
     db_ledger: amaru::args::DbLedger,
+
+    /// Download and import all historical blocks through the bootstrap point from Mithril.
+    ///
+    /// Includes Byron blocks. Requires additional download time and chain database space.
+    /// An interrupted import resumes automatically on the next `node run`.
+    #[cfg(feature = "mithril")]
+    #[arg(long, env = "AMARU_HISTORICAL_BLOCKS", default_value_t = false)]
+    historical_blocks: bool,
 
     #[command(flatten)]
     s3: amaru::args::S3,
@@ -84,6 +94,11 @@ async fn run(args: Args) -> anyhow::Result<()> {
     let ledger_db_populated = is_populated(&db_ledger)?;
     let chain_db_populated = is_populated(&db_chain)?;
 
+    #[cfg(feature = "mithril")]
+    if args.historical_blocks && ledger_db_populated && chain_db_populated {
+        return import_history(network, db_chain, db_ledger, Default::default()).await;
+    }
+
     if ledger_db_populated || chain_db_populated {
         let mut messages = Vec::new();
 
@@ -104,11 +119,17 @@ async fn run(args: Args) -> anyhow::Result<()> {
         anyhow::bail!("{}", messages.join("; "));
     }
 
+    #[cfg(feature = "mithril")]
+    let chain =
+        amaru_bootstrap::bootstrap::BootstrapChain { path: db_chain.clone(), with_history: args.historical_blocks };
+    #[cfg(not(feature = "mithril"))]
+    let chain = db_chain;
+
     bootstrap(
         network,
         &global_parameters,
-        db_ledger,
-        db_chain,
+        db_ledger.clone(),
+        chain,
         default_snapshots_dir(network).into(),
         args.epoch,
         S3Config {
@@ -120,6 +141,11 @@ async fn run(args: Args) -> anyhow::Result<()> {
         amaru_bootstrap::BootstrapCancellation::new(),
     )
     .await?;
+
+    #[cfg(feature = "mithril")]
+    if args.historical_blocks {
+        import_history(network, db_chain, db_ledger, Default::default()).await?;
+    }
 
     Ok(())
 }
@@ -135,4 +161,68 @@ fn is_populated(dir: &Path) -> Result<bool, io::Error> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(io::Error::new(err.kind(), format!("{}: {err}", dir.display()))),
     }
+}
+
+#[cfg(feature = "mithril")]
+pub(super) async fn import_history(
+    network: NetworkName,
+    chain_dir: PathBuf,
+    ledger_dir: PathBuf,
+    cancellation: amaru_bootstrap::BootstrapCancellation,
+) -> anyhow::Result<()> {
+    use std::{
+        io::IsTerminal,
+        time::{Duration, Instant},
+    };
+
+    use amaru_bootstrap::bootstrap::{BootstrapError, import_historical_blocks, open_history_store};
+    use amaru_mithril::HistoricalSnapshot;
+    use amaru_progress_bar::{ProgressBar, TerminalProgressBar};
+
+    let (store, through) = tokio::task::spawn_blocking(move || open_history_store(chain_dir, ledger_dir)).await??;
+    let from = store.historical_import_progress()?.unwrap_or_default();
+    if from == through.to_network_point() {
+        return Ok(());
+    }
+    anyhow::ensure!(!cancellation.is_cancelled(), BootstrapError::Cancelled);
+    let snapshot = HistoricalSnapshot::fetch_from(network, from, through).await?;
+    tokio::task::spawn_blocking(move || {
+        let total_chunks = snapshot.chunk_count();
+        let bar = (io::stdout().is_terminal() && io::stderr().is_terminal()).then(|| TerminalProgressBar::new(
+            total_chunks,
+            "{spinner:.green} Downloading historical blocks {bar:40.green} [{human_pos}/{human_len} chunks] ({eta} remaining)",
+        ));
+        let report = |downloaded_chunks, completed| {
+            info!(bootstrap::progress::HISTORICAL_BLOCKS, downloaded_chunks, total_chunks, completed);
+        };
+        let mut last_log = None;
+        let mut downloaded_chunks = 0;
+        let on_chunk_downloaded = || {
+            downloaded_chunks += 1;
+            if let Some(bar) = &bar {
+                bar.increment();
+            } else if last_log.is_none_or(|last: Instant| last.elapsed() >= Duration::from_secs(30)) {
+                last_log = Some(Instant::now());
+                report(downloaded_chunks, false);
+            }
+        };
+        // Both iterator creation and advancing to the next chunk can start a blocking download.
+        let result = if cancellation.is_cancelled() {
+            Err(BootstrapError::Cancelled.into())
+        } else {
+            snapshot.into_blocks_with_progress(on_chunk_downloaded).and_then(|mut blocks| {
+                let blocks = std::iter::from_fn(|| {
+                    if cancellation.is_cancelled() { Some(Err(BootstrapError::Cancelled.into())) } else { blocks.next() }
+                });
+                import_historical_blocks(&store, blocks, through, |_, _| {})
+            })
+        };
+        if let Some(bar) = bar {
+            bar.clear_shared();
+        } else if result.is_ok() {
+            report(downloaded_chunks, true);
+        }
+        result
+    })
+    .await?
 }

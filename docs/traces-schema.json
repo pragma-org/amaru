@@ -740,6 +740,35 @@
         "info"
       ]
     },
+    "amaru::bootstrap::progress::HISTORICAL_BLOCKS": {
+      "type": "object",
+      "properties": {
+        "downloaded_chunks": {
+          "type": "integer"
+        },
+        "total_chunks": {
+          "type": "integer"
+        },
+        "completed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "downloaded_chunks",
+        "total_chunks",
+        "completed"
+      ],
+      "optional": [],
+      "additionalProperties": false,
+      "name": "historical_blocks",
+      "kind": "event",
+      "target": "amaru::bootstrap::progress",
+      "description": "Historical block import progress by verified chunk, with completion after the final database batch",
+      "public": true,
+      "levels": [
+        "info"
+      ]
+    },
     "amaru::bootstrap::progress::PHASE_COMPLETED": {
       "type": "object",
       "properties": {

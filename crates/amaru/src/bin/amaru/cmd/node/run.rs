@@ -619,7 +619,20 @@ async fn run(args: Args, meter: Meter, shutdown: ShutdownHandle) -> anyhow::Resu
     let network = config.network();
     // Explicit handle: node stages must run on this process's Tokio runtime.
     // Readiness includes the bound peer listener.
-    let running = build_and_run_node(config, &tokio::runtime::Handle::current()).await?;
+    let runtime = tokio::runtime::Handle::current();
+    let running = match (build_and_run_node(&config, &runtime).await, &config.chain_store) {
+        #[cfg(feature = "mithril")]
+        (Err(amaru_node::NodeStartError::IncompleteHistoricalBackfill { .. }), StoreType::RocksDb(chain)) => {
+            let ledger = config.ledger_config.ledger_store.dir.clone();
+            let result = super::bootstrap::import_history(network, chain.dir.clone(), ledger, shutdown.token()).await;
+            if shutdown.is_cancelled() {
+                return Ok(());
+            }
+            result.context("resuming historical block import")?;
+            build_and_run_node(config, &runtime).await?
+        }
+        (result, _) => result?,
+    };
     // The peer listener is bound. With the submit API off, this is the identity line.
     // With it on, the line waits until that listener has bound.
     if submit_api_address.is_none() {

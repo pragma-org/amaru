@@ -142,32 +142,19 @@ jobs:
 
           - name: Yaci Store
             release-repository: bloxbean/yaci-store
+            timeout: 60
+            setup: |
+              bootstrap_dir=$(mktemp -d "$RUNNER_TEMP/amaru-yaci.XXXXXX")
+              cd "$bootstrap_dir"
+              "$GITHUB_WORKSPACE/target/release/amaru" node bootstrap --historical-blocks
+              echo "AMARU_DB_CHAIN=$bootstrap_dir/chain.preprod.db" >> "$GITHUB_ENV"
+              echo "AMARU_DB_LEDGER=$bootstrap_dir/ledger.preprod.db" >> "$GITHUB_ENV"
             install: |
               version=$(jq -er '.tag_name | ltrimstr("v")' "$RUNNER_TEMP/tool-release.json")
               image="bloxbean/yaci-store:$version"
               docker pull "$image"
               echo "YACI_STORE_IMAGE=$image" >> "$GITHUB_ENV"
-            test: |
-              # Point Yaci at Amaru's current best tip so it only requests blocks Amaru already
-              # has bodies for, rather than the entire chain history from the well-known point.
-              TIP_POINT=$(./target/release/amaru dev chain best-chain \
-                --network preprod 2>/dev/null | grep "Best tip (stored):" | awk '{print $NF}')
-              TIP_SLOT=$(echo "$TIP_POINT" | cut -d. -f1)
-              # Amaru displays points as <slot>.<hash>(<block-height>), while Yaci expects the bare 64-character hash.
-              TIP_HASH=$(echo "$TIP_POINT" | cut -d. -f2 | cut -d'(' -f1)
-              set +e
-              timeout "$TOOL_TEST_TIMEOUT" docker run --rm --init --network host \
-                --env SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/yaci_store \
-                --env SPRING_DATASOURCE_USERNAME=postgres \
-                --env SPRING_DATASOURCE_PASSWORD=postgres \
-                "$YACI_STORE_IMAGE" \
-                --store.cardano.host=127.0.0.1 \
-                --store.cardano.port=3000 \
-                --store.cardano.protocol-magic=1 \
-                --store.cardano.sync-start-slot="$TIP_SLOT" \
-                --store.cardano.sync-start-blockhash="$TIP_HASH" 2>&1 | tee tool-output.txt
-              set -e
-              grep -q 'Handshake Ok' tool-output.txt
+            test: .github/scripts/test-yaci-store
 
           - name: nview
             release-repository: blinklabs-io/nview
@@ -219,6 +206,11 @@ jobs:
       - name: Restore executable permissions
         shell: bash
         run: chmod +x target/release/amaru
+
+      - name: Set up ${{ matrix.tool.name }}
+        if: matrix.tool.setup != ''
+        shell: bash
+        run: ${{ matrix.tool.setup }}
 
       - name: Start OTLP collector
         if: matrix.tool.metrics == 'true'

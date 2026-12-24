@@ -19,7 +19,7 @@ mod download;
 mod immutable;
 
 pub use download::{
-    MithrilDownloadError, MithrilDownloadObserver, MithrilDownloadProgress, MithrilDownloadReport,
+    HistoricalSnapshot, MithrilDownloadError, MithrilDownloadObserver, MithrilDownloadProgress, MithrilDownloadReport,
     MithrilDownloadStage, download_from_mithril, download_from_mithril_for_range_with_observer,
 };
 pub use immutable::{

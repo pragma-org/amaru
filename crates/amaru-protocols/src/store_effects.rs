@@ -308,7 +308,10 @@ impl<S> Store<S> {
         self.effects.external(StoreEffect::find_common_ancestor(hash_a, hash_b))
     }
 
-    pub fn find_intersect_point(&self, points: Vec<NetworkPoint>) -> BoxFuture<'static, Option<Point>> {
+    pub fn find_intersect_point(
+        &self,
+        points: Vec<NetworkPoint>,
+    ) -> BoxFuture<'static, Result<Option<Point>, StoreError>> {
         self.effects.external(StoreEffect::find_intersect_point(points))
     }
 
@@ -334,7 +337,7 @@ impl<S> Store<S> {
         from: NetworkPoint,
         to: NetworkPoint,
         request: RangeRequest,
-    ) -> BoxFuture<'static, BlockPointsPage> {
+    ) -> BoxFuture<'static, Result<BlockPointsPage, StoreError>> {
         self.effects.external(StoreEffect::get_block_points_range(from, to, request))
     }
 }
@@ -1095,7 +1098,7 @@ impl FindIntersectPointEffect {
 }
 
 impl ExternalEffectAPI for FindIntersectPointEffect {
-    type Response = Option<Point>;
+    type Response = Result<Option<Point>, StoreError>;
     // const SIMULATED_DURATION: DurationDist = effect_timings::store_effects__FindIntersectPointEffect;
 
     #[expect(clippy::expect_used)]
@@ -1210,7 +1213,7 @@ impl GetBlockPointsRangeEffect {
 }
 
 impl ExternalEffectAPI for GetBlockPointsRangeEffect {
-    type Response = BlockPointsPage;
+    type Response = Result<BlockPointsPage, StoreError>;
 
     #[expect(clippy::expect_used)]
     fn run(self: Box<Self>, resources: Resources) -> BoxFuture<'static, Box<dyn SendData>> {
@@ -1219,58 +1222,48 @@ impl ExternalEffectAPI for GetBlockPointsRangeEffect {
                 .get::<ResourceHeaderStore>()
                 .expect("GetBlockPointsRangeEffect requires a chain store")
                 .clone();
-            // The range bounds are only known by slot and hash: a bound missing from the store gives an empty page.
-            match (store.load_point(&self.from.hash()), store.load_point(&self.to.hash())) {
-                (Some(from), Some(to)) => block_points_page(&store, &from, &to, self.request),
-                _ => BlockPointsPage::empty(),
-            }
+            try_block_points_page(&store, self.from, self.to, self.request)
         })
     }
 }
 
 /// Read one page of the range from `from` to `to`, both inclusive.
-fn block_points_page(
+fn try_block_points_page(
     store: &(impl ReadChainStore + ?Sized),
-    from: &Point,
-    to: &Point,
+    from: NetworkPoint,
+    to: NetworkPoint,
     request: RangeRequest,
-) -> BlockPointsPage {
+) -> Result<BlockPointsPage, StoreError> {
     match request {
         RangeRequest::First(page_size) => {
             let (anchor, points) = store.get_block_points_in_range_and_anchor(from, to);
             collect_page(points, page_size, anchor)
         }
         RangeRequest::Next { page_size, anchor } => {
-            best_chain_page(store, from, to, page_size, anchor).unwrap_or_else(|| {
-                collect_page(store.get_block_points_in_range_with_anchor(from, to, &anchor), page_size, anchor)
-            })
+            let read =
+                |end| collect_page(store.get_block_points_in_range_with_anchor(from, end, &anchor), page_size, anchor);
+            // A full immutable page needs no walk along the volatile chain.
+            let end = anchor.to_network_point();
+            if from <= end && end < to {
+                let page = read(end)?;
+                if page.next.is_some() {
+                    return Ok(page);
+                }
+            }
+            read(to)
         }
     }
 }
 
-/// Return a full page of `page_size` points up to the anchor, if there is one.
-///
-/// The range is stopped at the anchor, so the part of the chain after the anchor is not walked. That part is
-/// needed only by the last pages of a range.
-fn best_chain_page(
-    store: &(impl ReadChainStore + ?Sized),
-    from: &Point,
-    to: &Point,
+fn collect_page(
+    points: impl Iterator<Item = Result<Point, StoreError>>,
     page_size: usize,
     anchor: Point,
-) -> Option<BlockPointsPage> {
-    if *from > anchor || *to <= anchor {
-        return None;
-    }
-    Some(collect_page(store.get_block_points_in_range_with_anchor(from, &anchor, &anchor), page_size, anchor))
-        .filter(|page| page.next.is_some())
-}
-
-fn collect_page(points: impl Iterator<Item = Point>, page_size: usize, anchor: Point) -> BlockPointsPage {
+) -> Result<BlockPointsPage, StoreError> {
     // one more point than the page size tells whether there is a next page
-    let mut points: Vec<Point> = points.take(page_size.saturating_add(1)).collect();
+    let mut points = points.take(page_size.saturating_add(1)).collect::<Result<Vec<_>, _>>()?;
     let next = if points.len() > page_size { points.pop() } else { None };
-    BlockPointsPage { points, next, anchor }
+    Ok(BlockPointsPage { points, next, anchor })
 }
 
 #[cfg(test)]
@@ -1283,6 +1276,15 @@ mod tests {
     use amaru_ouroboros_traits::{WriteChainStore, in_memory_chain_store::InMemoryChainStore};
 
     use super::*;
+
+    fn block_points_page(
+        store: &InMemoryChainStore,
+        from: &Point,
+        to: &Point,
+        request: RangeRequest,
+    ) -> BlockPointsPage {
+        try_block_points_page(store, from.into(), to.into(), request).unwrap()
+    }
 
     fn make_chain(len: usize, root: Point) -> Vec<EncodedTestBlock> {
         make_encoded_chain(run_strategy(any_headers_chain_with_root(len, root)), &EraHistory::default())
