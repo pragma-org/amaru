@@ -728,9 +728,17 @@ where
         self.connections.insert(conn_id, Connection { stage, direction, full_duplex, peer, transient });
         self.record_connection_counts(eff).await;
         if transient {
-            // The bearer answers, then the timer drops it. It is not a downstream peer.
+            // FIXME: Find a better way to coalesce transient timers.
+            //
+            // Using `set_timeout_at` here instead of `schedule_after` so all transient TTLs share
+            // the runtime's coalesced `TimeoutHeap` (at most one armed schedule) and cannot exceed
+            // `PRIORITY_MAILBOX_SIZE` when more than 10 handshakes finish within TTL.
+            //
+            // Ideally, we should avoiding arming one timer per connection and we likely want a
+            // dedicated handling of these transient timers.
             debug!(protocols::manager::peer::INBOUND_TRANSIENT, peer, conn_id = conn_id.as_u64());
-            eff.schedule_after(ManagerMessage::Disconnect(peer, conn_id), TRANSIENT_INBOUND_TTL).await;
+            eff.set_timeout_at(conn_id.as_u64(), TRANSIENT_INBOUND_TTL, ManagerMessage::Disconnect(peer, conn_id))
+                .await;
             eff.send(&caller, HandshakeAdmission::Transient).await;
             return;
         }
@@ -902,7 +910,10 @@ where
         info!(protocols::manager::peer::CONNECTION_DIED_HANDLED, peer, conn_id = conn_id.as_u64(), outcome);
         self.record_connection_counts(eff).await;
         // A grace bearer was never established, so there is no peer-tracking row to close.
-        if !connection.transient {
+        // Clear its coalesced TTL timeout so stale entries do not linger after early exit.
+        if connection.transient {
+            eff.clear_timeout_at(conn_id.as_u64()).await;
+        } else {
             record_closed(eff, peer, conn_id, CloseReason::BearerEnded).await;
         }
     }
@@ -1164,7 +1175,10 @@ async fn disconnect_live(
     info!(protocols::manager::peer::DISCONNECTING, peer, conn_id = conn_id.as_u64(), direction);
     close_connection(eff, &peer, conn_id).await;
     // A grace bearer was never established, so there is no peer-tracking row to close.
-    if !connection.transient {
+    // Clear its coalesced TTL timeout so stale entries do not linger after early disconnect.
+    if connection.transient {
+        eff.clear_timeout_at(conn_id.as_u64()).await;
+    } else {
         record_closed(eff, peer, conn_id, CloseReason::LocalDisconnect).await;
     }
     eff.send(&connection.stage, ConnectionMessage::Disconnect).await;
