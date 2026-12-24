@@ -68,7 +68,7 @@ where
     pub fn run(&mut self, term: &'a Term<'a, V>) -> Result<&'a Value<'a, V>, MachineError<'a, V>> {
         self.spend_budget(self.costs.machine_costs.startup)?;
 
-        let mut state = MachineState::compute(0, Env::new_in(self.arena), term);
+        let mut state = MachineState::compute(0, Env::empty(), term);
 
         loop {
             let step = match state {
@@ -86,7 +86,7 @@ where
     pub fn compute(
         &mut self,
         context: usize,
-        env: &'a Env<'a, V>,
+        env: Env<'a, V>,
         term: &'a Term<'a, V>,
     ) -> Result<MachineState<'a, V>, MachineError<'a, V>> {
         match term {
@@ -282,7 +282,7 @@ where
         value: &'a Value<'a, V>,
     ) -> Result<MachineState<'a, V>, MachineError<'a, V>> {
         match value {
-            Value::Delay(term, env) => Ok(MachineState::compute(context, env, term)),
+            Value::Delay(term, env) => Ok(MachineState::compute(context, *env, term)),
             Value::Builtin(runtime) => {
                 if runtime.needs_force() {
                     let value = if runtime.is_ready() {

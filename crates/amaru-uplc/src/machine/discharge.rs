@@ -38,8 +38,8 @@ where
 
             term
         }
-        Value::Delay(body, env) => with_env(arena, 0, env, body.delay(arena)),
-        Value::Lambda { parameter, body, env } => with_env(arena, 0, env, body.lambda(arena, parameter)),
+        Value::Delay(body, env) => with_env(arena, 0, *env, body.delay(arena)),
+        Value::Lambda { parameter, body, env } => with_env(arena, 0, *env, body.lambda(arena, parameter)),
         Value::Constr(tag, fields) => {
             let fields: BumpVec<'_, _> =
                 fields.iter().map(|value| value_as_term(arena, value)).collect_in(arena.as_bump());
@@ -50,7 +50,7 @@ where
 }
 
 #[stacksafe]
-fn with_env<'a, V>(arena: &'a Arena, lam_cnt: usize, env: &'a Env<'a, V>, term: &'a Term<'a, V>) -> &'a Term<'a, V>
+fn with_env<'a, V>(arena: &'a Arena, lam_cnt: usize, env: Env<'a, V>, term: &'a Term<'a, V>) -> &'a Term<'a, V>
 where
     V: Eval<'a>,
 {

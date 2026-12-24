@@ -28,9 +28,9 @@ where
     V: Eval<'a>,
 {
     Con(&'a Constant<'a>),
-    Lambda { parameter: &'a V, body: &'a Term<'a, V>, env: &'a Env<'a, V> },
+    Lambda { parameter: &'a V, body: &'a Term<'a, V>, env: Env<'a, V> },
     Builtin(Runtime<'a, V>),
-    Delay(&'a Term<'a, V>, &'a Env<'a, V>),
+    Delay(&'a Term<'a, V>, Env<'a, V>),
     Constr(usize, &'a [&'a Value<'a, V>]),
 }
 
@@ -42,11 +42,11 @@ where
         arena.alloc(Value::Con(constant))
     }
 
-    pub fn lambda(arena: &'a Arena, parameter: &'a V, body: &'a Term<'a, V>, env: &'a Env<'a, V>) -> &'a Value<'a, V> {
+    pub fn lambda(arena: &'a Arena, parameter: &'a V, body: &'a Term<'a, V>, env: Env<'a, V>) -> &'a Value<'a, V> {
         arena.alloc(Value::Lambda { parameter, body, env })
     }
 
-    pub fn delay(arena: &'a Arena, body: &'a Term<'a, V>, env: &'a Env<'a, V>) -> &'a Value<'a, V> {
+    pub fn delay(arena: &'a Arena, body: &'a Term<'a, V>, env: Env<'a, V>) -> &'a Value<'a, V> {
         arena.alloc(Value::Delay(body, env))
     }
 
