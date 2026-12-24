@@ -1,5 +1,0 @@
-kind: Security
-body: Prevented bursts of transient inbound handshakes (above `--peers-max-downstream` within 1s) from overflowing the connection manager's priority mailbox and crashing the node.
-time: 2026-12-24T13:12:46.667957+01:00
-custom:
-    Area: amaru-protocols

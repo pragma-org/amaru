@@ -1,5 +1,0 @@
-kind: Fixed
-body: The node now rejects blocks whose body exceeds the maximum size set by the current protocol parameters.
-time: 2026-12-23T18:15:01.22736+01:00
-custom:
-    Area: amaru-ledger
