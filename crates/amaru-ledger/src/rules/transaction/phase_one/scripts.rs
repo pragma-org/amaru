@@ -19,8 +19,9 @@ use std::{
 };
 
 use amaru_kernel::{
-    ExUnits, HasExUnits, HasScriptHash, Hash, MemoizedDatum, MemoizedScript, NativeScript, PlutusScript, PlutusVersion,
-    ProtocolParameters, RedeemerKey, RedeemerTag, RequiredScript, ScriptIntegrityData, ValidityInterval, WitnessSet,
+    ExUnits, HasExUnits, HasScriptHash, Hash, MemoizedDatum, MemoizedScript, NativeScript, PlutusScripts,
+    PlutusVersion, ProtocolParameters, RedeemerKey, RedeemerTag, RequiredScript, ScriptIntegrityData, ValidityInterval,
+    WitnessSet,
     size::{DATUM, SCRIPT},
     utils::string::display_collection,
 };
@@ -449,24 +450,23 @@ fn collect_witness_scripts(witness_set: &WitnessSet) -> BTreeMap<Hash<SCRIPT>, P
         }
     }
 
-    collect_plutus_witness_scripts(witness_set.plutus_v1_script.as_deref(), PlutusVersion::V1, &mut provided);
+    collect_plutus_witness_scripts(witness_set.plutus_v1_script.as_ref(), PlutusVersion::V1, &mut provided);
 
-    collect_plutus_witness_scripts(witness_set.plutus_v2_script.as_deref(), PlutusVersion::V2, &mut provided);
+    collect_plutus_witness_scripts(witness_set.plutus_v2_script.as_ref(), PlutusVersion::V2, &mut provided);
 
-    collect_plutus_witness_scripts(witness_set.plutus_v3_script.as_deref(), PlutusVersion::V3, &mut provided);
+    collect_plutus_witness_scripts(witness_set.plutus_v3_script.as_ref(), PlutusVersion::V3, &mut provided);
 
     provided
 }
 
 fn collect_plutus_witness_scripts<const V: usize>(
-    scripts: Option<&[PlutusScript<V>]>,
+    scripts: Option<&PlutusScripts<V>>,
     plutus_version: PlutusVersion,
     provided: &mut BTreeMap<Hash<SCRIPT>, ProvidedScript<'_>>,
 ) {
     let Some(scripts) = scripts else { return };
-    for script in scripts {
-        let hash = script.script_hash();
-        provided.insert(hash, ProvidedScript::from(plutus_version));
+    for (hash, _) in scripts.iter() {
+        provided.insert(*hash, ProvidedScript::from(plutus_version));
     }
 }
 
