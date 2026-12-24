@@ -22,6 +22,9 @@ use minicbor::{
 
 use crate::cbor;
 
+mod encoded;
+pub use encoded::*;
+
 pub mod lazy;
 
 mod with_size;

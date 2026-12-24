@@ -15,15 +15,16 @@
 #[cfg(test)]
 mod tests {
     use amaru_kernel::{
-        EraName, Hasher, MempoolTransaction, MempoolTransactionId, TransactionId, cbor, from_cbor_no_leftovers_with,
-        to_cbor,
+        EraName, Hasher, MempoolTransaction, MempoolTransactionId, TransactionId,
+        cbor::{self, Encoded},
+        from_cbor_no_leftovers_with, to_cbor,
     };
 
     use crate::tx_submission::Message;
 
     #[test]
     fn a_mary_transaction_id_can_be_decoded() {
-        let message = Message::RequestTxs(vec![mary_id()]);
+        let message = Message::RequestTxs(Encoded::indefinite(&[mary_id()]));
         let bytes = to_cbor(&message);
         let decoded: Message = from_cbor_no_leftovers_with(&bytes, &mut ()).expect("decode a Mary transaction request");
         assert_eq!(decoded, message);
@@ -31,10 +32,7 @@ mod tests {
 
     #[test]
     fn a_mary_transaction_can_be_decoded() {
-        let bytes = mary_message();
-        let decoded: Message =
-            from_cbor_no_leftovers_with(&bytes, &mut ()).expect("decode a signed Mary transaction body");
-        let Message::ReplyTxs(txs) = decoded else { panic!("expected ReplyTxs") };
+        let txs = decode_reply_txs(EraName::Mary, &mary_transaction()).expect("decode a signed Mary transaction body");
 
         assert_eq!(txs[0].tx_id(), mary_id().id);
         assert_eq!(txs[0].era(), EraName::Mary);
@@ -43,9 +41,7 @@ mod tests {
 
     #[test]
     fn a_mary_transaction_is_relayed_as_a_conway_transaction() {
-        let Message::ReplyTxs(txs) = from_cbor_no_leftovers_with(&mary_message(), &mut ()).unwrap() else {
-            panic!("expected ReplyTxs")
-        };
+        let txs = decode_reply_txs(EraName::Mary, &mary_transaction()).unwrap();
         let txs: Vec<_> = txs.into_iter().map(|tx| tx.translate_to(EraName::Conway).unwrap()).collect();
 
         // The identity and the bytes of the body and the witnesses are the ones of the Mary transaction.
@@ -54,13 +50,13 @@ mod tests {
         assert_eq!(txs[0].as_ref(), conway_form(&mary_transaction()).as_slice());
 
         // The relayed message is a Conway message, which a Conway decoder reads.
-        let relayed = to_cbor(&Message::ReplyTxs(txs));
+        let relayed = to_cbor(&Message::ReplyTxs(Encoded::indefinite(&txs)));
         let conway_header = [0x82, EraName::Conway.header_variant(), 0xd8, 0x18];
         assert!(relayed.windows(conway_header.len()).any(|window| window == conway_header), "a Conway tag is expected");
         let Message::ReplyTxs(again) = from_cbor_no_leftovers_with(&relayed, &mut ()).unwrap() else {
             panic!("expected ReplyTxs")
         };
-        assert_eq!(again[0].tx_id(), mary_id().id);
+        assert_eq!(again.decode().unwrap()[0].tx_id(), mary_id().id);
     }
 
     #[test]
@@ -96,7 +92,7 @@ mod tests {
     #[test]
     fn a_conway_transaction_id_announcement_decodes_ok() {
         let id = MempoolTransactionId { era: EraName::Conway, ..mary_id() };
-        let message = Message::ReplyTxIds(vec![(id, mary_transaction().len() as u32)]);
+        let message = Message::ReplyTxIds(Encoded::indefinite(&[(id, mary_transaction().len() as u32)]));
         let bytes = to_cbor(&message);
         let decoded: Message =
             from_cbor_no_leftovers_with(&bytes, &mut ()).expect("decode a Conway transaction announcement");
@@ -157,10 +153,6 @@ mod tests {
         hex::decode(MARY_TRANSACTION_HEX).expect("valid signed Mary fixture")
     }
 
-    fn mary_message() -> Vec<u8> {
-        reply_txs_message(EraName::Mary, &mary_transaction())
-    }
-
     /// Conway transaction with a is_valid flag.
     /// Its outer array has a definite encoding.
     fn conway_transaction() -> Vec<u8> {
@@ -187,7 +179,7 @@ mod tests {
     fn decode_reply_txs(era: EraName, tx: &[u8]) -> Result<Vec<MempoolTransaction>, cbor::decode::Error> {
         let message: Message = from_cbor_no_leftovers_with(&reply_txs_message(era, tx), &mut ())?;
         let Message::ReplyTxs(txs) = message else { panic!("expected ReplyTxs") };
-        Ok(txs)
+        txs.decode()
     }
 
     /// Re-write the outer array of a transaction with an indefinite length.

@@ -22,7 +22,7 @@ use std::{
 
 use ProtocolError::*;
 use TerminationCause::*;
-use amaru_kernel::{EraHistory, EraName, MempoolTransaction, Peer, TransactionId};
+use amaru_kernel::{EraHistory, EraName, MempoolTransaction, Peer, TransactionId, cbor::Encoded};
 use amaru_observability::{Instrument, debug, debug_span, error, trace, warn};
 use amaru_ouroboros::{
     ConnectionId, MempoolInsertResult, MempoolMsg, MempoolSeqNo, RemoteProtocol, TxInsertResult, TxOrigin,
@@ -227,9 +227,11 @@ impl ProtocolState<Responder> for State {
         Ok(match (self, input) {
             (State::Init, Message::Init) => (outcome().result(ResponderResult::Init), State::Idle),
             (State::TxIdsBlocking | State::TxIdsNonBlocking, Message::ReplyTxIds(tagged_ids)) => {
-                (outcome().result(ResponderResult::ReplyTxIds(tagged_ids)), State::Idle)
+                (outcome().result(ResponderResult::ReplyTxIds(tagged_ids.decode()?)), State::Idle)
             }
-            (State::Txs, Message::ReplyTxs(txs)) => (outcome().result(ResponderResult::ReplyTxs(txs)), State::Idle),
+            (State::Txs, Message::ReplyTxs(txs)) => {
+                (outcome().result(ResponderResult::ReplyTxs(txs.decode()?)), State::Idle)
+            }
             (State::TxIdsBlocking, Message::Done) => (outcome().result(ResponderResult::Done).want_next(), State::Init),
             (this, input) => anyhow::bail!("invalid state: {:?} <- {:?}", this, input),
         })
@@ -246,7 +248,7 @@ impl ProtocolState<Responder> for State {
                 }
             },
             (State::Idle, ResponderAction::SendRequestTxs(tx_ids)) => {
-                (outcome().send(Message::RequestTxs(tx_ids)).want_next(), State::Txs)
+                (outcome().send(Message::RequestTxs(Encoded::indefinite(&tx_ids))).want_next(), State::Txs)
             }
             (_, ResponderAction::Error(e)) => (outcome().terminate_with(e), State::Done),
             (this, input) => anyhow::bail!("invalid state: {:?} <- {:?}", this, input),
@@ -943,7 +945,7 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    use amaru_kernel::{EraHistory, EraName, NonEmptyBytes, to_cbor};
+    use amaru_kernel::{EraHistory, EraName, NonEmptyBytes, cbor, from_cbor_no_leftovers, to_cbor};
     use amaru_mempool::strategies::InMemoryMempool;
     use amaru_ouroboros::ResourceMempool;
     use amaru_ouroboros_traits::{
@@ -1151,12 +1153,12 @@ mod tests {
         let txs = create_transactions(4);
         let era = test_era();
         let body: u64 = txs.iter().map(|tx| tx.size_bytes() as u64).sum();
-        let reply_txs = Message::ReplyTxs(txs.to_vec());
+        let reply_txs = Message::ReplyTxs(Encoded::indefinite(&txs));
         assert!(to_cbor(&reply_txs).len() as u64 <= reply_txs_wire_bytes(txs.len(), body));
 
-        let reply_ids = Message::ReplyTxIds(
-            txs.iter().map(|tx| (MempoolTransactionId { era, id: tx.tx_id() }, tx.size_bytes() as u32)).collect(),
-        );
+        let ids: Vec<_> =
+            txs.iter().map(|tx| (MempoolTransactionId { era, id: tx.tx_id() }, tx.size_bytes() as u32)).collect();
+        let reply_ids = Message::ReplyTxIds(Encoded::indefinite(&ids));
         assert!(to_cbor(&reply_ids).len() <= reply_tx_ids_max_bytes(txs.len()));
     }
 
@@ -1430,15 +1432,16 @@ mod tests {
 
     fn reply_tx_ids_msg(txs: &[MempoolTransaction], ids: &[usize]) -> Message {
         let era = test_era();
-        Message::ReplyTxIds(
-            ids.iter()
-                .map(|&i| (MempoolTransactionId { era, id: txs[i].tx_id() }, txs[i].size_bytes() as u32))
-                .collect(),
-        )
+        let ids: Vec<_> = ids
+            .iter()
+            .map(|&i| (MempoolTransactionId { era, id: txs[i].tx_id() }, txs[i].size_bytes() as u32))
+            .collect();
+        Message::ReplyTxIds(Encoded::indefinite(&ids))
     }
 
     fn reply_txs_msg(txs: &[MempoolTransaction], ids: &[usize]) -> Message {
-        Message::ReplyTxs(ids.iter().map(|&i| txs[i].clone()).collect())
+        let txs: Vec<_> = ids.iter().map(|&i| txs[i].clone()).collect();
+        Message::ReplyTxs(Encoded::indefinite(&txs))
     }
 
     fn pump_without_advancing(h: &mut TimeoutHarness) -> Blocked {
@@ -1685,6 +1688,17 @@ mod tests {
     }
 
     #[test]
+    fn an_out_of_state_message_is_refused_before_its_list_is_decoded() {
+        let network = |state: State| {
+            let reply_txs: Message = from_cbor_no_leftovers(&[0x82, 0x03, 0x00]).unwrap();
+            ProtocolState::<Responder>::network(&state, reply_txs).unwrap_err()
+        };
+
+        assert!(network(State::TxIdsBlocking).to_string().starts_with("invalid state"));
+        assert!(network(State::Txs).is::<cbor::decode::Error>());
+    }
+
+    #[test]
     fn test_responder_protocol() {
         crate::tx_submission::spec::<Responder>().check(State::Init, |msg| match msg {
             Message::RequestTxIdsBlocking(ack, req) => {
@@ -1693,7 +1707,7 @@ mod tests {
             Message::RequestTxIdsNonBlocking(ack, req) => {
                 Some(ResponderAction::SendRequestTxIds { ack: *ack, req: *req, blocking: Blocking::No })
             }
-            Message::RequestTxs(txs) => Some(ResponderAction::SendRequestTxs(txs.clone())),
+            Message::RequestTxs(txs) => Some(ResponderAction::SendRequestTxs(txs.decode().unwrap())),
             Message::ReplyTxs(_) | Message::ReplyTxIds(_) | Message::Init | Message::Done => None,
         });
     }
