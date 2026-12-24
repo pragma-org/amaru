@@ -14,9 +14,8 @@
 
 //! Block-producer credentials and offline transaction signing keys.
 //!
-//! Keys are raw bytes and operational certificates are binary CBOR. Legacy cardano-cli
-//! text envelopes are also accepted. The certificate includes the cold verification key;
-//! the cold signing key stays offline.
+//! Keys and operational certificates use cardano-cli JSON text envelopes.
+//! The certificate includes the cold verification key. The cold signing key stays offline.
 
 use std::{fmt, path::Path, sync::Mutex};
 
@@ -30,13 +29,11 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::{
-    envelope::{HasEnvelope, ReadEnvelopeError, read_cbor_or_envelope, read_key_file},
+    envelope::{self, HasEnvelope, OPERATIONAL_CERTIFICATE, ReadEnvelopeError},
     kes,
     praos::header::AssertOperationalCertificateError,
     vrf,
 };
-
-const OPERATIONAL_CERTIFICATE_ENVELOPE: &str = "NodeOperationalCertificate";
 
 /// An Ed25519 payment signing key for authorizing spending funds. Its seed is wiped on drop.
 pub struct PaymentSigningKey(ed25519::SigningKey);
@@ -72,13 +69,11 @@ impl StakeSigningKey {
 pub struct TransactionSigningKey(ColdSigningKey);
 
 impl TransactionSigningKey {
-    /// Load a raw 32-byte Ed25519 signing seed or a cardano-cli text envelope.
+    /// Load an Ed25519 signing key from a cardano-cli text envelope.
     ///
     /// Payment, stake, and pool cold signing keys are supported. Extended and Byron keys are not.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, ReadEnvelopeError> {
-        read_key_file::<32, _, _, ReadEnvelopeError>(path.as_ref(), &mut (), |seed| {
-            Ok(Self(ColdSigningKey(ed25519::SigningKey::from_bytes(seed))))
-        })
+        envelope::read_envelope(path, &mut ())
     }
 
     /// Sign the hash of the original transaction body.
@@ -92,7 +87,7 @@ impl TransactionSigningKey {
 
 impl HasEnvelope for TransactionSigningKey {
     const ACCEPTED_TYPES: &'static [&'static str] =
-        &["PaymentSigningKeyShelley_ed25519", "StakeSigningKeyShelley_ed25519", "StakePoolSigningKey_ed25519"];
+        &[envelope::PAYMENT_SIGNING_KEY.name, envelope::STAKE_SIGNING_KEY.name, envelope::COLD_SIGNING_KEY.name];
 }
 
 impl<'d, C> cbor::Decode<'d, C> for TransactionSigningKey {
@@ -289,7 +284,7 @@ struct OperationalCertificateFile {
 }
 
 impl HasEnvelope for OperationalCertificateFile {
-    const ACCEPTED_TYPES: &'static [&'static str] = &[OPERATIONAL_CERTIFICATE_ENVELOPE];
+    const ACCEPTED_TYPES: &'static [&'static str] = &[OPERATIONAL_CERTIFICATE];
 }
 
 impl<'d, C: cbor::HasProtocolVersion> cbor::Decode<'d, C> for OperationalCertificateFile {
@@ -311,14 +306,14 @@ impl<'d, C: cbor::HasProtocolVersion> cbor::Decode<'d, C> for OperationalCertifi
     }
 }
 
-/// Load an operational certificate and its cold verification key from binary CBOR or a legacy
-/// cardano-cli text envelope, decoding under the rules of `protocol_version`.
+/// Load an operational certificate and its cold verification key from a cardano-cli
+/// text envelope, decoding under the rules of `protocol_version`.
 pub fn load_operational_certificate(
     path: impl AsRef<Path>,
     protocol_version: ProtocolVersion,
 ) -> Result<(OperationalCert, VerificationKey), ReadEnvelopeError> {
     let mut ctx = protocol_version;
-    let file: OperationalCertificateFile = read_cbor_or_envelope(path, &mut ctx)?;
+    let file: OperationalCertificateFile = envelope::read_envelope(path, &mut ctx)?;
     Ok((file.certificate, file.cold))
 }
 
@@ -399,24 +394,34 @@ impl ColdSigningKey {
     }
 }
 
-/// Load a raw VRF signing seed or a legacy cardano-cli text envelope.
+/// Load a VRF signing key from a cardano-cli text envelope.
 pub fn load_vrf_signing_key(path: impl AsRef<Path>) -> Result<vrf::SecretKey, ReadEnvelopeError> {
-    read_key_file::<{ vrf::SecretKey::SIZE }, _, _, _>(path.as_ref(), &mut (), |seed| Ok(vrf::SecretKey::from(seed)))
+    envelope::read_envelope(path, &mut ())
+}
+
+/// cardano-cli stores the verification key immediately after the VRF seed.
+pub fn encode_vrf_signing_key(secret: &vrf::SecretKey) -> std::io::Result<Zeroizing<Vec<u8>>> {
+    let mut bytes = Zeroizing::new([0u8; vrf::SecretKey::SIZE + vrf::PublicKey::SIZE]);
+    bytes[..vrf::SecretKey::SIZE].copy_from_slice(secret.as_bytes());
+    bytes[vrf::SecretKey::SIZE..].copy_from_slice(vrf::PublicKey::from(secret).as_ref());
+    envelope::VRF_SIGNING_KEY.encode(&bytes[..])
 }
 
 impl HasEnvelope for vrf::SecretKey {
-    const ACCEPTED_TYPES: &'static [&'static str] = &["VrfSigningKey_PraosVRF"];
+    const ACCEPTED_TYPES: &'static [&'static str] = &[envelope::VRF_SIGNING_KEY.name];
 }
 
-/// Load a raw 32-byte cold signing seed or a legacy cardano-cli text envelope.
+impl HasEnvelope for vrf::PublicKey {
+    const ACCEPTED_TYPES: &'static [&'static str] = &[envelope::VRF_VERIFICATION_KEY.name];
+}
+
+/// Load a cold signing key from a cardano-cli text envelope.
 pub fn load_cold_signing_key(path: impl AsRef<Path>) -> Result<ColdSigningKey, ReadEnvelopeError> {
-    read_key_file::<32, _, _, ReadEnvelopeError>(path.as_ref(), &mut (), |seed| {
-        Ok(ColdSigningKey(ed25519::SigningKey::from_bytes(seed)))
-    })
+    envelope::read_envelope(path, &mut ())
 }
 
 impl HasEnvelope for ColdSigningKey {
-    const ACCEPTED_TYPES: &'static [&'static str] = &["StakePoolSigningKey_ed25519"];
+    const ACCEPTED_TYPES: &'static [&'static str] = &[envelope::COLD_SIGNING_KEY.name];
 }
 
 impl<'d, C> cbor::Decode<'d, C> for ColdSigningKey {
@@ -442,7 +447,7 @@ impl ColdVerificationKeyFile {
 }
 
 impl HasEnvelope for ColdVerificationKeyFile {
-    const ACCEPTED_TYPES: &'static [&'static str] = &["StakePoolVerificationKey_ed25519"];
+    const ACCEPTED_TYPES: &'static [&'static str] = &[envelope::COLD_VERIFICATION_KEY.name];
 }
 
 impl<'d, C: cbor::HasProtocolVersion> cbor::Decode<'d, C> for ColdVerificationKeyFile {
@@ -451,7 +456,7 @@ impl<'d, C: cbor::HasProtocolVersion> cbor::Decode<'d, C> for ColdVerificationKe
     }
 }
 
-/// Load a raw 32-byte stake pool cold verification key or a legacy cardano-cli text envelope,
+/// Load a stake pool cold verification key from a cardano-cli text envelope,
 /// decoding the CBOR payload under the rules of `protocol_version`.
 ///
 /// Envelopes must have type `StakePoolVerificationKey_ed25519`. The key bytes are returned as a
@@ -461,10 +466,8 @@ pub fn load_cold_verification_key(
     protocol_version: ProtocolVersion,
 ) -> Result<VerificationKey, ReadEnvelopeError> {
     let mut ctx = protocol_version;
-    read_key_file::<32, _, _, ReadEnvelopeError>(path.as_ref(), &mut ctx, |raw| {
-        ColdVerificationKeyFile::new(VerificationKey::from(*raw)).map_err(ReadEnvelopeError::from)
-    })
-    .map(|key| key.0)
+    let key: ColdVerificationKeyFile = envelope::read_envelope(path, &mut ctx)?;
+    Ok(key.0)
 }
 
 #[cfg(test)]
@@ -489,18 +492,14 @@ mod tests {
         format!(r#"{{"type":"{type}","description":"","cborHex":"{cbor_hex}"}}"#)
     }
 
-    #[test_case(None; "raw seed")]
-    #[test_case(Some("PaymentSigningKeyShelley_ed25519"); "payment envelope")]
-    #[test_case(Some("StakeSigningKeyShelley_ed25519"); "stake envelope")]
-    #[test_case(Some("StakePoolSigningKey_ed25519"); "pool envelope")]
-    fn transaction_signing_key_produces_valid_witness(envelope_type: Option<&str>) {
+    #[test_case("PaymentSigningKeyShelley_ed25519"; "payment envelope")]
+    #[test_case("StakeSigningKeyShelley_ed25519"; "stake envelope")]
+    #[test_case("StakePoolSigningKey_ed25519"; "pool envelope")]
+    fn transaction_signing_key_produces_valid_witness(envelope_type: &str) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("transaction.skey");
         let seed = [42u8; 32];
-        match envelope_type {
-            Some(kind) => fs::write(&path, envelope(kind, &format!("5820{}", hex::encode(seed)))).unwrap(),
-            None => fs::write(&path, seed).unwrap(),
-        }
+        fs::write(&path, envelope(envelope_type, &format!("5820{}", hex::encode(seed)))).unwrap();
         let key = TransactionSigningKey::from_file(&path).unwrap();
         let transaction_id = TransactionId::new(Hash::new([7u8; 32]));
         let witness = key.witness(transaction_id);
@@ -509,7 +508,7 @@ mod tests {
         expected
             .verify_strict(transaction_id.as_slice(), &ed25519::Signature::from_bytes(witness.signature.as_array()))
             .unwrap();
-        if matches!(envelope_type, Some("PaymentSigningKeyShelley_ed25519" | "StakeSigningKeyShelley_ed25519")) {
+        if envelope_type != "StakePoolSigningKey_ed25519" {
             assert!(matches!(load_cold_signing_key(&path), Err(ReadEnvelopeError::UnexpectedType { .. })));
         }
     }
@@ -589,7 +588,7 @@ mod tests {
         fs::write(&vrf_path, vrf_signing_envelope(&[7u8; 32])).unwrap();
         fs::write(
             &cert_path,
-            envelope(OPERATIONAL_CERTIFICATE_ENVELOPE, &certificate_cbor(&issued.certificate, &issued.cold_vk)),
+            envelope(OPERATIONAL_CERTIFICATE, &certificate_cbor(&issued.certificate, &issued.cold_vk)),
         )
         .unwrap();
         (kes_path, vrf_path, cert_path)
@@ -768,7 +767,7 @@ mod tests {
         let err = load_operational_certificate(&path, PROTOCOL_VERSION_12).unwrap_err();
         assert!(matches!(err, ReadEnvelopeError::UnexpectedType { .. }), "{err}");
 
-        let truncated = envelope(OPERATIONAL_CERTIFICATE_ENVELOPE, "8200");
+        let truncated = envelope(OPERATIONAL_CERTIFICATE, "8200");
         fs::write(&path, truncated).unwrap();
         let err = load_operational_certificate(&path, PROTOCOL_VERSION_12).unwrap_err();
         assert!(matches!(err, ReadEnvelopeError::Cbor(_)), "{err}");

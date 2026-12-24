@@ -12,22 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{io::Write, path::PathBuf};
+use std::path::PathBuf;
 
 use amaru::lifecycle::{Runnable, RuntimeKind};
-use amaru_ouroboros::kes::SecretKey;
+use amaru_ouroboros::{envelope, kes::SecretKey};
 use anyhow::Context;
 
 use super::super::write_key_pair;
 
-/// Generate a KES key pair.
+/// Generate a KES key pair as cardano-cli JSON text envelopes.
 #[derive(Debug, clap::Args)]
 pub struct CreateArgs {
-    /// Destination for the raw binary KES signing key.
+    /// Destination for the KES signing key.
     #[arg(long, value_name = amaru::value_names::FILEPATH)]
     signing_key: PathBuf,
 
-    /// Destination for the raw binary KES verification key. Not generated if unspecified.
+    /// Destination for the KES verification key. Not generated if unspecified.
     #[arg(long, value_name = amaru::value_names::FILEPATH)]
     verification_key: Option<PathBuf>,
 }
@@ -44,8 +44,8 @@ impl CreateArgs {
         write_key_pair(
             &signing_key,
             verification_key.as_deref(),
-            |file| secret.write_raw(file),
-            |file| file.write_all(public.as_ref()),
+            &secret.to_envelope()?,
+            &envelope::KES_VERIFICATION_KEY.encode(public.as_ref())?,
         )
     }
 }
@@ -54,8 +54,11 @@ impl CreateArgs {
 mod tests {
     use std::{fs, path::Path};
 
-    use amaru_kernel::KesEvolution;
-    use amaru_ouroboros::kes::{PublicKey, SecretKey};
+    use amaru_kernel::{KesEvolution, protocol_version};
+    use amaru_ouroboros::{
+        envelope::read_envelope,
+        kes::{PublicKey, SecretKey},
+    };
     use tempfile::TempDir;
     use test_case::test_case;
 
@@ -72,8 +75,8 @@ mod tests {
         super::CreateArgs::run(args(directory.path())).unwrap();
         let mut secret = SecretKey::from_file(directory.path().join("kes.skey")).unwrap();
         assert_eq!(secret.period(), KesEvolution::from(0));
-        let verification = fs::read(directory.path().join("kes.vkey")).unwrap();
-        let public = PublicKey::try_from(verification.as_slice()).unwrap();
+        let mut ctx = protocol_version::DEFAULT;
+        let public: PublicKey = read_envelope(directory.path().join("kes.vkey"), &mut ctx).unwrap();
         let message = b"header body";
         for period in [0, 63] {
             let period = KesEvolution::from(period);

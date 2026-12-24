@@ -12,13 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{io, path::Path};
+use std::path::Path;
 
 use amaru::lifecycle::Runnable;
+use amaru_ouroboros::envelope::KeyEnvelope;
 use anyhow::ensure;
 use tempfile::NamedTempFile;
 
-use super::files::{ensure_absent, prepare_file, prepare_key, publish_new, sync_parent};
+use super::files::{ensure_absent, prepare_file, publish_new, sync_parent};
 
 pub mod cert;
 pub mod cold;
@@ -66,20 +67,24 @@ impl PoolCommand {
     }
 }
 
-/// Write raw key files without replacing existing destinations.
+fn prepare_key<'a>(path: &'a Path, kind: KeyEnvelope, bytes: &[u8]) -> anyhow::Result<(&'a Path, NamedTempFile)> {
+    Ok((path, prepare_file(path, &kind.encode(bytes)?)?))
+}
+
+/// Write key envelopes without replacing existing destinations.
 fn write_key_pair(
     signing_key: &Path,
     verification_key: Option<&Path>,
-    write_signing: impl FnOnce(&mut NamedTempFile) -> io::Result<()>,
-    write_verification: impl FnOnce(&mut NamedTempFile) -> io::Result<()>,
+    signing_envelope: &[u8],
+    verification_envelope: &[u8],
 ) -> anyhow::Result<()> {
     if let Some(verification_key) = verification_key {
         ensure!(signing_key != verification_key, "key paths must differ");
     }
 
     [Some(signing_key), verification_key].into_iter().flatten().try_for_each(ensure_absent)?;
-    let signing = prepare_key(write_signing, signing_key)?;
+    let signing = prepare_file(signing_key, signing_envelope)?;
     let verification =
-        verification_key.map(|path| prepare_key(write_verification, path).map(|file| (path, file))).transpose()?;
+        verification_key.map(|path| prepare_file(path, verification_envelope).map(|file| (path, file))).transpose()?;
     publish_new(verification.into_iter().chain([(signing_key, signing)]))
 }

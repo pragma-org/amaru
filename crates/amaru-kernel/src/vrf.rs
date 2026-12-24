@@ -16,7 +16,7 @@
 //!
 //! <https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-vrf-03>
 
-use std::{array::TryFromSliceError, fmt, io, ops::Deref};
+use std::{array::TryFromSliceError, fmt, ops::Deref};
 
 use thiserror::Error;
 use vrf_dalek::{
@@ -48,9 +48,9 @@ impl SecretKey {
         Ok((secret, public))
     }
 
-    /// Write the raw 32-byte signing seed, without an envelope or verification key.
-    pub fn write_raw(&self, mut writer: impl io::Write) -> io::Result<()> {
-        writer.write_all(self.0.as_bytes())
+    /// Borrow the signing seed.
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
     }
 
     /// Raw signing seed.
