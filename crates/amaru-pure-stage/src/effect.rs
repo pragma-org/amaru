@@ -38,8 +38,10 @@ use crate::{
     serde::{NoDebug, SendDataValue, never, to_cbor},
     simulation::Transition,
     time::Clock,
+    timeouts::TimeoutKey,
     trace_buffer::TraceBuffer,
     types::Void,
+    typestate::{DynamicTimeout, StateTimeout},
 };
 
 /// A handle for performing effects on the current stage.
@@ -439,6 +441,7 @@ impl<M> Effects<M> {
 
     /// Arm a protocol timeout on the default slot (0).
     ///
+    /// This is the dynamic timeout: the duration is supplied here.
     /// Replaces any timeout previously armed on that slot. The message is delivered to this
     /// stage on the priority path after `delay` unless [`clear_timeout`](Self::clear_timeout)
     /// runs first. The stage does not store a [`ScheduleId`].
@@ -469,19 +472,71 @@ impl<M> Effects<M> {
     where
         M: SendData,
     {
-        airlock_effect(&self.effect, StageEffect::SetTimeout { slot, delay, msg: Box::new(msg) }, |eff| match eff {
-            Some(StageResponse::Unit) => Some(()),
-            _ => None,
+        airlock_effect(&self.effect, StageEffect::SetTimeout { slot, delay, msg: Box::new(msg), name: None }, |eff| {
+            match eff {
+                Some(StageResponse::Unit) => Some(()),
+                _ => None,
+            }
         })
+    }
+
+    /// Arm the static timeout `N` for [`StateTimeout::TIMEOUT`](crate::typestate::StateTimeout::TIMEOUT).
+    ///
+    /// The first use of a timeout type on this stage allocates a slot after the unnamed slot 0.
+    /// Later uses of the same type reuse that slot. The type, not the caller, owns the slot.
+    /// Traces record [`type_name`] of `N`.
+    pub fn set_named_timeout<N: StateTimeout>(&self, msg: M) -> BoxFuture<'static, ()>
+    where
+        M: SendData,
+    {
+        self.set_named_timeout_after::<N>(N::TIMEOUT, msg)
+    }
+
+    /// Arm the dynamic timeout `N` for `delay`, replacing any previous timeout of that type.
+    ///
+    /// The first use of a timeout type on this stage allocates a slot after the unnamed slot 0.
+    /// Later uses of the same type reuse that slot. The type, not the caller, owns the slot.
+    /// Traces record [`type_name`] of `N`.
+    pub fn set_dynamic_timeout<N: DynamicTimeout>(&self, delay: Duration, msg: M) -> BoxFuture<'static, ()>
+    where
+        M: SendData,
+    {
+        self.set_named_timeout_after::<N>(delay, msg)
+    }
+
+    fn set_named_timeout_after<N: Any>(&self, delay: Duration, msg: M) -> BoxFuture<'static, ()>
+    where
+        M: SendData,
+    {
+        airlock_effect(
+            &self.effect,
+            StageEffect::SetTimeout { slot: 0, delay, msg: Box::new(msg), name: Some(TimeoutKey::of::<N>()) },
+            |eff| match eff {
+                Some(StageResponse::Unit) => Some(()),
+                _ => None,
+            },
+        )
     }
 
     /// Cancel the timeout on `slot`, if any.
     ///
     /// No-op if none is armed or it already fired.
     pub fn clear_timeout_at(&self, slot: u64) -> BoxFuture<'static, ()> {
-        airlock_effect(&self.effect, StageEffect::ClearTimeout { slot }, |eff| match eff {
+        airlock_effect(&self.effect, StageEffect::ClearTimeout { slot, name: None }, |eff| match eff {
             Some(StageResponse::Unit) => Some(()),
             _ => None,
+        })
+    }
+
+    /// Cancel the timeout identified by `N`, if it is armed.
+    ///
+    /// No-op if that type has never been armed on this stage, or its timeout already fired.
+    pub fn clear_named_timeout<N: Any>(&self) -> BoxFuture<'static, ()> {
+        airlock_effect(&self.effect, StageEffect::ClearTimeout { slot: 0, name: Some(TimeoutKey::of::<N>()) }, |eff| {
+            match eff {
+                Some(StageResponse::Unit) => Some(()),
+                _ => None,
+            }
         })
     }
 
@@ -968,9 +1023,13 @@ pub enum StageEffect<T> {
         slot: u64,
         delay: Duration,
         msg: T,
+        /// `Some` for a named timeout. The runtime allocates that type's slot.
+        name: Option<TimeoutKey>,
     },
     ClearTimeout {
         slot: u64,
+        /// `Some` for a named timeout. Clearing an unregistered type is a no-op.
+        name: Option<TimeoutKey>,
     },
     External(Box<dyn ExternalEffect>),
     /// Like [`Self::External`], but the airlock is acked with `()` and `run()`’s value is later
@@ -1087,13 +1146,14 @@ impl StageEffect<Box<dyn SendData>> {
             StageEffect::CancelSchedule(id) => {
                 (StageEffect::CancelSchedule(id), Effect::CancelSchedule { at_stage: at_name, id })
             }
-            StageEffect::SetTimeout { slot, delay, msg } => (
-                StageEffect::SetTimeout { slot, delay, msg: () },
-                Effect::SetTimeout { at_stage: at_name, slot, delay, msg },
+            StageEffect::SetTimeout { slot, delay, msg, name } => (
+                StageEffect::SetTimeout { slot, delay, msg: (), name },
+                Effect::SetTimeout { at_stage: at_name, slot, delay, msg, name: name.map(|key| key.label.to_string()) },
             ),
-            StageEffect::ClearTimeout { slot } => {
-                (StageEffect::ClearTimeout { slot }, Effect::ClearTimeout { at_stage: at_name, slot })
-            }
+            StageEffect::ClearTimeout { slot, name } => (
+                StageEffect::ClearTimeout { slot, name },
+                Effect::ClearTimeout { at_stage: at_name, slot, name: name.map(|key| key.label.to_string()) },
+            ),
             StageEffect::External(effect) => {
                 (StageEffect::External(Box::new(())), Effect::External { at_stage: at_name, effect })
             }
@@ -1160,10 +1220,14 @@ pub enum Effect {
         delay: Duration,
         #[serde(with = "crate::serde::serialize_send_data")]
         msg: Box<dyn SendData>,
+        #[serde(default)]
+        name: Option<String>,
     },
     ClearTimeout {
         at_stage: Name,
         slot: u64,
+        #[serde(default)]
+        name: Option<String>,
     },
     External {
         at_stage: Name,
@@ -1241,17 +1305,19 @@ impl Effect {
                 "at_stage": at_stage,
                 "id": format!("{:?}", id),
             }),
-            Effect::SetTimeout { at_stage, slot, delay, msg } => serde_json::json!({
+            Effect::SetTimeout { at_stage, slot, delay, msg, name } => serde_json::json!({
                 "type": "set_timeout",
                 "at_stage": at_stage,
                 "slot": slot,
+                "name": name,
                 "delay": delay.as_millis(),
                 "msg": format!("{msg}"),
             }),
-            Effect::ClearTimeout { at_stage, slot } => serde_json::json!({
+            Effect::ClearTimeout { at_stage, slot, name } => serde_json::json!({
                 "type": "clear_timeout",
                 "at_stage": at_stage,
                 "slot": slot,
+                "name": name,
             }),
             Effect::External { at_stage, effect } => {
                 let effect_type = effect
@@ -1319,11 +1385,19 @@ impl Display for Effect {
             Effect::CancelSchedule { at_stage, id } => {
                 write!(f, "cancel_schedule {at_stage} {id}")
             }
-            Effect::SetTimeout { at_stage, slot, delay, msg } => {
-                write!(f, "set_timeout {at_stage} slot {slot} {delay:?}: {msg}")
+            Effect::SetTimeout { at_stage, slot, delay, msg, name } => {
+                if let Some(name) = name {
+                    write!(f, "set_timeout {at_stage} {name} {delay:?}: {msg}")
+                } else {
+                    write!(f, "set_timeout {at_stage} slot {slot} {delay:?}: {msg}")
+                }
             }
-            Effect::ClearTimeout { at_stage, slot } => {
-                write!(f, "clear_timeout {at_stage} slot {slot}")
+            Effect::ClearTimeout { at_stage, slot, name } => {
+                if let Some(name) = name {
+                    write!(f, "clear_timeout {at_stage} {name}")
+                } else {
+                    write!(f, "clear_timeout {at_stage} slot {slot}")
+                }
             }
             Effect::External { at_stage, effect } => {
                 write!(f, "external {at_stage}: {effect}",)
@@ -1481,18 +1555,25 @@ impl PartialEq for Effect {
                 }
                 _ => false,
             },
-            Effect::SetTimeout { at_stage, slot, delay, msg } => match other {
+            Effect::SetTimeout { at_stage, slot, delay, msg, name } => match other {
                 Effect::SetTimeout {
                     at_stage: other_at_stage,
                     slot: other_slot,
                     delay: other_delay,
                     msg: other_msg,
-                } => at_stage == other_at_stage && slot == other_slot && delay == other_delay && msg == other_msg,
+                    name: other_name,
+                } => {
+                    at_stage == other_at_stage
+                        && slot == other_slot
+                        && delay == other_delay
+                        && msg == other_msg
+                        && name == other_name
+                }
                 _ => false,
             },
-            Effect::ClearTimeout { at_stage, slot } => match other {
-                Effect::ClearTimeout { at_stage: other_at_stage, slot: other_slot } => {
-                    at_stage == other_at_stage && slot == other_slot
+            Effect::ClearTimeout { at_stage, slot, name } => match other {
+                Effect::ClearTimeout { at_stage: other_at_stage, slot: other_slot, name: other_name } => {
+                    at_stage == other_at_stage && slot == other_slot && name == other_name
                 }
                 _ => false,
             },

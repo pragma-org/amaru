@@ -368,10 +368,12 @@ enum EffectRef<'a> {
         slot: u64,
         delay: Duration,
         msg: &'a dyn SendData,
+        name: Option<&'static str>,
     },
     ClearTimeout {
         at_stage: &'a Name,
         slot: u64,
+        name: Option<&'static str>,
     },
     External {
         at_stage: &'a Name,
@@ -408,10 +410,16 @@ impl<'a> EffectRef<'a> {
             StageEffect::Wait(duration) => EffectRef::Wait { at_stage, duration: *duration },
             StageEffect::Schedule(msg, id) => EffectRef::Schedule { at_stage, msg: &**msg, id: *id },
             StageEffect::CancelSchedule(id) => EffectRef::CancelSchedule { at_stage, id: *id },
-            StageEffect::SetTimeout { slot, delay, msg } => {
-                EffectRef::SetTimeout { at_stage, slot: *slot, delay: *delay, msg: &**msg }
+            StageEffect::SetTimeout { slot, delay, msg, name } => EffectRef::SetTimeout {
+                at_stage,
+                slot: *slot,
+                delay: *delay,
+                msg: &**msg,
+                name: name.map(|key| key.label),
+            },
+            StageEffect::ClearTimeout { slot, name } => {
+                EffectRef::ClearTimeout { at_stage, slot: *slot, name: name.map(|key| key.label) }
             }
-            StageEffect::ClearTimeout { slot } => EffectRef::ClearTimeout { at_stage, slot: *slot },
             StageEffect::External(effect) => EffectRef::External { at_stage, effect: &**effect },
             StageEffect::Detach(effect, _) => EffectRef::Detach { at_stage, effect: &**effect },
             StageEffect::Terminate => EffectRef::Terminate { at_stage },

@@ -17,7 +17,10 @@ use std::{collections::BTreeSet, fmt, sync::Arc, time::Duration};
 use amaru_kernel::{EraHistory, NetworkMagic, Peer, Point};
 use amaru_observability::{CarriedHeader, Instrument, TraceContext, debug_span, error, info, warn};
 use amaru_ouroboros::{ConnectionId, MempoolMsg, TxOrigin};
-use amaru_pure_stage::{DeserializerGuards, Effects, StageRef, Void, register_data_deserializer};
+use amaru_pure_stage::{
+    DeserializerGuards, Effects, StageRef, Void, register_data_deserializer,
+    typestate::{DynamicTimeout, StateTimeout},
+};
 
 use crate::{
     blockfetch::{self, BlockFetchMessage, Blocks, register_blockfetch_initiator, register_blockfetch_responder},
@@ -44,8 +47,13 @@ use crate::{
     tx_submission,
 };
 
-const STOP_TIMEOUT_SLOT: u64 = 1;
-const INBOUND_IDLE_SLOT: u64 = 2;
+struct StopTimeout;
+impl DynamicTimeout for StopTimeout {}
+
+struct InboundIdleTimeout;
+impl StateTimeout for InboundIdleTimeout {
+    const TIMEOUT: Duration = INBOUND_IDLE_TIMEOUT;
+}
 /// The establish write is in-memory. This bound only covers a stalled performance queue.
 const HANDSHAKE_RECORD_TIMEOUT: Duration = Duration::from_secs(10);
 /// Inbound bearer with no running responder mini-protocol.
@@ -559,9 +567,9 @@ async fn sync_inbound_idle<MempoolState>(
 ) {
     let quiescent = params.role == Role::Responder && !outbound_in_use(s) && !remote_protocols_open(params, eff).await;
     if quiescent {
-        eff.set_timeout_at(INBOUND_IDLE_SLOT, INBOUND_IDLE_TIMEOUT, ConnectionMessage::InboundIdle).await;
+        eff.set_named_timeout::<InboundIdleTimeout>(ConnectionMessage::InboundIdle).await;
     } else {
-        eff.clear_timeout_at(INBOUND_IDLE_SLOT).await;
+        eff.clear_named_timeout::<InboundIdleTimeout>().await;
     }
 }
 
@@ -745,7 +753,7 @@ async fn begin_stop<MempoolState>(
 
     let timeout =
         if drop_diffusion { params.config.diffusion_stop_timeout } else { params.config.maintenance_stop_timeout };
-    eff.set_timeout_at(STOP_TIMEOUT_SLOT, timeout, ConnectionMessage::StopTimeout).await;
+    eff.set_dynamic_timeout::<StopTimeout>(timeout, ConnectionMessage::StopTimeout).await;
     s
 }
 
@@ -820,7 +828,7 @@ where
     }
 
     if s.stopping.is_empty() {
-        eff.clear_timeout_at(STOP_TIMEOUT_SLOT).await;
+        eff.clear_named_timeout::<StopTimeout>().await;
         s.actual_use = s.desired_use;
         notify_local_use(&s, params, eff).await;
         if s.desired_use > MiniProtocolUse::None && (params.role == Role::Initiator || s.duplex) {

@@ -58,13 +58,11 @@ pub use serde::{
     DeserializerGuard, DeserializerGuards, serialize_external_effect::register_effect_deserializer,
     serialize_send_data::register_data_deserializer,
 };
-pub use session::{
-    Agency, Cfsm, Direction, Label, ProjectError, ProjectionConfig, SessionSpec, TimeoutError, Vertex, assert_projects,
-    assert_wire_inputs_cover_receives, check_timeouts, project,
-};
+pub use session::{Agency, Cfsm, CfsmState, Direction, Label, SessionSpec, Vertex};
 pub use stage_ref::{StageBuildRef, StageRef};
 pub use stagegraph::{ScheduleId, StageGraph, StageGraphRunning, stage_name};
 pub use time::{Clock, EPOCH, Instant};
+pub use timeouts::TimeoutKey;
 pub use trace_buffer::TerminationReason;
 pub use trace_match::{
     Detached, MatchSrc, TraceMatch, assert_effect_match, assert_trace_contains, assert_trace_does_not_contain,

@@ -17,19 +17,18 @@
 //! Each case declares a typestate, projects it, and either matches a session
 //! spec or panics with a specific message.
 
-use super::{CommunicationProjection, Graph, project_communication};
+use super::{CommunicationProjection, project_communication};
 use crate::{Cfsm, Direction, Label, SessionSpec, session::Agency, typestate::TypeGraph};
 
 fn project<const W: usize, const T: usize>(
     types: &TypeGraph,
     wire: [&dyn crate::typestate::MessageLabel; W],
     targets: [&dyn crate::typestate::RoleTagApi; T],
-) -> Graph {
+) -> Cfsm {
     project_communication(types, &CommunicationProjection::new(wire, targets))
 }
 
-fn check(graph: Graph, spec: Cfsm) {
-    graph.assert_contiguous();
+fn check(graph: Cfsm, spec: Cfsm) {
     graph.assert_structurally_eq(&spec);
 }
 
@@ -42,7 +41,8 @@ fn terminal(name: &'static str) -> Cfsm {
 /// `session_spec!` gives each state one agency. Flip listed messages to receives
 /// when the projected graph both sends and receives on the same state.
 fn with_receives(mut spec: Cfsm, messages: &[&'static str]) -> Cfsm {
-    for edges in spec.transitions.values_mut() {
+    for state in spec.states.values_mut() {
+        let edges = &mut state.transitions;
         let flips: Vec<_> = edges
             .iter()
             .filter(|(label, _)| label.direction == Direction::Send && messages.contains(&label.message))
@@ -1295,6 +1295,90 @@ mod tau_group_union {
     }
 }
 
+mod named_timeout {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::typestate::{StateTimeout, prelude::*};
+
+    define_role_tag!(Peer);
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Go;
+    define_messages! {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Message { Ping, Pong }
+    }
+    struct RecvTimeout;
+    impl StateTimeout for RecvTimeout {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+    }
+    const RECV: Duration = Duration::from_secs(5);
+    make_states!(Live { Idle; Busy, Done });
+    on_receive!(Idle as IdleIn { Go => { Send<Peer, Ping>, SetTimeout<RecvTimeout> => Busy } });
+    on_receive!(Busy as BusyIn {
+        Ping => { SetTimeout<RecvTimeout> => Busy }
+        Pong => { ClearTimeout<RecvTimeout> => Done }
+    });
+    on_receive!(Done as DoneIn {});
+
+    fn cfg() -> CommunicationProjection {
+        CommunicationProjection::new([Ping::LABEL, Pong::LABEL], [&Peer]).with_timeouts([&RecvTimeout])
+    }
+
+    #[test]
+    fn named_timeout_matches_the_spec_duration() {
+        let spec = session_spec! {
+            Message;
+            [*] --> Idle
+            Idle --> Busy: Ping
+            Busy --> Busy: Ping
+            Busy --> Done: Pong
+            note left of Idle: Initiator
+            note left of Busy: Responder timeout RECV
+        };
+        let graph = project_communication(&Live::type_graph(), &cfg());
+        let projected = spec.project(Agency::Initiator);
+        graph.assert_structurally_eq(&projected);
+    }
+}
+
+mod named_timeout_partial_set {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::typestate::{StateTimeout, prelude::*};
+
+    define_role_tag!(Peer);
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Go;
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Skip;
+    define_messages! {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Message { Ping, Pong }
+    }
+    struct RecvTimeout;
+    impl StateTimeout for RecvTimeout {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+    }
+    make_states!(Live { Idle; Busy, Done });
+    on_receive!(Idle as IdleIn {
+        Go => { Send<Peer, Ping>, SetTimeout<RecvTimeout> => Busy }
+        Skip => { Send<Peer, Pong> => Busy }
+    });
+    on_receive!(Busy as BusyIn {});
+    on_receive!(Done as DoneIn {});
+
+    #[test]
+    #[should_panic(expected = "must all set timeout")]
+    fn incoming_transitions_must_agree_on_the_named_timeout() {
+        let _ = project_communication(
+            &Live::type_graph(),
+            &CommunicationProjection::new([Ping::LABEL, Pong::LABEL], [&Peer]).with_timeouts([&RecvTimeout]),
+        );
+    }
+}
+
 mod tau_reachability {
     use crate::typestate::communication::{Graph, WithTau};
 
@@ -1305,5 +1389,295 @@ mod tau_reachability {
         let dest = graph.tau(idle, None);
         assert!(graph.reachable().contains(&dest));
         graph.assert_contiguous();
+    }
+}
+
+mod named_timeout_missing_clear {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::typestate::{StateTimeout, prelude::*};
+
+    define_role_tag!(Peer);
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Go;
+    define_messages! {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Message { Ping, Pong }
+    }
+    struct RecvTimeout;
+    impl StateTimeout for RecvTimeout {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+    }
+    make_states!(Live { Idle; Busy, Done });
+    on_receive!(Idle as IdleIn { Go => { Send<Peer, Ping>, SetTimeout<RecvTimeout> => Busy } });
+    on_receive!(Busy as BusyIn { Pong => { Done } });
+    on_receive!(Done as DoneIn {});
+
+    #[test]
+    #[should_panic(expected = "must clear RecvTimeout")]
+    fn timed_state_must_clear_on_exit() {
+        let _ = project_communication(
+            &Live::type_graph(),
+            &CommunicationProjection::new([Ping::LABEL, Pong::LABEL], [&Peer]).with_timeouts([&RecvTimeout]),
+        );
+    }
+}
+
+mod named_timeout_tau {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::typestate::{StateTimeout, prelude::*};
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Go;
+    define_messages! {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Message { Ping, Pong }
+    }
+    struct RecvTimeout;
+    impl StateTimeout for RecvTimeout {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+    }
+    make_states!(Live { Idle; Busy, Done });
+    on_receive!(Idle as IdleIn { Go => { SetTimeout<RecvTimeout> => Busy } });
+    on_receive!(Busy as BusyIn { Ping => { ClearTimeout<RecvTimeout> => Done } });
+    on_receive!(Done as DoneIn {});
+
+    #[test]
+    #[should_panic(expected = "changes a timeout")]
+    fn silent_transition_must_not_change_a_timeout() {
+        let _ = project_communication(
+            &Live::type_graph(),
+            &CommunicationProjection::new([Ping::LABEL], []).with_timeouts([&RecvTimeout]),
+        );
+    }
+}
+
+mod named_timeout_duration {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::typestate::{StateTimeout, prelude::*};
+
+    define_role_tag!(Peer);
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Go;
+    define_messages! {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Message { Ping, Pong }
+    }
+    struct RecvTimeout;
+    impl StateTimeout for RecvTimeout {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+    }
+    const OTHER: Duration = Duration::from_secs(10);
+    make_states!(Live { Idle; Busy, Done });
+    on_receive!(Idle as IdleIn { Go => { Send<Peer, Ping>, SetTimeout<RecvTimeout> => Busy } });
+    on_receive!(Busy as BusyIn { Pong => { ClearTimeout<RecvTimeout> => Done } });
+    on_receive!(Done as DoneIn {});
+
+    #[test]
+    #[should_panic(expected = "timeout")]
+    fn spec_duration_must_match_the_armed_timeout() {
+        let spec = session_spec! {
+            Message;
+            [*] --> Idle
+            Idle --> Busy: Ping
+            Busy --> Done: Pong
+            note left of Idle: Initiator
+            note left of Busy: Responder timeout OTHER
+        };
+        project_communication(
+            &Live::type_graph(),
+            &CommunicationProjection::new([Ping::LABEL, Pong::LABEL], [&Peer]).with_timeouts([&RecvTimeout]),
+        )
+        .assert_structurally_eq(&spec.project(Agency::Initiator));
+    }
+}
+
+mod bare_timeout {
+    use super::*;
+    use crate::typestate::prelude::*;
+
+    define_role_tag!(Peer);
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Go;
+    define_messages! {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Message { Ping, Pong }
+    }
+    make_states!(Live { Idle; Busy, Done });
+    on_receive!(Idle as IdleIn { Go => { Send<Peer, Ping>, SetTimeout => Busy } });
+    on_receive!(Busy as BusyIn { Pong => { ClearTimeout => Done } });
+    on_receive!(Done as DoneIn {});
+
+    #[test]
+    fn bare_timeout_is_not_communication() {
+        let spec = session_spec! {
+            Message;
+            [*] --> Idle
+            Idle --> Busy: Ping
+            Busy --> Done: Pong
+            note left of Idle: Initiator
+            note left of Busy: Responder
+        };
+        project(&Live::type_graph(), [Ping::LABEL, Pong::LABEL], [&Peer])
+            .assert_structurally_eq(&spec.project(Agency::Initiator));
+    }
+}
+
+mod named_timeout_clear_then_set {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::typestate::{StateTimeout, prelude::*};
+
+    define_role_tag!(Peer);
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Go;
+    define_messages! {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Message { Ping, Pong, DoneMsg }
+    }
+    struct RecvTimeout;
+    impl StateTimeout for RecvTimeout {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+    }
+    const RECV: Duration = Duration::from_secs(5);
+    make_states!(Live { Idle; Busy, Streaming, Done });
+    on_receive!(Idle as IdleIn { Go => { Send<Peer, Ping>, SetTimeout<RecvTimeout> => Busy } });
+    on_receive!(Busy as BusyIn { Pong => { ClearTimeout<RecvTimeout>, SetTimeout<RecvTimeout> => Streaming } });
+    on_receive!(Streaming as StreamingIn { DoneMsg => { ClearTimeout<RecvTimeout> => Done } });
+    on_receive!(Done as DoneIn {});
+
+    #[test]
+    fn leaving_one_timed_state_can_arm_the_next() {
+        let spec = session_spec! {
+            Message;
+            [*] --> Idle
+            Idle --> Busy: Ping
+            Busy --> Streaming: Pong
+            Streaming --> Done: DoneMsg
+            note left of Idle: Initiator
+            note left of Busy: Responder timeout RECV
+            note left of Streaming: Responder timeout RECV
+        };
+        project_communication(
+            &Live::type_graph(),
+            &CommunicationProjection::new([Ping::LABEL, Pong::LABEL, DoneMsg::LABEL], [&Peer])
+                .with_timeouts([&RecvTimeout]),
+        )
+        .assert_structurally_eq(&spec.project(Agency::Initiator));
+    }
+}
+
+mod named_timeout_set_then_clear {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::typestate::{StateTimeout, prelude::*};
+
+    define_role_tag!(Peer);
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Go;
+    define_messages! {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Message { Ping, Pong }
+    }
+    struct RecvTimeout;
+    impl StateTimeout for RecvTimeout {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+    }
+    const RECV: Duration = Duration::from_secs(5);
+    make_states!(Live { Idle; Busy, Done });
+    on_receive!(Idle as IdleIn { Go => { Send<Peer, Ping>, SetTimeout<RecvTimeout> => Busy } });
+    on_receive!(Busy as BusyIn { Pong => { SetTimeout<RecvTimeout>, ClearTimeout<RecvTimeout> => Done } });
+    on_receive!(Done as DoneIn {});
+
+    #[test]
+    fn a_later_clear_leaves_the_destination_untimed() {
+        let spec = session_spec! {
+            Message;
+            [*] --> Idle
+            Idle --> Busy: Ping
+            Busy --> Done: Pong
+            note left of Idle: Initiator
+            note left of Busy: Responder timeout RECV
+        };
+        project_communication(
+            &Live::type_graph(),
+            &CommunicationProjection::new([Ping::LABEL, Pong::LABEL], [&Peer]).with_timeouts([&RecvTimeout]),
+        )
+        .assert_structurally_eq(&spec.project(Agency::Initiator));
+    }
+}
+
+mod named_timeout_self_loop_clear {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::typestate::{StateTimeout, prelude::*};
+
+    define_role_tag!(Peer);
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Go;
+    define_messages! {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Message { Ping, Pong }
+    }
+    struct RecvTimeout;
+    impl StateTimeout for RecvTimeout {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+    }
+    make_states!(Live { Idle; Busy });
+    on_receive!(Idle as IdleIn { Go => { Send<Peer, Ping>, SetTimeout<RecvTimeout> => Busy } });
+    on_receive!(Busy as BusyIn { Pong => { ClearTimeout<RecvTimeout> => Busy } });
+
+    #[test]
+    #[should_panic(expected = "cancels timeout RecvTimeout without resetting it")]
+    fn self_loop_must_not_only_clear() {
+        let _ = project_communication(
+            &Live::type_graph(),
+            &CommunicationProjection::new([Ping::LABEL, Pong::LABEL], [&Peer]).with_timeouts([&RecvTimeout]),
+        );
+    }
+}
+
+mod named_timeout_choice_disagrees {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::typestate::{StateTimeout, prelude::*};
+
+    define_role_tag!(Peer);
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Go;
+    define_messages! {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Message { Ping, Pong }
+    }
+    struct RecvTimeout;
+    impl StateTimeout for RecvTimeout {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+    }
+    make_states!(Live { Idle; Busy, Done });
+    on_receive!(Idle as IdleIn { Go => { Send<Peer, Ping>, SetTimeout<RecvTimeout> => Busy } });
+    on_receive!(Busy as BusyIn {
+        Pong => {
+            ClearTimeout<RecvTimeout> => Done
+            | Terminate => Done
+        }
+    });
+    on_receive!(Done as DoneIn {});
+
+    #[test]
+    #[should_panic(expected = "conflicting timeout actions")]
+    fn alternatives_that_share_an_edge_must_agree_on_timeouts() {
+        let _ = project_communication(
+            &Live::type_graph(),
+            &CommunicationProjection::new([Ping::LABEL, Pong::LABEL], [&Peer]).with_timeouts([&RecvTimeout]),
+        );
     }
 }

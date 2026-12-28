@@ -24,7 +24,6 @@ mod check;
 mod limits;
 mod miniprotocol;
 mod pipeline;
-mod want_next;
 
 pub use check::ProtoSpec;
 pub use limits::{
@@ -36,7 +35,6 @@ pub use miniprotocol::{
     Inputs, Internal, Miniprotocol, Outcome, ProtocolState, Pull, StageState, Timeout, from_wire, miniprotocol, outcome,
 };
 pub(crate) use pipeline::{MuxClient, Pipelined, ToMux, WantNext, drive, pipelined};
-pub use want_next::{WantNextError, check_want_next};
 
 /// Input to a protocol step
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

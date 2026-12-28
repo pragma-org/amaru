@@ -22,7 +22,7 @@ mod tests;
 mod wire;
 
 pub use messages::{Accept, Message, Propose, QueryReply, Refuse};
-pub use wire::{HANDSHAKE_RECV_TIMEOUT, Mail, Start, Timeout, ingest};
+pub use wire::{HANDSHAKE_RECV_TIMEOUT, HandshakeRecvTimeout, Mail, Start, Timeout, ingest};
 
 pub use crate::protocol_messages::handshake::{HandshakeResult, RefuseReason};
 use crate::protocol_messages::{version_data::VersionData, version_number::VersionNumber, version_table::VersionTable};

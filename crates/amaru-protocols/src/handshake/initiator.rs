@@ -24,8 +24,7 @@ use amaru_pure_stage::{DeserializerGuards, Effects, StageRef, make_states, on_re
 use super::{
     compute_negotiation_result, verify_accept,
     wire::{
-        Accept, HANDSHAKE_RECV_TIMEOUT, Mail, Propose, QueryReply, Refuse, ReplyTo, Start, Timeout, ToConnection,
-        ToPeer,
+        Accept, HandshakeRecvTimeout, Mail, Propose, QueryReply, Refuse, ReplyTo, Start, Timeout, ToConnection, ToPeer,
     },
 };
 use crate::{
@@ -37,13 +36,13 @@ use crate::{
 make_states!(pub Proto { StPropose; Confirm, Done });
 
 on_receive!(StPropose as StProposeIn {
-    Start => { Call<ToPeer, Propose, Sent>, Send<ToMux, WantNext>, SetTimeout => Confirm }
+    Start => { Call<ToPeer, Propose, Sent>, Send<ToMux, WantNext>, SetTimeout<HandshakeRecvTimeout> => Confirm }
 });
 on_receive!(Confirm as ConfirmIn {
-    Accept => { ClearTimeout, Send<ToConnection, HandshakeResult> => Done }
-    Refuse => { ClearTimeout, Send<ToConnection, HandshakeResult> => Done }
-    QueryReply => { ClearTimeout, Send<ToConnection, HandshakeResult> => Done }
-    Propose => { ClearTimeout, Send<ToConnection, HandshakeResult> => Done }
+    Accept => { ClearTimeout<HandshakeRecvTimeout>, Send<ToConnection, HandshakeResult> => Done }
+    Refuse => { ClearTimeout<HandshakeRecvTimeout>, Send<ToConnection, HandshakeResult> => Done }
+    QueryReply => { ClearTimeout<HandshakeRecvTimeout>, Send<ToConnection, HandshakeResult> => Done }
+    Propose => { ClearTimeout<HandshakeRecvTimeout>, Send<ToConnection, HandshakeResult> => Done }
 });
 on_receive!(Done as DoneIn {});
 
@@ -61,7 +60,7 @@ async fn conclude(
         ConfirmIn::QueryReply(query) => st.receive(&query, eff),
         ConfirmIn::Propose(propose) => st.receive(&propose, eff),
     };
-    session.clear_timeout().await.send(connection, result).await.finish()
+    session.clear_named_timeout().await.send(connection, result).await.finish()
 }
 
 #[derive(Debug, PartialEq, Clone, serde::Serialize, serde::Deserialize)]
@@ -106,7 +105,7 @@ pub async fn initiator(state: HandshakeInitiator, mail: Mail, eff: Effects<Mail>
                 debug!(protocols::handshake::initiator::PROPOSING_VERSIONS, our_versions = format!("{versions:?}"));
                 let (_, session) = st.receive(&start, eff).call(&mux, Propose(versions.clone())).await;
                 let session = session.send(&mux, WantNext).await;
-                let session = session.set_timeout(HANDSHAKE_RECV_TIMEOUT, HandshakeInitiator::timeout_mail()).await;
+                let session = session.set_named_timeout(HandshakeInitiator::timeout_mail()).await;
                 let next: Confirm = session.finish();
                 next.into()
             }
