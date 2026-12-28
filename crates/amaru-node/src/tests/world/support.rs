@@ -25,7 +25,7 @@ use super::WorldLoop;
 
 pub(super) const SEED: u64 = 0xA11CE;
 
-/// Same env var as `amaru-sim`. Empty or unset draws a fresh seed; a value replays that run.
+/// Empty or unset draws a fresh seed; a value replays that run.
 pub(super) const TEST_SEED_ENV: &str = "AMARU_TEST_SEED";
 
 pub(super) fn env_test_seed() -> Option<u64> {

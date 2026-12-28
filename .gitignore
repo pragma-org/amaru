@@ -74,8 +74,6 @@ heaptrack.*.gz
 
 data/**/blocks/**
 
-# Test arguments, generated data and traces created during the simulation
-**/amaru-sim/test-data/
 **/amaru-uplc/benches/turbo/samples/*
 !**/amaru-uplc/benches/turbo/samples/000
 

@@ -42,7 +42,6 @@ custom:
       - amaru-plutus
       - amaru-protocols
       - amaru-pure-stage
-      - amaru-sim
       - amaru-stores
       - amaru-tui
       - amaru-uplc

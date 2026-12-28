@@ -34,7 +34,6 @@ COPY crates/amaru-plutus/Cargo.toml /usr/src/amaru/crates/amaru-plutus/Cargo.tom
 COPY crates/amaru-progress-bar/Cargo.toml /usr/src/amaru/crates/amaru-progress-bar/Cargo.toml
 COPY crates/amaru-protocols/Cargo.toml /usr/src/amaru/crates/amaru-protocols/Cargo.toml
 COPY crates/amaru-pure-stage/Cargo.toml /usr/src/amaru/crates/amaru-pure-stage/Cargo.toml
-COPY crates/amaru-sim/Cargo.toml /usr/src/amaru/crates/amaru-sim/Cargo.toml
 COPY crates/amaru-stores/Cargo.toml /usr/src/amaru/crates/amaru-stores/Cargo.toml
 COPY crates/amaru-tracing-json/Cargo.toml /usr/src/amaru/crates/amaru-tracing-json/Cargo.toml
 COPY crates/amaru-uplc/Cargo.toml /usr/src/amaru/crates/amaru-uplc/Cargo.toml

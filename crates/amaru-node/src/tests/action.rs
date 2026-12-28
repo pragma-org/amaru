@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Scenario events used by the node test harness and `amaru-sim`.
+//! Scenario events used by the node test harness.
 //!
 //! These model chainsync-style roll-forward / rollback steps with simplified data so a generated
 //! walk can be injected into an upstream test node.
