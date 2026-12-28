@@ -12,35 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::Arc;
-
 use amaru_kernel::{
     EraName, Hash, MempoolTransaction, Transaction, TransactionBody, TransactionInput, WitnessSet, cbor::WithSize,
     size::TRANSACTION_BODY,
 };
-use amaru_mempool::InMemoryMempool;
-use amaru_ouroboros::{Mempool, TxInsertResult, TxOrigin};
-
-pub fn create_transactions(number: u16) -> Vec<MempoolTransaction> {
-    (0..number).map(create_transaction).collect()
-}
-
-pub fn create_transactions_in_mempool<State>(
-    mempool: Arc<InMemoryMempool<MempoolTransaction, State>>,
-    number: u16,
-) -> Vec<MempoolTransaction>
-where
-    State: Default + Send + Sync + 'static,
-{
-    let mut txs = vec![];
-    for i in 0..number {
-        let tx = create_transaction(i);
-        txs.push(tx.clone());
-        let result = mempool.insert(tx.clone(), State::default(), TxOrigin::Local);
-        assert!(matches!(result, TxInsertResult::Accepted { .. }), "transaction {tx:?} was rejected: {result:?}");
-    }
-    txs
-}
 
 /// Create a transaction with a unique input based on the given id.
 pub fn create_transaction(id: u16) -> MempoolTransaction {

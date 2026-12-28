@@ -26,7 +26,7 @@ Refresh the committed index, then recompute:
 curl -sS https://pub-b844360df4774bb092a2bb2043b888e5.r2.dev/preprod/index.json \
   -o crates/amaru-node/tests/fixtures/world-preprod-fragment/index.json
 
-cargo test -p amaru-node --lib --features test-utils \
+cargo test -p amaru-node --lib \
   test_target_epoch_is_discovered_from_bootstrap_index
 ```
 
@@ -36,7 +36,7 @@ Update `meta.json` if the latest published snapshot moved. The test fails when
 ## Run the dissemination test
 
 ```sh
-cargo test -p amaru-node --lib --features test-utils -- --ignored --nocapture \
+cargo test -p amaru-node --lib -- --ignored --nocapture \
   test_world_disseminates_preprod_fragment
 ```
 
