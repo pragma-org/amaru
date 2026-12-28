@@ -85,7 +85,7 @@ pub struct SelectPeersParams {
     pub max_peers: usize,
     /// Peers already asked for this batch. They are skipped so a later wakeup returns the next
     /// covering peers rather than the same set.
-    pub exclude: Vec<Peer>,
+    pub exclude: Vec<PeerCandidate>,
     /// Wall-clock for selection (reserved for future staleness-aware ranking).
     pub now: Instant,
 }
@@ -339,7 +339,7 @@ impl PeerPerformance {
         if need.is_empty() || max_peers == 0 {
             return FetchPeerSet { peers: Vec::new(), weak: true };
         }
-        let excluded: BTreeSet<PeerCandidate> = exclude.into_iter().map(PeerCandidate::from).collect();
+        let excluded: BTreeSet<PeerCandidate> = exclude.into_iter().collect();
 
         let mut ranked: Vec<(f64, PeerCandidate)> = Vec::new();
         for peer in self.peers.keys() {

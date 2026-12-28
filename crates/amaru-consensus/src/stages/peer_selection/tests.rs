@@ -762,8 +762,8 @@ fn a_due_eviction_deadline_enqueues_one_batch() {
         })
         .collect::<Vec<_>>();
     assert_eq!(effects.len(), 1);
-    assert!(effects[0].protected_peers.contains(&banned));
-    assert!(effects[0].protected_peers.contains(&dialing));
+    assert!(effects[0].protected_peers.contains(&PeerCandidate::from(banned)));
+    assert!(effects[0].protected_peers.contains(&PeerCandidate::from(dialing)));
     assert!(effects[0].protected_candidates.contains(&PeerCandidate::from(dialing)));
     assert_eq!(ps_state(&running).next_evict_at, Some(sim_t0() + EVICTION_INTERVAL));
 }

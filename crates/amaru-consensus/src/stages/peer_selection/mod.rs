@@ -343,7 +343,7 @@ impl PeerSelection {
     }
 
     async fn ban_peer(&mut self, peer: Peer, eff: &Effects<PeerSelectionMsg>) {
-        let is_static = eff.external(Performance::is_static_peer(peer)).await;
+        let is_static = eff.external(Performance::is_static_peer(PeerCandidate::from(peer))).await;
         let now = eff.clock().await;
 
         if let Some(bearer) = self.inbound_peers.remove(&peer) {
@@ -368,7 +368,7 @@ impl PeerSelection {
         }
 
         eff.send(&self.manager, ManagerMessage::RemovePeer(peer)).await;
-        eff.external(Performance::peer_adversarial(peer, now)).await;
+        eff.external(Performance::peer_adversarial(PeerCandidate::from(peer), now)).await;
         let ban_period = if is_static { STATIC_PEER_BAN_PERIOD } else { self.peer_removal_cooldown };
         self.cooldowns.cooldown_until.insert(peer, now + ban_period);
     }
@@ -390,7 +390,7 @@ impl PeerSelection {
         if !budget.send(eff, &manager, ManagerMessage::AddPeer(peer)).await {
             return false;
         }
-        eff.external(Performance::note_dial(origin, candidate.clone(), peer, now)).await;
+        eff.external(Performance::note_dial(origin, candidate.clone(), PeerCandidate::from(peer), now)).await;
         if candidate.needs_resolution() {
             self.bound.insert(candidate, peer);
         }
@@ -628,7 +628,9 @@ impl PeerSelection {
             return;
         }
         let want = (using.len() * CHURN_FRACTION_PERCENT / 100).max(1).min(using.len());
-        let ranked = eff.external(Performance::rank_peers_for_churn(using, now)).await;
+        let ranked = eff
+            .external(Performance::rank_peers_for_churn(using.into_iter().map(PeerCandidate::from).collect(), now))
+            .await;
         let mut demoted = 0;
         for ChurnRank { peer, .. } in ranked {
             if demoted >= want {
@@ -931,14 +933,15 @@ impl PeerSelection {
         }
 
         for conn in &view.connections {
-            if self.cooldowns.is_cooling(&conn.peer) {
+            let peer = conn.peer;
+            if self.cooldowns.is_cooling(&peer) {
                 if self.disconnect_sent.contains(&conn.conn_id) {
                     continue;
                 }
                 let manager = self.manager.clone();
-                if budget.send(eff, &manager, ManagerMessage::Disconnect(conn.peer, conn.conn_id)).await {
+                if budget.send(eff, &manager, ManagerMessage::Disconnect(peer, conn.conn_id)).await {
                     self.disconnect_sent.insert(conn.conn_id);
-                    self.drop_bearer(conn.peer, conn.conn_id);
+                    self.drop_bearer(peer, conn.conn_id);
                 } else {
                     deferred = true;
                 }
@@ -948,7 +951,7 @@ impl PeerSelection {
                 ConnectionDirection::Inbound => self.adopt_inbound(conn),
                 ConnectionDirection::Outbound => self.adopt_outbound(conn),
             }
-            self.consider_remote_cold(conn.peer, conn.conn_id, now, eff, budget).await;
+            self.consider_remote_cold(peer, conn.conn_id, now, eff, budget).await;
         }
         self.apply_uninteresting(&view.uninteresting, now);
         self.apply_idle_closes(&view.idle_closes, now);
@@ -1301,7 +1304,7 @@ impl PeerSelection {
         if self.next_evict_at.is_some() {
             eff.external(Performance::evict_records(
                 now,
-                self.eviction_protected_peers(),
+                self.eviction_protected_peers().into_iter().map(PeerCandidate::from).collect(),
                 self.eviction_protected_candidates(),
             ))
             .await;
@@ -1439,7 +1442,7 @@ pub async fn stage(mut state: PeerSelection, msg: PeerSelectionMsg, eff: Effects
                 .filter(|bearer| bearer.full_duplex)
                 .map(|bearer| (bearer.id, bearer.wanted));
             if state.outbound_peers.contains_key(&peer) {
-                eff.external(Performance::note_dial(origin, candidate.clone(), peer, now)).await;
+                eff.external(Performance::note_dial(origin, candidate.clone(), PeerCandidate::from(peer), now)).await;
                 if candidate.needs_resolution() {
                     state.bound.insert(candidate.clone(), peer);
                 }
@@ -1457,7 +1460,8 @@ pub async fn stage(mut state: PeerSelection, msg: PeerSelectionMsg, eff: Effects
                         .get(&peer)
                         .is_some_and(|bearer| bearer.wanted == MiniProtocolUse::Diffusion);
                     if raised && candidate.needs_resolution() {
-                        eff.external(Performance::note_dial(origin, candidate.clone(), peer, now)).await;
+                        eff.external(Performance::note_dial(origin, candidate.clone(), PeerCandidate::from(peer), now))
+                            .await;
                         state.bound.insert(candidate, peer);
                     }
                 }

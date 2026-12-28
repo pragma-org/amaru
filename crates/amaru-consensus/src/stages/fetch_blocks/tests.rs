@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use amaru_kernel::{BlockHeight, IsHeader, ORIGIN_HASH, Peer, Point};
+use amaru_kernel::{BlockHeight, IsHeader, ORIGIN_HASH, Peer, PeerCandidate, Point};
 use amaru_observability::{TraceContext, tracing::Level};
 use amaru_ouroboros_traits::MissingBlocks;
 use amaru_protocols::manager::ManagerMessage;
@@ -1177,9 +1177,9 @@ fn test_widen_asks_a_peer_missing_from_the_first_selection() {
     let (running, _guards, mut logs) = setup_with_overrides(&prep, [msg], move |running| {
         running.override_external_effect::<SelectPeersForFetchEffect>(usize::MAX, move |effect| {
             let exclude = &effect.params.exclude;
-            let peers = if !exclude.contains(&alice) {
+            let peers = if !exclude.contains(&PeerCandidate::from(alice)) {
                 vec![alice]
-            } else if !exclude.contains(&bob) {
+            } else if !exclude.contains(&PeerCandidate::from(bob)) {
                 vec![bob]
             } else {
                 Vec::new()
@@ -1210,9 +1210,9 @@ fn test_widen_stops_once_the_batch_is_satisfied() {
     let (running, _guards, mut logs) = setup_with_overrides(&prep, [msg, first, second], move |running| {
         running.override_external_effect::<SelectPeersForFetchEffect>(usize::MAX, move |effect| {
             let exclude = &effect.params.exclude;
-            let peers = if !exclude.contains(&alice) {
+            let peers = if !exclude.contains(&PeerCandidate::from(alice)) {
                 vec![alice]
-            } else if !exclude.contains(&bob) {
+            } else if !exclude.contains(&PeerCandidate::from(bob)) {
                 vec![bob]
             } else {
                 Vec::new()
@@ -1246,9 +1246,9 @@ fn test_widen_continues_when_the_first_of_two_blocks_arrives() {
     let (running, _guards, mut logs) = setup_with_overrides(&prep, [msg, partial], move |running| {
         running.override_external_effect::<SelectPeersForFetchEffect>(usize::MAX, move |effect| {
             let exclude = &effect.params.exclude;
-            let peers = if !exclude.contains(&alice) {
+            let peers = if !exclude.contains(&PeerCandidate::from(alice)) {
                 vec![alice]
-            } else if !exclude.contains(&bob) {
+            } else if !exclude.contains(&PeerCandidate::from(bob)) {
                 vec![bob]
             } else {
                 Vec::new()

@@ -14,7 +14,7 @@
 
 //! Reputation queries the peer-sharing filters use.
 
-use amaru_kernel::Peer;
+use amaru_kernel::PeerCandidate;
 use amaru_pure_stage::{BoxFuture, ExternalEffectAPI, Instant, Resources, SendData};
 
 use super::{enqueue_query, require_perf};
@@ -24,22 +24,22 @@ use crate::performance::{
 };
 
 impl Performance {
-    pub fn share_flags(peer: Peer) -> ShareFlagsEffect {
+    pub fn share_flags(peer: PeerCandidate) -> ShareFlagsEffect {
         ShareFlagsEffect { peer }
     }
 
-    pub fn snapshot(peer: Peer) -> SnapshotEffect {
+    pub fn snapshot(peer: PeerCandidate) -> SnapshotEffect {
         SnapshotEffect { peer }
     }
 
-    pub fn ok_for_sharing(peer: Peer, now: Instant) -> OkForSharingEffect {
+    pub fn ok_for_sharing(peer: PeerCandidate, now: Instant) -> OkForSharingEffect {
         OkForSharingEffect { peer, now }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShareFlagsEffect {
-    pub(crate) peer: Peer,
+    pub(crate) peer: PeerCandidate,
 }
 
 impl ExternalEffectAPI for ShareFlagsEffect {
@@ -55,7 +55,7 @@ impl ExternalEffectAPI for ShareFlagsEffect {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SnapshotEffect {
-    pub(crate) peer: Peer,
+    pub(crate) peer: PeerCandidate,
 }
 
 impl ExternalEffectAPI for SnapshotEffect {
@@ -71,7 +71,7 @@ impl ExternalEffectAPI for SnapshotEffect {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OkForSharingEffect {
-    pub(crate) peer: Peer,
+    pub(crate) peer: PeerCandidate,
     pub(crate) now: Instant,
 }
 

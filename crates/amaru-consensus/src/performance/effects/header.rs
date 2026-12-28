@@ -16,7 +16,7 @@
 
 #![expect(clippy::unit_arg)]
 
-use amaru_kernel::{BlockHeight, HeaderHash, Peer, Point, Slot};
+use amaru_kernel::{BlockHeight, HeaderHash, PeerCandidate, Point, Slot};
 use amaru_observability::{
     TraceContext,
     amaru::{consensus::roll_forward::PROCESS, network::perf::header::FORWARD},
@@ -43,7 +43,7 @@ impl Performance {
 
     pub fn record_header_rejected_with(
         outcome: HeaderLifecycleOutcome,
-        peer: Option<Peer>,
+        peer: Option<PeerCandidate>,
         hash: Option<HeaderHash>,
         error: Option<String>,
     ) -> RecordHeaderRejectedEffect {
@@ -176,7 +176,7 @@ impl ExternalEffectAPI for PruneBelowEffect {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RecordHeaderRejectedEffect {
     pub(crate) outcome: HeaderLifecycleOutcome,
-    pub(crate) peer: Option<Peer>,
+    pub(crate) peer: Option<PeerCandidate>,
     pub(crate) hash: Option<HeaderHash>,
     pub(crate) error: Option<String>,
 }
@@ -188,7 +188,8 @@ impl ExternalEffectAPI for RecordHeaderRejectedEffect {
         let perf = require_perf(&resources);
         self.wrap_sync({
             // NOTE: No worker state; emit directly on the effect path (never on the performance thread).
-            let event = HeaderTelemetry::rejected_with(self.outcome, self.peer, self.hash, self.error.clone());
+            let peer = self.peer.as_ref().and_then(PeerCandidate::as_peer);
+            let event = HeaderTelemetry::rejected_with(self.outcome, peer, self.hash, self.error.clone());
             perf.emit_telemetry(std::slice::from_ref(&event), &resources);
         })
     }

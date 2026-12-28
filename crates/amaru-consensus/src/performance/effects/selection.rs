@@ -18,7 +18,7 @@
 
 use std::collections::BTreeSet;
 
-use amaru_kernel::{Peer, PeerCandidate};
+use amaru_kernel::PeerCandidate;
 use amaru_pure_stage::{BoxFuture, DurationDist, ExternalEffectAPI, Instant, Resources, SendData};
 
 use super::{enqueue, enqueue_query, require_perf};
@@ -32,11 +32,11 @@ use crate::{
 };
 
 impl Performance {
-    pub fn rank_peers_for_churn(candidates: Vec<Peer>, now: Instant) -> RankPeersForChurnEffect {
+    pub fn rank_peers_for_churn(candidates: Vec<PeerCandidate>, now: Instant) -> RankPeersForChurnEffect {
         RankPeersForChurnEffect { candidates, now }
     }
 
-    pub fn scores(peer: Peer) -> ScoresEffect {
+    pub fn scores(peer: PeerCandidate) -> ScoresEffect {
         ScoresEffect { peer }
     }
 
@@ -52,14 +52,14 @@ impl Performance {
         QueryPeerViewEffect { since_generation }
     }
 
-    pub fn is_static_peer(peer: Peer) -> IsStaticPeerEffect {
+    pub fn is_static_peer(peer: PeerCandidate) -> IsStaticPeerEffect {
         IsStaticPeerEffect { peer }
     }
 
     pub fn note_dial(
         origin: crate::performance::PeerSource,
         candidate: PeerCandidate,
-        peer: Peer,
+        peer: PeerCandidate,
         at: Instant,
     ) -> NoteDialEffect {
         NoteDialEffect { origin, candidate, peer, at }
@@ -68,13 +68,13 @@ impl Performance {
     /// Enqueue one retention batch. The caller does not wait for the worker to finish it.
     pub fn evict_records(
         now: Instant,
-        protected_peers: BTreeSet<Peer>,
+        protected_peers: BTreeSet<PeerCandidate>,
         protected_candidates: BTreeSet<PeerCandidate>,
     ) -> EvictRecordsEffect {
         EvictRecordsEffect { now, protected_peers, protected_candidates }
     }
 
-    pub fn shared_contains(peer: Peer) -> SharedContainsEffect {
+    pub fn shared_contains(peer: PeerCandidate) -> SharedContainsEffect {
         SharedContainsEffect { peer }
     }
 
@@ -85,7 +85,7 @@ impl Performance {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RankPeersForChurnEffect {
-    pub(crate) candidates: Vec<Peer>,
+    pub(crate) candidates: Vec<PeerCandidate>,
     pub(crate) now: Instant,
 }
 
@@ -105,7 +105,7 @@ impl ExternalEffectAPI for RankPeersForChurnEffect {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScoresEffect {
-    pub(crate) peer: Peer,
+    pub(crate) peer: PeerCandidate,
 }
 
 impl ExternalEffectAPI for ScoresEffect {
@@ -177,7 +177,7 @@ impl ExternalEffectAPI for QueryPeerViewEffect {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct IsStaticPeerEffect {
-    pub(crate) peer: Peer,
+    pub(crate) peer: PeerCandidate,
 }
 
 impl ExternalEffectAPI for IsStaticPeerEffect {
@@ -195,7 +195,7 @@ impl ExternalEffectAPI for IsStaticPeerEffect {
 pub struct NoteDialEffect {
     pub(crate) origin: crate::performance::PeerSource,
     pub(crate) candidate: PeerCandidate,
-    pub(crate) peer: Peer,
+    pub(crate) peer: PeerCandidate,
     pub(crate) at: Instant,
 }
 
@@ -213,7 +213,7 @@ impl ExternalEffectAPI for NoteDialEffect {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SharedContainsEffect {
-    pub(crate) peer: Peer,
+    pub(crate) peer: PeerCandidate,
 }
 
 impl ExternalEffectAPI for SharedContainsEffect {
@@ -233,7 +233,7 @@ pub struct SourceCountsEffect;
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EvictRecordsEffect {
     pub(crate) now: Instant,
-    pub(crate) protected_peers: BTreeSet<Peer>,
+    pub(crate) protected_peers: BTreeSet<PeerCandidate>,
     pub(crate) protected_candidates: BTreeSet<PeerCandidate>,
 }
 

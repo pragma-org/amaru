@@ -16,7 +16,7 @@
 
 #![expect(clippy::unit_arg)]
 
-use amaru_kernel::{HeaderHash, Peer};
+use amaru_kernel::{HeaderHash, Peer, PeerCandidate};
 use amaru_pure_stage::{BoxFuture, DurationDist, ExternalEffectAPI, Instant, Resources, SendData};
 
 use super::{enqueue, enqueue_and_emit_telemetry, enqueue_query, require_perf};
@@ -33,7 +33,11 @@ impl Performance {
     ///
     /// The first ask of a peer is kept. A later ask of a different peer, as in a staggered retry,
     /// records its own time.
-    pub fn record_peers_asked(hashes: Vec<HeaderHash>, peers: Vec<Peer>, at: Instant) -> RecordPeersAskedEffect {
+    pub fn record_peers_asked(
+        hashes: Vec<HeaderHash>,
+        peers: Vec<PeerCandidate>,
+        at: Instant,
+    ) -> RecordPeersAskedEffect {
         RecordPeersAskedEffect { hashes, peers, at }
     }
 
@@ -41,7 +45,7 @@ impl Performance {
         RecordBlocksRequestedEffect { hashes, requested_at }
     }
 
-    pub fn record_fetch_failure(peers: Vec<Peer>, at: Instant) -> RecordFetchFailureEffect {
+    pub fn record_fetch_failure(peers: Vec<PeerCandidate>, at: Instant) -> RecordFetchFailureEffect {
         RecordFetchFailureEffect { peers, at }
     }
 
@@ -49,7 +53,7 @@ impl Performance {
         SelectPeersForFetchEffect { params }
     }
 
-    pub fn peer_covers_fragment(peer: Peer, need: Vec<HeaderHash>) -> PeerCoversFragmentEffect {
+    pub fn peer_covers_fragment(peer: PeerCandidate, need: Vec<HeaderHash>) -> PeerCoversFragmentEffect {
         PeerCoversFragmentEffect { peer, need }
     }
 
@@ -65,7 +69,7 @@ impl Performance {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RecordPeersAskedEffect {
     pub(crate) hashes: Vec<HeaderHash>,
-    pub(crate) peers: Vec<Peer>,
+    pub(crate) peers: Vec<PeerCandidate>,
     pub(crate) at: Instant,
 }
 
@@ -105,7 +109,7 @@ impl ExternalEffectAPI for RecordBlocksRequestedEffect {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RecordFetchFailureEffect {
-    pub(crate) peers: Vec<Peer>,
+    pub(crate) peers: Vec<PeerCandidate>,
     pub(crate) at: Instant,
 }
 
@@ -139,7 +143,7 @@ impl ExternalEffectAPI for SelectPeersForFetchEffect {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PeerCoversFragmentEffect {
-    pub(crate) peer: Peer,
+    pub(crate) peer: PeerCandidate,
     pub(crate) need: Vec<HeaderHash>,
 }
 

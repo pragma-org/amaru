@@ -167,7 +167,12 @@ pub fn te_record_rollback(
 ) -> TraceEntry {
     TraceEntry::suspend(Effect::external(
         at_stage,
-        Box::new(crate::performance::Performance::record_rollback(peer, point, parent, at)),
+        Box::new(crate::performance::Performance::record_rollback(
+            amaru_kernel::PeerCandidate::from(peer),
+            point,
+            parent,
+            at,
+        )),
     ))
 }
 
@@ -191,7 +196,7 @@ pub fn te_record_header_announcement(
     TraceEntry::suspend(Effect::external(
         at_stage,
         Box::new(crate::performance::Performance::record_header_announcement(
-            peer,
+            amaru_kernel::PeerCandidate::from(peer),
             header,
             parent,
             at,
@@ -302,7 +307,7 @@ pub fn te_get_best_chain_tip(at_stage: &str) -> TraceEntry {
 pub fn te_clear_peer_availability(at_stage: &str, peer: Peer) -> TraceEntry {
     TraceEntry::suspend(Effect::external(
         at_stage,
-        Box::new(crate::performance::Performance::clear_peer_availability(peer)),
+        Box::new(crate::performance::Performance::clear_peer_availability(amaru_kernel::PeerCandidate::from(peer))),
     ))
 }
 

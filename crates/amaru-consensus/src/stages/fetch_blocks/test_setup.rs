@@ -298,7 +298,14 @@ pub fn te_record_block_delivery(
     TraceEntry::suspend(Effect::external(
         at_stage,
         Box::new(crate::performance::Performance::record_block_delivery(
-            peer, hash, height, slot, parent, at, response, bytes,
+            amaru_kernel::PeerCandidate::from(peer),
+            hash,
+            height,
+            slot,
+            parent,
+            at,
+            response,
+            bytes,
         )),
     ))
 }
@@ -306,6 +313,9 @@ pub fn te_record_block_delivery(
 pub fn te_record_fetch_failure(at_stage: &str, peers: Vec<Peer>, at: Instant) -> TraceEntry {
     TraceEntry::suspend(Effect::external(
         at_stage,
-        Box::new(crate::performance::Performance::record_fetch_failure(peers, at)),
+        Box::new(crate::performance::Performance::record_fetch_failure(
+            peers.into_iter().map(amaru_kernel::PeerCandidate::from).collect(),
+            at,
+        )),
     ))
 }
