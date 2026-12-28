@@ -1073,11 +1073,14 @@ impl PeerSelection {
         }
     }
 
-    /// Close a bearer whose local intent and remote temperature are both [`MiniProtocolUse::None`].
+    /// Close a bearer whose local intent, reported local use, and remote temperature are all
+    /// [`MiniProtocolUse::None`].
     ///
-    /// A bearer that has not yet shown a remote initiator, and every duplex bearer, waits
-    /// [`REMOTE_COLD_DWELL`] from the first round that sees both cold. That deadline is not moved
-    /// while both stay cold. A one-way bearer that has already been hot closes on this round.
+    /// The reported use is what the connection last applied. A demotion only changes the intent,
+    /// so the close waits until that report is `None`: the stop finished, or its timeout did.
+    /// A bearer that has not yet shown a remote initiator, and every duplex bearer, then waits
+    /// [`REMOTE_COLD_DWELL`] from the first round that sees all three cold. That deadline is not
+    /// moved while they stay cold. A one-way bearer that has already been hot closes on this round.
     /// A spent send budget leaves the deadline due so the next round retries with one close.
     async fn consider_remote_cold(
         &mut self,
@@ -1094,7 +1097,10 @@ impl PeerSelection {
             if bearer.remote_use != MiniProtocolUse::None {
                 bearer.remote_was_hot = true;
             }
-            if bearer.wanted != MiniProtocolUse::None || bearer.remote_use != MiniProtocolUse::None {
+            if bearer.wanted != MiniProtocolUse::None
+                || bearer.applied != MiniProtocolUse::None
+                || bearer.remote_use != MiniProtocolUse::None
+            {
                 bearer.remote_cold_until = None;
                 return;
             }

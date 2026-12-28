@@ -23,7 +23,7 @@ use std::{
     time::Duration,
 };
 
-use amaru_kernel::{BlockHeight, HeaderHash, Peer, Point, Slot};
+use amaru_kernel::{BlockHeight, HeaderHash, Peer, PeerCandidate, Point, Slot};
 use amaru_observability::{CborConsoleEventFormat, console_field_formatter, debug, info};
 use amaru_ouroboros::{
     CloseReason, ConnectionDirection, ConnectionId, ConnectionRecord, MiniProtocolUse, ObservedAt,
@@ -49,12 +49,20 @@ fn tip(byte: u8, height: u64) -> Point {
     Point::Specific(Slot::from(height), hash(byte), BlockHeight::from(height))
 }
 
-fn peer(name: &str) -> Peer {
+fn peer(name: &str) -> PeerCandidate {
+    PeerCandidate::from(socket_named(name))
+}
+
+fn socket_named(name: &str) -> Peer {
     if let Ok(peer) = name.parse() {
         return peer;
     }
     let port = name.bytes().fold(10_000u16, |acc, b| acc.wrapping_add(u16::from(b)));
     Peer::for_test(port.max(1024))
+}
+
+fn socket(peer: &PeerCandidate) -> Peer {
+    peer.as_peer().expect("socket")
 }
 
 fn select(need: Vec<HeaderHash>, max_peers: usize) -> SelectPeersParams {
@@ -71,7 +79,7 @@ fn intersect_only_covers_need_ending_at_intersect_not_unknown_child() {
     let alice = peer("alice");
     let h1 = tip(1, 1);
 
-    peers.record_intersection(alice, h1, None, t(1));
+    peers.record_intersection(&alice, h1, None, t(1));
 
     assert!(peers.peer_covers_fragment(&alice, &[hash(1)]));
     assert!(!peers.peer_covers_fragment(&alice, &[hash(1), hash(2)]));
@@ -83,8 +91,8 @@ fn announce_chain_collapses_to_single_tip_and_covers_ancestors() {
     let mut peers = PeerPerformance::new();
     let alice = peer("alice");
 
-    peers.record_header_announcement(alice, tip(1, 1), None, t(1));
-    peers.record_header_announcement(alice, tip(2, 2), Some(hash(1)), t(2));
+    peers.record_header_announcement(&alice, tip(1, 1), None, t(1));
+    peers.record_header_announcement(&alice, tip(2, 2), Some(hash(1)), t(2));
 
     let snap = peers.snapshot(&alice).expect("alice present");
     assert_eq!(snap.tips.len(), 1);
@@ -101,17 +109,17 @@ fn duplicate_announcers_both_selected() {
     let alice = peer("alice");
     let bob = peer("bob");
 
-    peers.record_header_announcement(alice, tip(1, 1), None, t(1));
-    peers.record_header_announcement(bob, tip(1, 1), None, t(2));
+    peers.record_header_announcement(&alice, tip(1, 1), None, t(1));
+    peers.record_header_announcement(&bob, tip(1, 1), None, t(2));
 
     let set = peers.select_peers_for_fetch(select(vec![hash(1)], 2));
     assert!(!set.weak);
     assert_eq!(set.peers.len(), 2);
-    assert!(set.peers.contains(&alice));
-    assert!(set.peers.contains(&bob));
+    assert!(set.peers.contains(&socket(&alice)));
+    assert!(set.peers.contains(&socket(&bob)));
 
     let first = peers.first_announced_at(&hash(1)).expect("first announcer");
-    assert_eq!(first.0, alice);
+    assert_eq!(first.0, socket(&alice));
     assert_eq!(first.1, t(1));
 }
 
@@ -120,9 +128,9 @@ fn descendant_claim_covers_ancestor_via_parent_walk() {
     let mut peers = PeerPerformance::new();
     let alice = peer("alice");
 
-    peers.record_header_announcement(alice, tip(1, 1), None, t(1));
-    peers.record_header_announcement(alice, tip(2, 2), Some(hash(1)), t(2));
-    peers.record_header_announcement(alice, tip(3, 3), Some(hash(2)), t(3));
+    peers.record_header_announcement(&alice, tip(1, 1), None, t(1));
+    peers.record_header_announcement(&alice, tip(2, 2), Some(hash(1)), t(2));
+    peers.record_header_announcement(&alice, tip(3, 3), Some(hash(2)), t(3));
 
     assert!(peers.peer_covers_fragment(&alice, &[hash(1)]));
     assert!(peers.peer_covers_fragment(&alice, &[hash(2)]));
@@ -137,9 +145,9 @@ fn parent_walk_stops_at_target_height_on_wrong_branch() {
 
     for h in 1u8..=5 {
         let parent = (h > 1).then(|| hash(h - 1));
-        peers.record_header_announcement(alice, tip(h, h as u64), parent, t(h as u64));
+        peers.record_header_announcement(&alice, tip(h, h as u64), parent, t(h as u64));
     }
-    peers.record_intersection(bob, tip(30, 3), Some(hash(2)), t(10));
+    peers.record_intersection(&bob, tip(30, 3), Some(hash(2)), t(10));
 
     assert!(!peers.peer_covers_fragment(&alice, &[hash(30)]));
     assert!(peers.peer_covers_fragment(&alice, &[hash(5)]));
@@ -151,7 +159,7 @@ fn ancestor_only_claim_does_not_cover_descendant() {
     let mut peers = PeerPerformance::new();
     let alice = peer("alice");
 
-    peers.record_intersection(alice, tip(1, 1), None, t(1));
+    peers.record_intersection(&alice, tip(1, 1), None, t(1));
 
     assert!(peers.peer_covers_fragment(&alice, &[hash(1)]));
     assert!(!peers.peer_covers_fragment(&alice, &[hash(2)]));
@@ -163,7 +171,7 @@ fn intersect_at_tip_of_need_covers_full_fragment_via_index() {
     let mut peers = PeerPerformance::new();
     let alice = peer("alice");
 
-    peers.record_intersection(alice, tip(3, 3), Some(hash(2)), t(1));
+    peers.record_intersection(&alice, tip(3, 3), Some(hash(2)), t(1));
 
     assert!(peers.peer_covers_fragment(&alice, &[hash(1), hash(2), hash(3)]));
     assert!(peers.peer_covers_fragment(&alice, &[hash(3)]));
@@ -174,14 +182,14 @@ fn rollback_drops_fork_tip_and_restores_point() {
     let mut peers = PeerPerformance::new();
     let alice = peer("alice");
 
-    peers.record_header_announcement(alice, tip(1, 1), None, t(1));
-    peers.record_header_announcement(alice, tip(2, 2), Some(hash(1)), t(2));
-    peers.record_header_announcement(alice, tip(10, 3), Some(hash(1)), t(3));
+    peers.record_header_announcement(&alice, tip(1, 1), None, t(1));
+    peers.record_header_announcement(&alice, tip(2, 2), Some(hash(1)), t(2));
+    peers.record_header_announcement(&alice, tip(10, 3), Some(hash(1)), t(3));
 
     let before = peers.snapshot(&alice).expect("alice");
     assert!(!before.tips.is_empty());
 
-    peers.record_rollback(alice, tip(1, 1), None, t(4));
+    peers.record_rollback(&alice, tip(1, 1), None, t(4));
 
     let after = peers.snapshot(&alice).expect("alice");
     assert!(after.tips.iter().any(|c| c.hash == hash(1)));
@@ -196,8 +204,8 @@ fn prune_removes_old_tips_but_retains_scores() {
     let mut peers = PeerPerformance::new();
     let alice = peer("alice");
 
-    peers.record_header_announcement(alice, tip(1, 1), None, t(1));
-    peers.record_block_delivery(alice, hash(1), BlockHeight::from(1), None, t(2), Duration::from_millis(50), 90_000);
+    peers.record_header_announcement(&alice, tip(1, 1), None, t(1));
+    peers.record_block_delivery(&alice, hash(1), BlockHeight::from(1), None, t(2), Duration::from_millis(50), 90_000);
 
     let scores_before = peers.scores(&alice);
     assert!(scores_before.block_response_ewma.is_some());
@@ -217,9 +225,9 @@ fn clear_availability_keeps_scores_and_share_flags() {
     let mut peers = PeerPerformance::new();
     let alice = peer("alice");
 
-    peers.record_advertisability(alice, true, t(0));
-    peers.record_header_announcement(alice, tip(1, 1), None, t(1));
-    peers.record_block_delivery(alice, hash(1), BlockHeight::from(1), None, t(2), Duration::from_millis(20), 1000);
+    peers.record_advertisability(&alice, true, t(0));
+    peers.record_header_announcement(&alice, tip(1, 1), None, t(1));
+    peers.record_block_delivery(&alice, hash(1), BlockHeight::from(1), None, t(2), Duration::from_millis(20), 1000);
 
     peers.clear_availability(&alice);
     assert!(!peers.peer_covers_fragment(&alice, &[hash(1)]));
@@ -237,10 +245,10 @@ fn peer_adversarial_keeps_reputation_stub_clears_claims_and_scores() {
     let mut peers = PeerPerformance::new();
     let alice = peer("alice");
 
-    peers.record_advertisability(alice, true, t(0));
-    peers.record_connection_failure(alice, t(1));
-    peers.record_header_announcement(alice, tip(1, 1), None, t(2));
-    peers.record_block_delivery(alice, hash(1), BlockHeight::from(1), None, t(3), Duration::from_millis(20), 1000);
+    peers.record_advertisability(&alice, true, t(0));
+    peers.record_connection_failure(&alice, t(1));
+    peers.record_header_announcement(&alice, tip(1, 1), None, t(2));
+    peers.record_block_delivery(&alice, hash(1), BlockHeight::from(1), None, t(3), Duration::from_millis(20), 1000);
 
     peers.mark_adversarial(&alice, t(4));
 
@@ -261,17 +269,17 @@ fn advertisability_latest_handshake_wins() {
     let mut peers = PeerPerformance::new();
     let alice = peer("alice");
 
-    peers.record_advertisability(alice, true, t(1));
+    peers.record_advertisability(&alice, true, t(1));
     assert!(peers.ok_for_sharing(&alice, t(10)));
 
-    peers.record_advertisability(alice, false, t(2));
+    peers.record_advertisability(&alice, false, t(2));
     assert_eq!(
         peers.share_flags(&alice),
         Some(PeerShareFlags { ever_connected: true, advertisable: false, failure_count: 0, adversarial: false })
     );
     assert!(!peers.ok_for_sharing(&alice, t(10)));
 
-    peers.record_advertisability(alice, true, t(3));
+    peers.record_advertisability(&alice, true, t(3));
     assert!(peers.ok_for_sharing(&alice, t(10)));
 }
 
@@ -282,14 +290,14 @@ fn connection_failure_blocks_sharing_until_malus_decays() {
 
     assert!(!peers.ok_for_sharing(&alice, t(10)));
 
-    peers.record_advertisability(alice, true, t(1));
+    peers.record_advertisability(&alice, true, t(1));
     assert!(peers.ok_for_sharing(&alice, t(10)));
 
-    peers.record_connection_failure(alice, t(2));
+    peers.record_connection_failure(&alice, t(2));
     assert_eq!(peers.share_flags(&alice).map(|f| f.failure_count), Some(1));
     assert!(!peers.ok_for_sharing(&alice, t(2)));
 
-    peers.record_connection_failure(alice, t(3));
+    peers.record_connection_failure(&alice, t(3));
     assert_eq!(peers.share_flags(&alice).map(|f| f.failure_count), Some(2));
     // Still high shortly after failures.
     assert!(!peers.ok_for_sharing(&alice, t(3)));
@@ -300,7 +308,7 @@ fn connection_failure_only_does_not_mark_ever_connected() {
     let mut peers = PeerPerformance::new();
     let alice = peer("alice");
 
-    peers.record_connection_failure(alice, t(1));
+    peers.record_connection_failure(&alice, t(1));
 
     assert_eq!(
         peers.share_flags(&alice),
@@ -315,7 +323,7 @@ fn connection_malus_decays_with_half_life_without_new_samples() {
 
     let mut peers = PeerPerformance::new();
     let alice = peer("alice");
-    peers.record_connection_failure(alice, t(0));
+    peers.record_connection_failure(&alice, t(0));
 
     let hl = peers.half_life_for(&alice);
     assert_eq!(hl, DEFAULT_PEER_MALUS_HALF_LIFE);
@@ -338,11 +346,11 @@ fn outbound_selection_prefers_never_connected_over_fresh_failure() {
     let bad = peer("bad:1");
     let mut peers = PeerPerformance::with_sources(
         BTreeSet::new(),
-        BTreeSet::from([good, bad]).into_iter().map(amaru_kernel::PeerCandidate::from).collect(),
+        BTreeSet::from([good.clone(), bad.clone()]),
         BTreeSet::new(),
         PeerMix::parse("snapshot~1").unwrap(),
     );
-    peers.record_connection_failure(bad, t(1));
+    peers.record_connection_failure(&bad, t(1));
 
     // A fresh failure ranks behind a never-connected peer, so the one open slot stays with the healthy peer.
     for i in 0..20u8 {
@@ -356,7 +364,7 @@ fn outbound_selection_prefers_never_connected_over_fresh_failure() {
         });
         assert_eq!(
             picked.outbound.iter().map(|p| p.candidate.as_peer()).collect::<Vec<_>>(),
-            vec![Some(good)],
+            vec![good.as_peer()],
             "seed {i} offered the failed peer"
         );
     }
@@ -378,8 +386,8 @@ fn failed_hostname_is_offered_when_nothing_better_remains() {
         BTreeSet::new(),
         PeerMix::parse("snapshot~1@10s").unwrap(),
     );
-    peers.note_dial(PeerSource::Snapshot, &host, resolved, t(0));
-    peers.record_connection_failure(resolved, t(0));
+    peers.note_dial(PeerSource::Snapshot, &host, &resolved, t(0));
+    peers.record_connection_failure(&resolved, t(0));
 
     let picked = peers.select_outbound(SelectOutboundParams {
         open: 1,
@@ -409,8 +417,8 @@ fn open_slots_fill_worse_scores_after_better_ones() {
         BTreeSet::new(),
         PeerMix::parse("snapshot~1@10s").unwrap(),
     );
-    peers.note_dial(PeerSource::Snapshot, &failed, resolved, t(0));
-    peers.record_connection_failure(resolved, t(0));
+    peers.note_dial(PeerSource::Snapshot, &failed, &resolved, t(0));
+    peers.record_connection_failure(&resolved, t(0));
 
     let picked = peers.select_outbound(SelectOutboundParams {
         open: 2,
@@ -428,22 +436,20 @@ fn open_slots_fill_worse_scores_after_better_ones() {
 fn outbound_selection_prefers_never_connected_over_uninteresting() {
     use std::collections::BTreeSet;
 
-    use amaru_kernel::PeerCandidate;
-
     use crate::performance::{PeerMix, SelectOutboundParams};
 
     let fresh = peer("10.0.0.1:1");
     let dull = peer("10.0.0.2:2");
     let mut peers = PeerPerformance::with_sources(
         BTreeSet::new(),
-        BTreeSet::from([fresh, dull]).into_iter().map(PeerCandidate::from).collect(),
+        BTreeSet::from([fresh.clone(), dull.clone()]),
         BTreeSet::new(),
         PeerMix::parse("snapshot~1").unwrap(),
     );
     let (dull_id, _) = conn_ids();
     let at = observed(1, 0);
-    peers.record_connection_established(connection_record(dull, dull_id, at, false), at);
-    peers.record_uninteresting(dull, dull_id, at);
+    peers.record_connection_established(connection_record(&dull, dull_id, at, false), at);
+    peers.record_uninteresting(&dull, dull_id, at);
 
     for i in 0..20u8 {
         let picked = peers.select_outbound(SelectOutboundParams {
@@ -455,7 +461,7 @@ fn outbound_selection_prefers_never_connected_over_uninteresting() {
         });
         assert_eq!(
             picked.outbound.iter().map(|p| p.candidate.as_peer()).collect::<Vec<_>>(),
-            vec![Some(fresh)],
+            vec![fresh.as_peer()],
             "seed {i} offered the uninteresting peer"
         );
     }
@@ -465,23 +471,21 @@ fn outbound_selection_prefers_never_connected_over_uninteresting() {
 fn one_point_of_malus_is_the_next_outbound_bucket() {
     use std::collections::BTreeSet;
 
-    use amaru_kernel::PeerCandidate;
-
     use crate::performance::{PeerMix, SelectOutboundParams};
 
     let clean = peer("10.0.0.1:1");
     let dull = peer("10.0.0.2:2");
     let mut peers = PeerPerformance::with_sources(
         BTreeSet::new(),
-        BTreeSet::from([clean, dull]).into_iter().map(PeerCandidate::from).collect(),
+        BTreeSet::from([clean.clone(), dull.clone()]),
         BTreeSet::new(),
         PeerMix::parse("snapshot~1").unwrap(),
     );
     let (clean_id, dull_id) = conn_ids();
     let at = observed(1, 0);
-    peers.record_connection_established(connection_record(clean, clean_id, at, false), at);
-    peers.record_connection_established(connection_record(dull, dull_id, at, false), at);
-    peers.record_uninteresting(dull, dull_id, at);
+    peers.record_connection_established(connection_record(&clean, clean_id, at, false), at);
+    peers.record_connection_established(connection_record(&dull, dull_id, at, false), at);
+    peers.record_uninteresting(&dull, dull_id, at);
 
     for i in 0..20u8 {
         let picked = peers.select_outbound(SelectOutboundParams {
@@ -493,7 +497,7 @@ fn one_point_of_malus_is_the_next_outbound_bucket() {
         });
         assert_eq!(
             picked.outbound.iter().map(|p| p.candidate.as_peer()).collect::<Vec<_>>(),
-            vec![Some(clean)],
+            vec![clean.as_peer()],
             "seed {i} drew the uninteresting peer into the best bucket"
         );
     }
@@ -507,7 +511,7 @@ fn one_point_of_malus_is_the_next_outbound_bucket() {
     });
     assert_eq!(
         picked.outbound.iter().map(|p| p.candidate.as_peer()).collect::<Vec<_>>(),
-        vec![Some(clean), Some(dull)],
+        vec![clean.as_peer(), dull.as_peer()],
         "the next bucket still fills an open slot"
     );
 }
@@ -516,21 +520,19 @@ fn one_point_of_malus_is_the_next_outbound_bucket() {
 fn half_a_point_stays_in_the_outbound_bucket() {
     use std::collections::BTreeSet;
 
-    use amaru_kernel::PeerCandidate;
-
     use crate::performance::{PeerMix, SelectOutboundParams};
 
     let fresh = peer("10.0.0.1:1");
     let clean = peer("10.0.0.2:2");
     let mut peers = PeerPerformance::with_sources(
         BTreeSet::new(),
-        BTreeSet::from([fresh, clean]).into_iter().map(PeerCandidate::from).collect(),
+        BTreeSet::from([fresh.clone(), clean.clone()]),
         BTreeSet::new(),
         PeerMix::parse("snapshot~1").unwrap(),
     );
     let (clean_id, _) = conn_ids();
     let at = observed(1, 0);
-    peers.record_connection_established(connection_record(clean, clean_id, at, false), at);
+    peers.record_connection_established(connection_record(&clean, clean_id, at, false), at);
 
     let mut seen = BTreeSet::new();
     for i in 0..32u8 {
@@ -543,8 +545,8 @@ fn half_a_point_stays_in_the_outbound_bucket() {
         });
         seen.insert(picked.outbound.first().and_then(|pick| pick.candidate.as_peer()));
     }
-    assert!(seen.contains(&Some(fresh)), "a never-connected peer stays in the bucket: {seen:?}");
-    assert!(seen.contains(&Some(clean)), "half a point below the best stays in the bucket: {seen:?}");
+    assert!(seen.contains(&fresh.as_peer()), "a never-connected peer stays in the bucket: {seen:?}");
+    assert!(seen.contains(&clean.as_peer()), "half a point below the best stays in the bucket: {seen:?}");
 }
 
 #[test]
@@ -553,9 +555,9 @@ fn uninteresting_miss_blocks_sharing() {
     let alice = peer("alice");
     let (id, _) = conn_ids();
     let at = observed(1, 0);
-    peers.record_connection_established(connection_record(alice, id, at, true), at);
+    peers.record_connection_established(connection_record(&alice, id, at, true), at);
     assert!(peers.ok_for_sharing(&alice, t(1)));
-    peers.record_uninteresting(alice, id, at);
+    peers.record_uninteresting(&alice, id, at);
     assert!(!peers.ok_for_sharing(&alice, t(1)));
 }
 
@@ -565,31 +567,31 @@ fn a_close_remembers_an_uninteresting_mark() {
     let alice = peer("10.0.0.1:1");
     let (id, other) = conn_ids();
     let at = observed(1, 0);
-    peers.record_connection_established(connection_record(alice, id, at, false), at);
-    peers.record_connection_established(connection_record(alice, other, at, false), at);
+    peers.record_connection_established(connection_record(&alice, id, at, false), at);
+    peers.record_connection_established(connection_record(&alice, other, at, false), at);
 
-    peers.record_uninteresting(alice, id, at);
-    peers.record_connection_closed(alice, other, CloseReason::BearerEnded, observed(2, 0));
+    peers.record_uninteresting(&alice, id, at);
+    peers.record_connection_closed(&alice, other, CloseReason::BearerEnded, observed(2, 0));
     let view = peers.query_peer_view(0).expect("generation moved");
     assert!(
         matches!(
-            view.closes.get(&alice).copied(),
+            view.closes.get(&socket(&alice)).copied(),
             Some(DialOutcome::Closed { conn_id, uninteresting: false, .. }) if conn_id == other
         ),
         "a different bearer does not make this close uninteresting: {:?}",
-        view.closes.get(&alice)
+        view.closes.get(&socket(&alice))
     );
-    assert!(view.uninteresting.iter().any(|mark| mark.peer == alice && mark.conn_id == id));
+    assert!(view.uninteresting.iter().any(|mark| mark.peer == socket(&alice) && mark.conn_id == id));
 
-    peers.record_connection_closed(alice, id, CloseReason::BearerEnded, observed(3, 0));
+    peers.record_connection_closed(&alice, id, CloseReason::BearerEnded, observed(3, 0));
     let view = peers.query_peer_view(0).expect("close moved the generation");
     assert!(
         matches!(
-            view.closes.get(&alice).copied(),
+            view.closes.get(&socket(&alice)).copied(),
             Some(DialOutcome::Closed { conn_id, uninteresting: true, .. }) if conn_id == id
         ),
         "the close keeps the mark that belonged to this bearer: {:?}",
-        view.closes.get(&alice)
+        view.closes.get(&socket(&alice))
     );
     assert!(view.uninteresting.iter().all(|mark| mark.conn_id != id));
 }
@@ -623,8 +625,6 @@ fn outbound_selection_picks_unresolved_host() {
 #[test]
 fn outbound_selection_skips_excluded_unresolved_host() {
     use std::collections::BTreeSet;
-
-    use amaru_kernel::PeerCandidate;
 
     use crate::performance::{PeerMix, SelectOutboundParams};
 
@@ -662,7 +662,7 @@ fn note_dial_keeps_hostname_in_pool_and_marks_origin() {
         BTreeSet::new(),
         PeerMix::parse("static~1").unwrap(),
     );
-    peers.note_dial(PeerSource::Static, &host, resolved, t(1));
+    peers.note_dial(PeerSource::Static, &host, &resolved, t(1));
     assert!(peers.is_static_peer(&resolved));
     let picked = peers.select_outbound(SelectOutboundParams {
         open: 1,
@@ -682,7 +682,7 @@ fn inbound_mix_slots_are_allotted_not_dialed() {
 
     let static_peer = peer("10.0.0.1:1");
     let peers = PeerPerformance::with_sources(
-        BTreeSet::from([static_peer]).into_iter().map(amaru_kernel::PeerCandidate::from).collect(),
+        BTreeSet::from([static_peer.clone()]),
         BTreeSet::new(),
         BTreeSet::new(),
         PeerMix::parse("inbound~1, static~1").unwrap(),
@@ -705,10 +705,10 @@ fn ranking_prefers_faster_delivery() {
     let slow = peer("slow");
     let partial = peer("partial");
 
-    peers.record_header_announcement(fast, tip(1, 1), None, t(1));
-    peers.record_header_announcement(fast, tip(2, 2), Some(hash(1)), t(2));
+    peers.record_header_announcement(&fast, tip(1, 1), None, t(1));
+    peers.record_header_announcement(&fast, tip(2, 2), Some(hash(1)), t(2));
     peers.record_block_delivery(
-        fast,
+        &fast,
         hash(2),
         BlockHeight::from(2),
         Some(hash(1)),
@@ -717,10 +717,10 @@ fn ranking_prefers_faster_delivery() {
         90_000,
     );
 
-    peers.record_header_announcement(slow, tip(1, 1), None, t(1));
-    peers.record_header_announcement(slow, tip(2, 2), Some(hash(1)), t(2));
+    peers.record_header_announcement(&slow, tip(1, 1), None, t(1));
+    peers.record_header_announcement(&slow, tip(2, 2), Some(hash(1)), t(2));
     peers.record_block_delivery(
-        slow,
+        &slow,
         hash(2),
         BlockHeight::from(2),
         Some(hash(1)),
@@ -729,12 +729,12 @@ fn ranking_prefers_faster_delivery() {
         90_000,
     );
 
-    peers.record_header_announcement(partial, tip(1, 1), None, t(1));
+    peers.record_header_announcement(&partial, tip(1, 1), None, t(1));
 
     let set = peers.select_peers_for_fetch(select(vec![hash(1), hash(2)], 3));
     assert!(!set.weak);
-    assert_eq!(set.peers, vec![fast, slow]);
-    assert!(!set.peers.contains(&partial));
+    assert_eq!(set.peers, vec![socket(&fast), socket(&slow)]);
+    assert!(!set.peers.contains(&socket(&partial)));
 }
 
 #[test]
@@ -743,13 +743,13 @@ fn prefix_only_peer_not_selected_for_range() {
     let prefix = peer("prefix");
     let full = peer("full");
 
-    peers.record_header_announcement(prefix, tip(1, 1), None, t(1));
-    peers.record_header_announcement(full, tip(1, 1), None, t(1));
-    peers.record_header_announcement(full, tip(2, 2), Some(hash(1)), t(2));
+    peers.record_header_announcement(&prefix, tip(1, 1), None, t(1));
+    peers.record_header_announcement(&full, tip(1, 1), None, t(1));
+    peers.record_header_announcement(&full, tip(2, 2), Some(hash(1)), t(2));
 
     let set = peers.select_peers_for_fetch(select(vec![hash(1), hash(2)], 5));
-    assert_eq!(set.peers, vec![full]);
-    assert!(!set.peers.contains(&prefix));
+    assert_eq!(set.peers, vec![socket(&full)]);
+    assert!(!set.peers.contains(&socket(&prefix)));
 }
 
 #[test]
@@ -768,11 +768,11 @@ fn after_intersect_selection_becomes_non_empty() {
     let empty = peers.select_peers_for_fetch(select(vec![hash(5)], 5));
     assert!(empty.weak);
 
-    peers.record_intersection(alice, tip(5, 5), Some(hash(4)), t(1));
+    peers.record_intersection(&alice, tip(5, 5), Some(hash(4)), t(1));
 
     let set = peers.select_peers_for_fetch(select(vec![hash(5)], 5));
     assert!(!set.weak);
-    assert_eq!(set.peers, vec![alice]);
+    assert_eq!(set.peers, vec![socket(&alice)]);
 }
 
 #[test]
@@ -781,20 +781,20 @@ fn later_announcer_is_selected_when_the_first_is_excluded() {
     let alice = peer("alice");
     let bob = peer("bob");
 
-    peers.record_header_announcement(alice, tip(1, 1), None, t(1));
+    peers.record_header_announcement(&alice, tip(1, 1), None, t(1));
     let first = peers.select_peers_for_fetch(select(vec![hash(1)], 3));
     assert!(!first.weak);
-    assert_eq!(first.peers, vec![alice]);
+    assert_eq!(first.peers, vec![socket(&alice)]);
 
-    peers.record_header_announcement(bob, tip(1, 1), None, t(2));
+    peers.record_header_announcement(&bob, tip(1, 1), None, t(2));
     let mut again = select(vec![hash(1)], 3);
-    again.exclude = vec![alice];
+    again.exclude = vec![socket(&alice)];
     let second = peers.select_peers_for_fetch(again);
     assert!(!second.weak);
-    assert_eq!(second.peers, vec![bob]);
+    assert_eq!(second.peers, vec![socket(&bob)]);
 
     let mut nobody = select(vec![hash(1)], 3);
-    nobody.exclude = vec![alice, bob];
+    nobody.exclude = vec![socket(&alice), socket(&bob)];
     let third = peers.select_peers_for_fetch(nobody);
     assert!(third.weak);
     assert!(third.peers.is_empty());
@@ -805,7 +805,7 @@ fn max_peers_bounds_selection() {
     let mut peers = PeerPerformance::new();
     for i in 0..10u8 {
         let p = peer(&format!("p{i}"));
-        peers.record_header_announcement(p, tip(1, 1), None, t(1));
+        peers.record_header_announcement(&p, tip(1, 1), None, t(1));
     }
     let set = peers.select_peers_for_fetch(select(vec![hash(1)], 3));
     assert_eq!(set.peers.len(), 3);
@@ -818,16 +818,16 @@ fn churn_ranks_unreliable_peers_first() {
     let good = peer("good");
     let bad = peer("bad");
 
-    peers.record_header_announcement(good, tip(1, 1), None, t(1));
-    peers.record_block_delivery(good, hash(1), BlockHeight::from(1), None, t(2), Duration::from_millis(10), 1000);
+    peers.record_header_announcement(&good, tip(1, 1), None, t(1));
+    peers.record_block_delivery(&good, hash(1), BlockHeight::from(1), None, t(2), Duration::from_millis(10), 1000);
 
-    peers.record_header_announcement(bad, tip(1, 1), None, t(1));
+    peers.record_header_announcement(&bad, tip(1, 1), None, t(1));
     peers.record_fetch_failure(std::slice::from_ref(&bad), t(3));
     peers.record_fetch_failure(std::slice::from_ref(&bad), t(4));
 
-    let ranked = peers.rank_peers_for_churn(&[good, bad], t(5));
-    assert_eq!(ranked[0].peer, bad);
-    assert_eq!(ranked[1].peer, good);
+    let ranked = peers.rank_peers_for_churn(&[good.clone(), bad.clone()], t(5));
+    assert_eq!(ranked[0].peer, socket(&bad));
+    assert_eq!(ranked[1].peer, socket(&good));
 }
 
 #[test]
@@ -835,8 +835,8 @@ fn claim_kind_strength_prefers_delivery_over_intersection() {
     let mut peers = PeerPerformance::new();
     let alice = peer("alice");
 
-    peers.record_intersection(alice, tip(1, 1), None, t(1));
-    peers.record_block_delivery(alice, hash(1), BlockHeight::from(1), None, t(2), Duration::from_millis(5), 100);
+    peers.record_intersection(&alice, tip(1, 1), None, t(1));
+    peers.record_block_delivery(&alice, hash(1), BlockHeight::from(1), None, t(2), Duration::from_millis(5), 100);
 
     let claimants = peers.direct_claimants(&hash(1));
     assert_eq!(claimants.len(), 1);
@@ -849,8 +849,8 @@ fn header_lag_records_zero_for_first_announcer_and_delay_for_late() {
     let alice = peer("alice");
     let bob = peer("bob");
 
-    peers.record_header_announcement(alice, tip(1, 1), None, t(1));
-    peers.record_header_announcement(bob, tip(1, 1), None, t(3));
+    peers.record_header_announcement(&alice, tip(1, 1), None, t(1));
+    peers.record_header_announcement(&bob, tip(1, 1), None, t(3));
 
     assert_eq!(peers.scores(&alice).header_lag_ewma, Some(Duration::ZERO));
     assert_eq!(peers.scores(&bob).header_lag_ewma, Some(Duration::from_secs(2)));
@@ -866,12 +866,12 @@ fn header_received_and_peer_claim_are_independent_maps() {
     let mut headers = HeaderPerformance::new();
     let alice = peer("alice");
 
-    peers.record_header_announcement(alice, tip(1, 1), None, t(1));
-    headers.apply_header_received(alice, tip(1, 1), t(1), 1_000, Duration::ZERO, false);
+    peers.record_header_announcement(&alice, tip(1, 1), None, t(1));
+    headers.apply_header_received(&alice, tip(1, 1), t(1), 1_000, Duration::ZERO, false);
 
     assert_eq!(headers.lifecycle_count(), 1);
     assert!(peers.peer_covers_fragment(&alice, &[hash(1)]));
-    assert_eq!(peers.first_announced_at(&hash(1)).map(|(p, _)| p), Some(alice));
+    assert_eq!(peers.first_announced_at(&hash(1)).map(|(p, _)| p), Some(socket(&alice)));
 }
 
 #[test]
@@ -880,11 +880,11 @@ fn first_header_announcer_peer_is_retained() {
     let alice = peer("alice");
     let bob = peer("bob");
 
-    headers.apply_header_received(alice, tip(1, 1), t(1), 1_000, Duration::ZERO, false);
+    headers.apply_header_received(&alice, tip(1, 1), t(1), 1_000, Duration::ZERO, false);
     // Later announcer must not overwrite the first peer or slot interval.
-    headers.apply_header_received(bob, tip(1, 1), t(2), 9_999, Duration::ZERO, false);
+    headers.apply_header_received(&bob, tip(1, 1), t(2), 9_999, Duration::ZERO, false);
 
-    assert_eq!(headers.first_announcer(&hash(1)), Some(alice));
+    assert_eq!(headers.first_announcer(&hash(1)), Some(socket(&alice)));
     assert_eq!(headers.slot_start_to_header_micros(&hash(1)), Some(1_000));
 }
 
@@ -892,15 +892,15 @@ fn first_header_announcer_peer_is_retained() {
 fn blocks_requested_and_downloaded_then_valid_closes_lifecycle() {
     let mut headers = HeaderPerformance::new();
     let alice = peer("alice");
-    headers.apply_header_received(alice, tip(1, 1), t(1), 500, Duration::from_micros(999_500), false);
+    headers.apply_header_received(&alice, tip(1, 1), t(1), 500, Duration::from_micros(999_500), false);
     headers.apply_blocks_requested(&[hash(1)], t(2));
-    let received = headers.apply_block_downloaded(alice, &hash(1), BlockHeight::from(1), Slot::from(1), 100, t(3));
+    let received = headers.apply_block_downloaded(&alice, &hash(1), BlockHeight::from(1), Slot::from(1), 100, t(3));
     assert!(matches!(
         &received[..],
         [
             super::HeaderTelemetry::Received { rank: 1, peer, .. },
             super::HeaderTelemetry::BlockDelay { delay_micros: 2_000_500, .. },
-        ] if *peer == alice
+        ] if *peer == socket(&alice)
     ));
     assert_eq!(headers.lifecycle_count(), 1);
     let telemetry = headers.apply_block_valid(&hash(1), BlockHeight::from(1), Slot::from(1), t(4), false);
@@ -914,7 +914,9 @@ fn blocks_requested_and_downloaded_then_valid_closes_lifecycle() {
             ..
         }
     ));
-    assert!(matches!(&telemetry[1], super::HeaderTelemetry::Adopted { peer: Some(peer), .. } if *peer == alice));
+    assert!(
+        matches!(&telemetry[1], super::HeaderTelemetry::Adopted { peer: Some(peer), .. } if *peer == socket(&alice))
+    );
 }
 
 #[test_case::test_case(500, Duration::from_micros(999_500), &[t(3)], vec![2_000_500] ; "first body of an on-time block")]
@@ -930,10 +932,10 @@ fn block_delay_is_measured_on_the_first_body(
 ) {
     let mut headers = HeaderPerformance::new();
     let alice = peer("alice");
-    headers.apply_header_received(alice, tip(1, 1), t(1), slot_start_to_header, slot_onset, false);
+    headers.apply_header_received(&alice, tip(1, 1), t(1), slot_start_to_header, slot_onset, false);
     let delays: Vec<u64> = downloads
         .iter()
-        .flat_map(|at| headers.apply_block_downloaded(alice, &hash(1), BlockHeight::from(1), Slot::from(1), 100, *at))
+        .flat_map(|at| headers.apply_block_downloaded(&alice, &hash(1), BlockHeight::from(1), Slot::from(1), 100, *at))
         .filter_map(|event| {
             if let super::HeaderTelemetry::BlockDelay { delay_micros, .. } = event { Some(delay_micros) } else { None }
         })
@@ -944,7 +946,7 @@ fn block_delay_is_measured_on_the_first_body(
 #[test]
 fn fork_started_and_closed_on_valid_block() {
     let mut headers = HeaderPerformance::new();
-    headers.apply_header_received(peer("alice"), tip(1, 1), t(1), 0, Duration::ZERO, false);
+    headers.apply_header_received(&peer("alice"), tip(1, 1), t(1), 0, Duration::ZERO, false);
     assert!(headers.apply_fork_started(tip(1, 1), t(1)).is_empty());
     assert!(headers.has_fork_switch(&hash(1)));
     let telemetry = headers.apply_block_valid(&hash(1), BlockHeight::from(1), Slot::from(1), t(2), false);
@@ -955,7 +957,7 @@ fn fork_started_and_closed_on_valid_block() {
 #[test]
 fn slot_start_metric_omitted_while_syncing() {
     let mut headers = HeaderPerformance::new();
-    headers.apply_header_received(peer("alice"), tip(1, 1), t(1), 42_000, Duration::ZERO, false);
+    headers.apply_header_received(&peer("alice"), tip(1, 1), t(1), 42_000, Duration::ZERO, false);
     let telemetry = headers.apply_block_valid(&hash(1), BlockHeight::from(1), Slot::from(1), t(2), true);
     assert_eq!(headers.lifecycle_count(), 0);
     assert!(matches!(
@@ -972,20 +974,21 @@ fn slot_start_metric_omitted_while_syncing() {
 fn announcement_logs_three_peers_and_deliveries_keep_arrival_order() {
     let mut headers = HeaderPerformance::new();
     let peers: Vec<Peer> = (1..=4).map(|port| Peer::for_test(3000 + port)).collect();
-    let announced: Vec<_> = peers
+    let keys: Vec<PeerCandidate> = peers.iter().copied().map(PeerCandidate::from).collect();
+    let announced: Vec<_> = keys
         .iter()
-        .flat_map(|peer| headers.apply_header_received(*peer, tip(1, 1), t(1), 0, Duration::ZERO, false))
+        .flat_map(|peer| headers.apply_header_received(peer, tip(1, 1), t(1), 0, Duration::ZERO, false))
         .collect();
     assert_eq!(announced.len(), 3);
     assert!(matches!(&announced[0], super::HeaderTelemetry::Announced { rank: 1, peer, .. } if *peer == peers[0]));
     assert!(matches!(&announced[2], super::HeaderTelemetry::Announced { rank: 3, peer, .. } if *peer == peers[2]));
-    assert!(headers.apply_header_received(peers[0], tip(1, 1), t(2), 0, Duration::ZERO, false).is_empty());
+    assert!(headers.apply_header_received(&keys[0], tip(1, 1), t(2), 0, Duration::ZERO, false).is_empty());
 
-    let first = headers.apply_block_downloaded(peers[2], &hash(1), BlockHeight::from(1), Slot::from(1), 100, t(3));
+    let first = headers.apply_block_downloaded(&keys[2], &hash(1), BlockHeight::from(1), Slot::from(1), 100, t(3));
     assert!(
-        headers.apply_block_downloaded(peers[2], &hash(1), BlockHeight::from(1), Slot::from(1), 100, t(4)).is_empty()
+        headers.apply_block_downloaded(&keys[2], &hash(1), BlockHeight::from(1), Slot::from(1), 100, t(4)).is_empty()
     );
-    let second = headers.apply_block_downloaded(peers[0], &hash(1), BlockHeight::from(1), Slot::from(1), 100, t(5));
+    let second = headers.apply_block_downloaded(&keys[0], &hash(1), BlockHeight::from(1), Slot::from(1), 100, t(5));
     assert!(matches!(
         &first[..],
         [
@@ -1007,27 +1010,27 @@ fn already_stored_header_does_not_open_a_rank_one_announcement() {
     let alice = peer("alice");
     let bob = peer("bob");
 
-    let first = headers.apply_header_received(alice, tip(1, 1), t(1), 1_000, Duration::ZERO, false);
+    let first = headers.apply_header_received(&alice, tip(1, 1), t(1), 1_000, Duration::ZERO, false);
     assert!(matches!(&first[..], [super::HeaderTelemetry::Announced { rank: 1, .. }]));
 
     // A later peer extends the open list and leaves the first announcer's interval in place.
-    let second = headers.apply_header_received(bob, tip(1, 1), t(2), 9_000, Duration::ZERO, true);
-    assert!(matches!(&second[..], [super::HeaderTelemetry::Announced { rank: 2, peer, .. }] if *peer == bob));
-    assert_eq!(headers.first_announcer(&hash(1)), Some(alice));
+    let second = headers.apply_header_received(&bob, tip(1, 1), t(2), 9_000, Duration::ZERO, true);
+    assert!(matches!(&second[..], [super::HeaderTelemetry::Announced { rank: 2, peer, .. }] if *peer == socket(&bob)));
+    assert_eq!(headers.first_announcer(&hash(1)), Some(socket(&alice)));
     assert_eq!(headers.slot_start_to_header_micros(&hash(1)), Some(1_000));
 
     headers.apply_block_valid(&hash(1), BlockHeight::from(1), Slot::from(1), t(3), false);
     assert!(
-        headers.apply_header_received(peer("carol"), tip(1, 1), t(4), 1, Duration::ZERO, true).is_empty(),
+        headers.apply_header_received(&peer("carol"), tip(1, 1), t(4), 1, Duration::ZERO, true).is_empty(),
         "an adopted header is not announced again"
     );
-    assert!(headers.apply_header_received(peer("dave"), tip(1, 1), t(4), 1, Duration::ZERO, false).is_empty());
+    assert!(headers.apply_header_received(&peer("dave"), tip(1, 1), t(4), 1, Duration::ZERO, false).is_empty());
     headers.apply_prune_below(BlockHeight::from(2), t(5));
-    assert!(headers.apply_header_received(peer("carol"), tip(1, 1), t(5), 1, Duration::ZERO, true).is_empty());
+    assert!(headers.apply_header_received(&peer("carol"), tip(1, 1), t(5), 1, Duration::ZERO, true).is_empty());
     assert_eq!(headers.lifecycle_count(), 0);
 
     // A stored header this node never collected announcers for stays silent.
-    assert!(headers.apply_header_received(alice, tip(9, 9), t(6), 1, Duration::ZERO, true).is_empty());
+    assert!(headers.apply_header_received(&alice, tip(9, 9), t(6), 1, Duration::ZERO, true).is_empty());
     assert_eq!(headers.lifecycle_count(), 0);
 }
 
@@ -1037,7 +1040,7 @@ fn block_requested_omits_identity_until_a_header_is_known() {
     let asked = headers.apply_peers_asked(&[hash(1)], &[peer("alice")], t(1));
     assert!(matches!(&asked[..], [super::HeaderTelemetry::Requested { slot: None, block_height: None, .. }]));
 
-    headers.apply_header_received(peer("alice"), tip(1, 1), t(2), 0, Duration::ZERO, false);
+    headers.apply_header_received(&peer("alice"), tip(1, 1), t(2), 0, Duration::ZERO, false);
     let later = headers.apply_peers_asked(&[hash(2)], &[peer("alice")], t(3));
     assert!(matches!(&later[..], [super::HeaderTelemetry::Requested { slot: None, block_height: None, .. }]));
     let known = headers.apply_peers_asked(&[hash(1)], &[peer("alice")], t(3));
@@ -1051,20 +1054,20 @@ fn blockperf_latencies_follow_slot_onset_and_the_peer_who_was_asked() {
     let bob = peer("bob");
     let onset = Duration::from_millis(500);
 
-    let announced = headers.apply_header_received(alice, tip(1, 1), t(1), 500_000, onset, false);
+    let announced = headers.apply_header_received(&alice, tip(1, 1), t(1), 500_000, onset, false);
     assert!(matches!(&announced[..], [super::HeaderTelemetry::Announced { slot_latency_ms: Some(500), rank: 1, .. }]));
-    let later = headers.apply_header_received(bob, tip(1, 1), t(2), 0, onset, true);
+    let later = headers.apply_header_received(&bob, tip(1, 1), t(2), 0, onset, true);
     assert!(matches!(&later[..], [super::HeaderTelemetry::Announced { slot_latency_ms: Some(1_500), rank: 2, .. }]));
 
-    let asked = headers.apply_peers_asked(&[hash(1)], &[alice], t(3));
+    let asked = headers.apply_peers_asked(&[hash(1)], std::slice::from_ref(&alice), t(3));
     assert!(matches!(
         &asked[..],
         [super::HeaderTelemetry::Requested { slot: Some(1), block_height: Some(1), slot_latency_ms: Some(2_500), .. }]
     ));
     // A repeat ask does not move Alice's request time. Bob is a later, staggered ask.
-    headers.apply_peers_asked(&[hash(1)], &[alice, bob], t(4));
+    headers.apply_peers_asked(&[hash(1)], &[alice.clone(), bob.clone()], t(4));
 
-    let from_alice = headers.apply_block_downloaded(alice, &hash(1), BlockHeight::from(1), Slot::from(1), 100, t(5));
+    let from_alice = headers.apply_block_downloaded(&alice, &hash(1), BlockHeight::from(1), Slot::from(1), 100, t(5));
     assert!(matches!(
         &from_alice[..],
         [
@@ -1077,7 +1080,7 @@ fn blockperf_latencies_follow_slot_onset_and_the_peer_who_was_asked() {
             super::HeaderTelemetry::BlockDelay { delay_micros: 4_500_000, .. },
         ]
     ));
-    let from_bob = headers.apply_block_downloaded(bob, &hash(1), BlockHeight::from(1), Slot::from(1), 100, t(5));
+    let from_bob = headers.apply_block_downloaded(&bob, &hash(1), BlockHeight::from(1), Slot::from(1), 100, t(5));
     assert!(matches!(&from_bob[..], [super::HeaderTelemetry::Received { fetch_latency_ms: Some(1_000), rank: 2, .. }]));
 
     let adopted = headers.apply_block_valid(&hash(1), BlockHeight::from(1), Slot::from(1), t(6), false);
@@ -1087,8 +1090,8 @@ fn blockperf_latencies_follow_slot_onset_and_the_peer_who_was_asked() {
 #[test]
 fn prune_below_closes_open_lifecycles_as_pruned() {
     let mut headers = HeaderPerformance::new();
-    headers.apply_header_received(peer("alice"), tip(1, 1), t(1), 0, Duration::ZERO, false);
-    headers.apply_header_received(peer("alice"), tip(5, 5), t(2), 0, Duration::ZERO, false);
+    headers.apply_header_received(&peer("alice"), tip(1, 1), t(1), 0, Duration::ZERO, false);
+    headers.apply_header_received(&peer("alice"), tip(5, 5), t(2), 0, Duration::ZERO, false);
     assert_eq!(headers.lifecycle_count(), 2);
     let pruned = headers.apply_prune_below(BlockHeight::from(5), t(3));
     assert_eq!(headers.lifecycle_count(), 1);
@@ -1111,14 +1114,14 @@ fn effect_constructors_mutate_resource_via_run() {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
     let alice = peer("alice");
-    let effect = Performance::record_intersection(alice, tip(7, 7), None, t(1));
+    let effect = Performance::record_intersection(socket(&alice), tip(7, 7), None, t(1));
     let _ = rt.block_on(Box::new(effect).run(resources.clone()));
 
     let select_effect = Performance::select_peers_for_fetch(select(vec![hash(7)], 5));
     let response = rt.block_on(Box::new(select_effect).run(resources));
     let set = *response.cast::<super::FetchPeerSet>().expect("FetchPeerSet response");
     assert!(!set.weak);
-    assert_eq!(set.peers, vec![alice]);
+    assert_eq!(set.peers, vec![socket(&alice)]);
 }
 
 #[test]
@@ -1296,9 +1299,14 @@ fn observed(elapsed_secs: u64, offset_secs: u64) -> ObservedAt {
     ObservedAt::new(Duration::from_secs(elapsed_secs), Duration::from_secs(offset_secs))
 }
 
-fn connection_record(peer: Peer, conn_id: ConnectionId, at: ObservedAt, advertisable: bool) -> ConnectionRecord {
+fn connection_record(
+    peer: &PeerCandidate,
+    conn_id: ConnectionId,
+    at: ObservedAt,
+    advertisable: bool,
+) -> ConnectionRecord {
     ConnectionRecord {
-        peer,
+        peer: socket(peer),
         conn_id,
         direction: ConnectionDirection::Outbound,
         full_duplex: false,
@@ -1323,7 +1331,7 @@ fn established_connection_is_stored_and_marks_ever_connected() {
     let (id, _) = conn_ids();
     let established_at = observed(1, 0);
     let at = observed(2, 5);
-    let mut record = connection_record(alice, id, established_at, false);
+    let mut record = connection_record(&alice, id, established_at, false);
     record.full_duplex = true;
     record.direction = ConnectionDirection::Inbound;
     peers.record_connection_established(record.clone(), at);
@@ -1342,20 +1350,20 @@ fn established_connection_is_stored_and_marks_ever_connected() {
 fn last_close_clears_claims_and_keeps_reputation() {
     let mut peers = PeerPerformance::new();
     let alice = peer("alice");
-    peers.record_intersection(alice, tip(1, 1), None, t(1));
+    peers.record_intersection(&alice, tip(1, 1), None, t(1));
     let at = observed(4, 9);
     let (id_a, id_b) = conn_ids();
-    peers.record_connection_established(connection_record(alice, id_a, at, true), at);
-    peers.record_connection_established(connection_record(alice, id_b, at, true), at);
+    peers.record_connection_established(connection_record(&alice, id_a, at, true), at);
+    peers.record_connection_established(connection_record(&alice, id_b, at, true), at);
 
-    peers.record_connection_closed(alice, id_a, CloseReason::BearerEnded, at);
+    peers.record_connection_closed(&alice, id_a, CloseReason::BearerEnded, at);
     let mid = peers.snapshot(&alice).expect("peer row");
     assert!(!mid.tips.is_empty(), "claims stay while another bearer is live");
     assert!(peers.connection(id_b).is_some());
     assert_eq!(peers.last_close(&alice), Some((id_a, CloseReason::BearerEnded, at)));
 
     let later = observed(5, 9);
-    peers.record_connection_closed(alice, id_b, CloseReason::LocalDisconnect, later);
+    peers.record_connection_closed(&alice, id_b, CloseReason::LocalDisconnect, later);
     let end = peers.snapshot(&alice).expect("reputation stub");
     assert!(end.tips.is_empty());
     assert!(end.share.ever_connected);
@@ -1370,15 +1378,15 @@ fn close_for_unknown_connection_or_other_peer_changes_nothing() {
     let mut peers = PeerPerformance::new();
     let alice = peer("alice");
     let bob = peer("bob");
-    peers.record_intersection(alice, tip(1, 1), None, t(1));
+    peers.record_intersection(&alice, tip(1, 1), None, t(1));
     let at = observed(1, 0);
     let (id_a, id_b) = conn_ids();
-    peers.record_connection_established(connection_record(alice, id_a, at, true), at);
+    peers.record_connection_established(connection_record(&alice, id_a, at, true), at);
 
-    peers.record_connection_closed(alice, id_b, CloseReason::BearerEnded, at);
-    peers.record_connection_closed(bob, id_a, CloseReason::LocalDisconnect, observed(3, 0));
+    peers.record_connection_closed(&alice, id_b, CloseReason::BearerEnded, at);
+    peers.record_connection_closed(&bob, id_a, CloseReason::LocalDisconnect, observed(3, 0));
 
-    assert_eq!(peers.connection(id_a).map(|conn| conn.peer), Some(alice));
+    assert_eq!(peers.connection(id_a).map(|conn| conn.peer), Some(socket(&alice)));
     assert!(!peers.snapshot(&alice).expect("row").tips.is_empty());
     assert!(peers.last_close(&alice).is_none());
     assert!(peers.last_close(&bob).is_none());
@@ -1391,20 +1399,20 @@ fn local_use_applies_only_to_the_named_bearer() {
     let bob = peer("bob");
     let at = observed(1, 2);
     let (id, missing) = conn_ids();
-    peers.record_connection_established(connection_record(alice, id, at, true), at);
+    peers.record_connection_established(connection_record(&alice, id, at, true), at);
 
     let applied = observed(8, 2);
     assert!(peers.may_initiate().is_empty());
-    peers.record_local_use_applied(alice, id, MiniProtocolUse::Diffusion, applied);
+    peers.record_local_use_applied(&alice, id, MiniProtocolUse::Diffusion, applied);
     assert_eq!(peers.connection(id).map(|conn| conn.local_use), Some(MiniProtocolUse::Diffusion));
     assert_eq!(peers.use_applied_at(id), Some(applied));
     assert_eq!(peers.may_initiate(), BTreeSet::from([id]));
 
-    peers.record_local_use_applied(bob, id, MiniProtocolUse::Maintenance, observed(9, 2));
+    peers.record_local_use_applied(&bob, id, MiniProtocolUse::Maintenance, observed(9, 2));
     assert_eq!(peers.connection(id).map(|conn| conn.local_use), Some(MiniProtocolUse::Diffusion));
     assert_eq!(peers.use_applied_at(id), Some(applied));
 
-    peers.record_local_use_applied(alice, missing, MiniProtocolUse::None, observed(10, 2));
+    peers.record_local_use_applied(&alice, missing, MiniProtocolUse::None, observed(10, 2));
     assert!(peers.use_applied_at(missing).is_none());
 }
 
@@ -1413,7 +1421,7 @@ fn connect_failure_raises_malus_without_ever_connected() {
     let mut peers = PeerPerformance::new();
     let bob = peer("bob");
     let at = observed(3, 4);
-    peers.record_connect_failed(bob, at);
+    peers.record_connect_failed(&bob, at);
     assert_eq!(
         peers.share_flags(&bob),
         Some(PeerShareFlags { ever_connected: false, advertisable: false, failure_count: 1, adversarial: false })
@@ -1426,7 +1434,7 @@ fn connect_failure_raises_malus_without_ever_connected() {
     assert!(peers.query_peer_view(0).is_some());
     assert!(peers.query_peer_view(1).is_none());
 
-    peers.record_connection_failure(peer("carol"), t(4));
+    peers.record_connection_failure(&peer("carol"), t(4));
     assert_eq!(peers.generation(), 2);
     assert!(peers.query_peer_view(1).is_some(), "a failure write moves the view generation");
 }
@@ -1437,7 +1445,7 @@ fn keepalive_sample_keeps_both_clock_fields() {
     let alice = peer("alice");
     let at = observed(11, 70);
     let generation = peers.generation();
-    peers.record_keepalive_sample(alice, Duration::from_millis(12), at);
+    peers.record_keepalive_sample(&alice, Duration::from_millis(12), at);
     assert_eq!(peers.scores(&alice).keepalive_rtt_latest, Some(Duration::from_millis(12)));
     assert_eq!(peers.scores(&alice).keepalive_rtt_ewma, Some(Duration::from_millis(12)));
     let last = peers.scores(&alice).last_change.expect("sample time");
@@ -1452,8 +1460,8 @@ fn keepalive_rtt_summary_keeps_latest_and_smoothed() {
     let alice = peer("alice");
     let first = Duration::from_millis(12);
     let second = Duration::from_millis(32);
-    peers.record_keepalive_rtt(alice, first, t(1));
-    peers.record_keepalive_rtt(alice, second, t(2));
+    peers.record_keepalive_rtt(&alice, first, t(1));
+    peers.record_keepalive_rtt(&alice, second, t(2));
 
     let expected = Duration::from_secs_f64((1.0 - 0.2) * first.as_secs_f64() + 0.2 * second.as_secs_f64());
     let scores = peers.scores(&alice);
@@ -1470,22 +1478,26 @@ fn shared_peers_narrower_than_the_donor_are_not_ingested() {
     let site_b = peer("100.100.100.100:100");
     let site_c = peer("[fd00::1]:3001");
     let global = peer("8.8.8.8:3001");
-    let received = [host, site_a, site_b, site_c, global].map(SocketAddr::from);
+    let received = [host.clone(), site_a.clone(), site_b.clone(), site_c.clone(), global.clone()]
+        .map(|peer| peer.socket_addr().expect("socket"));
     let shared = |peers: &PeerPerformance| {
-        [host, site_a, site_b, site_c, global].into_iter().filter(|p| peers.shared_contains(p)).collect::<Vec<_>>()
+        [host.clone(), site_a.clone(), site_b.clone(), site_c.clone(), global.clone()]
+            .into_iter()
+            .filter(|peer| peers.shared_contains(peer))
+            .collect::<Vec<_>>()
     };
 
     let mut peers = PeerPerformance::new();
     assert_eq!(shared(&peers), vec![]);
 
     peers.ingest_shared_peers(&peer("1.1.1.1:3001"), &received, t(1));
-    assert_eq!(shared(&peers), vec![global]);
+    assert_eq!(shared(&peers), vec![global.clone()]);
 
     peers.ingest_shared_peers(&peer("192.168.1.20:3001"), &received, t(2));
-    assert_eq!(shared(&peers), vec![site_a, site_b, site_c, global]);
+    assert_eq!(shared(&peers), vec![site_a.clone(), site_b.clone(), site_c.clone(), global.clone()]);
 
     peers.ingest_shared_peers(&peer("127.0.0.1:3010"), &received, t(3));
-    assert_eq!(shared(&peers), vec![host, site_a, site_b, site_c, global]);
+    assert_eq!(shared(&peers), vec![host.clone(), site_a.clone(), site_b.clone(), site_c.clone(), global.clone()]);
 }
 
 #[test]
@@ -1496,16 +1508,17 @@ fn shared_peers_and_share_requests_are_recorded() {
     let asker = Peer::for_test(4003);
     let addr = SocketAddr::from(other);
     let at = observed(2, 0);
-    peers.record_shared_peers(&donor, &[addr], at);
-    assert!(peers.shared_contains(&other));
-    assert_eq!(peers.last_shared_at(&donor), Some(at));
+    peers.record_shared_peers(&PeerCandidate::from(donor), &[addr], at);
+    assert!(peers.shared_contains(&PeerCandidate::from(other)));
+    assert_eq!(peers.last_shared_at(&PeerCandidate::from(donor)), Some(at));
     assert_eq!(peers.query_share_peers(&asker, 1, at), vec![addr]);
     assert!(peers.query_share_peers(&asker, 0, at).is_empty());
 
-    peers.record_share_request_served(asker, 3, observed(1, 2));
-    peers.record_share_request_served(asker, 5, observed(6, 2));
+    let asker_key = PeerCandidate::from(asker);
+    peers.record_share_request_served(&asker_key, 3, observed(1, 2));
+    peers.record_share_request_served(&asker_key, 5, observed(6, 2));
     assert_eq!(
-        peers.share_requests(&asker),
+        peers.share_requests(&asker_key),
         Some(ShareRequestRecord {
             count: 2,
             last_amount: 5,
@@ -1520,12 +1533,12 @@ fn shared_peers_and_share_requests_are_recorded() {
 #[test]
 fn share_request_window_rolls_current_into_previous() {
     let mut peers = PeerPerformance::new();
-    let asker = Peer::for_test(4003);
+    let asker = PeerCandidate::from(Peer::for_test(4003));
     let start = observed(100, 2);
     let at = |extra: Duration| ObservedAt::new(start.elapsed + extra, start.global_epoch_offset);
 
-    peers.record_share_request_served(asker, 3, start);
-    peers.record_share_request_served(asker, 4, at(SHARE_REQUEST_WINDOW - Duration::from_secs(1)));
+    peers.record_share_request_served(&asker, 3, start);
+    peers.record_share_request_served(&asker, 4, at(SHARE_REQUEST_WINDOW - Duration::from_secs(1)));
     let inside = peers.share_requests(&asker).expect("row");
     assert_eq!(inside.count, 2);
     assert_eq!(inside.last_amount, 4);
@@ -1533,7 +1546,7 @@ fn share_request_window_rolls_current_into_previous() {
     assert_eq!(inside.previous_window, 0);
     assert_eq!(inside.window_start, start);
 
-    peers.record_share_request_served(asker, 5, at(SHARE_REQUEST_WINDOW));
+    peers.record_share_request_served(&asker, 5, at(SHARE_REQUEST_WINDOW));
     let rolled = peers.share_requests(&asker).expect("row");
     assert_eq!(rolled.count, 3);
     assert_eq!(rolled.last_amount, 5);
@@ -1542,8 +1555,8 @@ fn share_request_window_rolls_current_into_previous() {
     assert_eq!(rolled.previous_window, 2);
     assert_eq!(rolled.window_start, at(SHARE_REQUEST_WINDOW));
 
-    peers.record_share_request_served(asker, 1, at(SHARE_REQUEST_WINDOW + Duration::from_secs(10)));
-    peers.record_share_request_served(asker, 7, at(SHARE_REQUEST_WINDOW.saturating_mul(3)));
+    peers.record_share_request_served(&asker, 1, at(SHARE_REQUEST_WINDOW + Duration::from_secs(10)));
+    peers.record_share_request_served(&asker, 7, at(SHARE_REQUEST_WINDOW.saturating_mul(3)));
     let skipped = peers.share_requests(&asker).expect("row");
     assert_eq!(skipped.count, 5);
     assert_eq!(skipped.last_amount, 7);
@@ -1556,12 +1569,12 @@ fn share_request_window_rolls_current_into_previous() {
 #[test]
 fn share_request_window_stays_on_the_boundary_when_the_sample_is_off_grid() {
     let mut peers = PeerPerformance::new();
-    let asker = Peer::for_test(4004);
+    let asker = PeerCandidate::from(Peer::for_test(4004));
     let start = observed(100, 2);
     let at = |extra: Duration| ObservedAt::new(start.elapsed + extra, start.global_epoch_offset);
 
-    peers.record_share_request_served(asker, 3, start);
-    peers.record_share_request_served(asker, 4, at(Duration::from_secs(90)));
+    peers.record_share_request_served(&asker, 3, start);
+    peers.record_share_request_served(&asker, 4, at(Duration::from_secs(90)));
     let rolled = peers.share_requests(&asker).expect("row");
     assert_eq!(rolled.count, 2);
     assert_eq!(rolled.current_window, 1);
@@ -1575,41 +1588,41 @@ fn observations_do_not_change_fetch_or_share_replies() {
     let mut peers = PeerPerformance::new();
     let alice = peer("alice");
     let bob = peer("bob");
-    peers.record_header_announcement(alice, tip(1, 1), None, t(1));
-    peers.record_header_announcement(bob, tip(1, 1), None, t(1));
+    peers.record_header_announcement(&alice, tip(1, 1), None, t(1));
+    peers.record_header_announcement(&bob, tip(1, 1), None, t(1));
     let fetch_before = peers.select_peers_for_fetch(select(vec![hash(1)], 2));
     assert_eq!(fetch_before.peers.len(), 2);
     // The peer fetch currently prefers gets the slow sample. Reading RTT would reorder.
-    peers.record_keepalive_rtt(fetch_before.peers[0], Duration::from_secs(3600), t(3));
-    peers.record_keepalive_rtt(fetch_before.peers[1], Duration::from_millis(1), t(3));
+    peers.record_keepalive_rtt(&PeerCandidate::from(fetch_before.peers[0]), Duration::from_secs(3600), t(3));
+    peers.record_keepalive_rtt(&PeerCandidate::from(fetch_before.peers[1]), Duration::from_millis(1), t(3));
     assert_eq!(peers.select_peers_for_fetch(select(vec![hash(1)], 2)), fetch_before);
 
     let mut churn_peers = PeerPerformance::new();
-    churn_peers.record_header_announcement(alice, tip(1, 1), None, t(1));
-    churn_peers.record_header_announcement(bob, tip(1, 1), None, t(1));
+    churn_peers.record_header_announcement(&alice, tip(1, 1), None, t(1));
+    churn_peers.record_header_announcement(&bob, tip(1, 1), None, t(1));
     let churn_before: Vec<_> =
-        churn_peers.rank_peers_for_churn(&[alice, bob], t(2)).into_iter().map(|row| row.peer).collect();
+        churn_peers.rank_peers_for_churn(&[alice.clone(), bob.clone()], t(2)).into_iter().map(|row| row.peer).collect();
     assert_eq!(churn_before.len(), 2);
     // Worst-first: the last peer is the one churn prefers. A slow sample there would move it first.
-    churn_peers.record_keepalive_rtt(churn_before[1], Duration::from_secs(3600), t(3));
-    churn_peers.record_keepalive_rtt(churn_before[0], Duration::from_millis(1), t(3));
+    churn_peers.record_keepalive_rtt(&PeerCandidate::from(churn_before[1]), Duration::from_secs(3600), t(3));
+    churn_peers.record_keepalive_rtt(&PeerCandidate::from(churn_before[0]), Duration::from_millis(1), t(3));
     let churn_after: Vec<_> =
-        churn_peers.rank_peers_for_churn(&[alice, bob], t(4)).into_iter().map(|row| row.peer).collect();
+        churn_peers.rank_peers_for_churn(&[alice.clone(), bob.clone()], t(4)).into_iter().map(|row| row.peer).collect();
     assert_eq!(churn_after, churn_before);
 
     let donor = Peer::for_test(4001);
     let other = Peer::for_test(4002);
     let asker = Peer::for_test(4003);
     let at = observed(2, 0);
-    peers.record_shared_peers(&donor, &[SocketAddr::from(other), SocketAddr::from(donor)], at);
+    peers.record_shared_peers(&PeerCandidate::from(donor), &[SocketAddr::from(other), SocketAddr::from(donor)], at);
     let now = t(2);
     let reply_before = peers.select_share_peers(&asker, 10, now);
     assert!(!reply_before.is_empty());
     for step in 0..5 {
         let when =
             ObservedAt::new(at.elapsed + SHARE_REQUEST_WINDOW.saturating_mul(step as u32), at.global_epoch_offset);
-        peers.record_share_request_served(asker, 10, when);
-        peers.record_share_request_served(other, 10, when);
+        peers.record_share_request_served(&PeerCandidate::from(asker), 10, when);
+        peers.record_share_request_served(&PeerCandidate::from(other), 10, when);
     }
     assert_eq!(peers.select_share_peers(&asker, 10, now), reply_before);
 }
@@ -1620,11 +1633,11 @@ fn adversarial_mark_clears_rtt_and_share_rate_and_close_keeps_them() {
     let alice = peer("alice");
     let (id, _) = conn_ids();
     let at = observed(1, 2);
-    peers.record_connection_established(connection_record(alice, id, at, true), at);
-    peers.record_keepalive_sample(alice, Duration::from_millis(12), at);
-    peers.record_share_request_served(alice, 3, at);
+    peers.record_connection_established(connection_record(&alice, id, at, true), at);
+    peers.record_keepalive_sample(&alice, Duration::from_millis(12), at);
+    peers.record_share_request_served(&alice, 3, at);
 
-    peers.record_connection_closed(alice, id, CloseReason::BearerEnded, observed(2, 2));
+    peers.record_connection_closed(&alice, id, CloseReason::BearerEnded, observed(2, 2));
     assert_eq!(peers.scores(&alice).keepalive_rtt_latest, Some(Duration::from_millis(12)));
     assert!(peers.share_requests(&alice).is_some());
 
@@ -1646,13 +1659,13 @@ fn install_shares_one_worker_and_a_later_query_sees_the_write() {
     let at = observed(4, 1);
     let (id, _) = conn_ids();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-    rt.block_on(tracking.record_connection_established(connection_record(alice, id, at, true), at));
+    rt.block_on(tracking.record_connection_established(connection_record(&alice, id, at, true), at));
 
     let donor = Peer::for_test(4101);
     let other = Peer::for_test(4102);
     let asker = Peer::for_test(4103);
     rt.block_on(tracking.record_shared_peers(donor, vec![SocketAddr::from(other)], at));
-    let flags_response = rt.block_on(Box::new(Performance::share_flags(alice)).run(resources));
+    let flags_response = rt.block_on(Box::new(Performance::share_flags(socket(&alice))).run(resources));
     let flags = *flags_response.cast::<Option<PeerShareFlags>>().expect("share flags");
     assert_eq!(
         flags,
@@ -1671,19 +1684,19 @@ fn lifecycle_writes_bump_generation() {
     assert_eq!(peers.generation(), 0);
     assert!(peers.query_peer_view(0).is_none());
 
-    peers.record_connection_established(connection_record(alice, id, at, true), at);
+    peers.record_connection_established(connection_record(&alice, id, at, true), at);
     assert_eq!(peers.generation(), 1);
     assert!(peers.query_peer_view(0).is_some());
     assert!(peers.query_peer_view(1).is_none());
 
-    peers.record_local_use_applied(alice, id, MiniProtocolUse::Diffusion, observed(2, 0));
+    peers.record_local_use_applied(&alice, id, MiniProtocolUse::Diffusion, observed(2, 0));
     assert_eq!(peers.generation(), 2);
-    peers.record_connect_failed(peer("bob"), observed(3, 0));
+    peers.record_connect_failed(&peer("bob"), observed(3, 0));
     assert_eq!(peers.generation(), 3);
-    peers.record_connection_closed(alice, id, CloseReason::BearerEnded, observed(4, 0));
+    peers.record_connection_closed(&alice, id, CloseReason::BearerEnded, observed(4, 0));
     assert_eq!(peers.generation(), 4);
 
-    peers.record_connection_closed(alice, id, CloseReason::BearerEnded, observed(5, 0));
+    peers.record_connection_closed(&alice, id, CloseReason::BearerEnded, observed(5, 0));
     assert_eq!(peers.generation(), 4, "a close for an unknown bearer is not a write");
 }
 
@@ -1695,40 +1708,40 @@ fn remote_initiator_bits_derive_temperature_and_move_generation_only_on_change()
     let at = observed(1, 0);
     let (id, other) = conn_ids();
 
-    assert!(peers.record_remote_use(alice, id, RemoteProtocol::ChainSync, true, at).is_none());
+    assert!(peers.record_remote_use(&alice, id, RemoteProtocol::ChainSync, true, at).is_none());
     assert_eq!(peers.generation(), 0);
 
-    peers.record_connection_established(connection_record(alice, id, at, true), at);
+    peers.record_connection_established(connection_record(&alice, id, at, true), at);
     let established = peers.generation();
-    assert!(peers.record_remote_use(bob, id, RemoteProtocol::KeepAlive, true, at).is_none());
+    assert!(peers.record_remote_use(&bob, id, RemoteProtocol::KeepAlive, true, at).is_none());
     assert_eq!(peers.generation(), established);
 
     assert_eq!(
-        peers.record_remote_use(alice, id, RemoteProtocol::ChainSync, true, observed(2, 0)),
+        peers.record_remote_use(&alice, id, RemoteProtocol::ChainSync, true, observed(2, 0)),
         Some(MiniProtocolUse::Diffusion),
     );
-    assert_eq!(peers.record_remote_use(alice, id, RemoteProtocol::BlockFetch, true, observed(3, 0)), None,);
-    assert_eq!(peers.record_remote_use(alice, id, RemoteProtocol::TxSubmission, true, observed(4, 0)), None,);
+    assert_eq!(peers.record_remote_use(&alice, id, RemoteProtocol::BlockFetch, true, observed(3, 0)), None,);
+    assert_eq!(peers.record_remote_use(&alice, id, RemoteProtocol::TxSubmission, true, observed(4, 0)), None,);
     let hot = peers.generation();
     assert_eq!(hot, established + 1, "a second hot protocol does not move the generation");
 
-    assert!(peers.record_remote_use(alice, id, RemoteProtocol::KeepAlive, true, observed(5, 0)).is_none());
+    assert!(peers.record_remote_use(&alice, id, RemoteProtocol::KeepAlive, true, observed(5, 0)).is_none());
     assert_eq!(peers.generation(), hot);
-    assert!(peers.record_remote_use(alice, id, RemoteProtocol::KeepAlive, true, observed(6, 0)).is_none());
+    assert!(peers.record_remote_use(&alice, id, RemoteProtocol::KeepAlive, true, observed(6, 0)).is_none());
     assert_eq!(peers.generation(), hot);
 
-    assert_eq!(peers.record_remote_use(alice, id, RemoteProtocol::ChainSync, false, observed(7, 0)), None,);
-    assert_eq!(peers.record_remote_use(alice, id, RemoteProtocol::BlockFetch, false, observed(8, 0)), None,);
+    assert_eq!(peers.record_remote_use(&alice, id, RemoteProtocol::ChainSync, false, observed(7, 0)), None,);
+    assert_eq!(peers.record_remote_use(&alice, id, RemoteProtocol::BlockFetch, false, observed(8, 0)), None,);
     assert_eq!(
-        peers.record_remote_use(alice, id, RemoteProtocol::TxSubmission, false, observed(9, 0)),
+        peers.record_remote_use(&alice, id, RemoteProtocol::TxSubmission, false, observed(9, 0)),
         Some(MiniProtocolUse::Maintenance),
     );
     assert_eq!(
-        peers.record_remote_use(alice, id, RemoteProtocol::KeepAlive, false, observed(10, 0)),
+        peers.record_remote_use(&alice, id, RemoteProtocol::KeepAlive, false, observed(10, 0)),
         Some(MiniProtocolUse::None),
     );
 
-    peers.record_remote_use(alice, id, RemoteProtocol::PeerSharing, true, observed(11, 0));
+    peers.record_remote_use(&alice, id, RemoteProtocol::PeerSharing, true, observed(11, 0));
     let view = peers.query_peer_view(0).expect("writes moved the generation");
     let conn = view.connections.iter().find(|conn| conn.conn_id == id).expect("bearer");
     assert_eq!(conn.remote_use, MiniProtocolUse::Maintenance);
@@ -1736,7 +1749,7 @@ fn remote_initiator_bits_derive_temperature_and_move_generation_only_on_change()
     assert!(!conn.remote_initiators.is_active(RemoteProtocol::ChainSync));
 
     let generation = peers.generation();
-    assert!(peers.record_remote_use(alice, other, RemoteProtocol::KeepAlive, true, observed(12, 0)).is_none());
+    assert!(peers.record_remote_use(&alice, other, RemoteProtocol::KeepAlive, true, observed(12, 0)).is_none());
     assert_eq!(peers.generation(), generation);
 }
 
@@ -1747,17 +1760,17 @@ fn uninteresting_marks_are_the_latest_per_peer_and_only_those_since_the_query() 
     let bob = peer("bob");
     let (alice_id, bob_id) = conn_ids();
     let at = observed(1, 0);
-    peers.record_connection_established(connection_record(alice, alice_id, at, false), at);
-    peers.record_connection_established(connection_record(bob, bob_id, at, false), at);
+    peers.record_connection_established(connection_record(&alice, alice_id, at, false), at);
+    peers.record_connection_established(connection_record(&bob, bob_id, at, false), at);
 
-    peers.record_uninteresting(alice, alice_id, at);
+    peers.record_uninteresting(&alice, alice_id, at);
     let first = peers.generation();
     let view = peers.query_peer_view(0).expect("generation moved");
     assert_eq!(view.uninteresting.len(), 1);
-    assert_eq!(view.uninteresting[0].peer, alice);
+    assert_eq!(view.uninteresting[0].peer, socket(&alice));
     assert_eq!(view.uninteresting[0].conn_id, alice_id);
 
-    peers.record_uninteresting(alice, alice_id, observed(2, 0));
+    peers.record_uninteresting(&alice, alice_id, observed(2, 0));
     let view = peers.query_peer_view(first).expect("repeated mark moves the generation");
     assert_eq!(view.uninteresting.len(), 1, "the latest mark replaces the earlier one");
     assert_eq!(view.uninteresting[0].conn_id, alice_id);
@@ -1767,11 +1780,11 @@ fn uninteresting_marks_are_the_latest_per_peer_and_only_those_since_the_query() 
     let view = peers.query_peer_view(seen).expect("ledger replacement moves the generation");
     assert!(view.uninteresting.is_empty(), "an older mark is not delivered again");
 
-    peers.record_uninteresting(bob, bob_id, observed(3, 0));
-    peers.record_connection_closed(bob, bob_id, CloseReason::BearerEnded, observed(4, 0));
+    peers.record_uninteresting(&bob, bob_id, observed(3, 0));
+    peers.record_connection_closed(&bob, bob_id, CloseReason::BearerEnded, observed(4, 0));
     let view = peers.query_peer_view(seen).expect("close moves the generation");
-    assert!(view.uninteresting.iter().all(|mark| mark.peer != bob), "a closed bearer drops its mark");
-    assert!(view.uninteresting.iter().all(|mark| mark.peer != alice));
+    assert!(view.uninteresting.iter().all(|mark| mark.peer != socket(&bob)), "a closed bearer drops its mark");
+    assert!(view.uninteresting.iter().all(|mark| mark.peer != socket(&alice)));
 }
 
 #[test]
@@ -1780,12 +1793,12 @@ fn an_idle_close_stays_visible_after_the_bearer_is_gone() {
     let alice = peer("alice");
     let (alice_id, _) = conn_ids();
     let at = observed(1, 0);
-    peers.record_connection_established(connection_record(alice, alice_id, at, false), at);
-    peers.record_idle_close(alice, observed(2, 0));
-    peers.record_connection_closed(alice, alice_id, CloseReason::BearerEnded, observed(3, 0));
+    peers.record_connection_established(connection_record(&alice, alice_id, at, false), at);
+    peers.record_idle_close(&alice, observed(2, 0));
+    peers.record_connection_closed(&alice, alice_id, CloseReason::BearerEnded, observed(3, 0));
     let view = peers.query_peer_view(0).expect("the close moved the generation");
     assert!(view.connections.is_empty());
-    assert_eq!(view.idle_closes, vec![alice]);
+    assert_eq!(view.idle_closes, vec![socket(&alice)]);
     let seen = peers.generation();
     let again = peers.query_peer_view(seen);
     assert!(again.is_none(), "a later query does not repeat the idle close");
@@ -1798,13 +1811,13 @@ fn a_mark_without_a_live_bearer_is_not_stored() {
     let (alice_id, other_id) = conn_ids();
     let at = observed(1, 0);
 
-    peers.record_uninteresting(alice, alice_id, at);
+    peers.record_uninteresting(&alice, alice_id, at);
     assert_eq!(peers.generation(), 0);
     assert!(peers.query_peer_view(0).is_none(), "nothing was stored");
 
-    peers.record_connection_established(connection_record(alice, alice_id, at, false), at);
+    peers.record_connection_established(connection_record(&alice, alice_id, at, false), at);
     let generation = peers.generation();
-    peers.record_uninteresting(alice, other_id, observed(2, 0));
+    peers.record_uninteresting(&alice, other_id, observed(2, 0));
     assert_eq!(peers.generation(), generation, "a different connection is not this bearer");
     let view = peers.query_peer_view(0).expect("the establish moved the generation");
     assert!(view.uninteresting.is_empty());
@@ -1901,9 +1914,10 @@ fn instrumented_worker_queue_wait() {
     for n in 0..32u16 {
         let id = ids.get_and_increment();
         let who = Peer::for_test(5_000 + n);
+        let key = PeerCandidate::from(who);
         let (established_tx, _established_rx) = oneshot::channel();
         perf.submit(PerformanceOp::Peer(PeerOp::RecordConnectionEstablished {
-            conn: connection_record(who, id, at, false),
+            conn: connection_record(&key, id, at, false),
             at,
             reply: established_tx,
         }));
@@ -1918,7 +1932,7 @@ fn instrumented_worker_queue_wait() {
     let (header_tx, header_rx) = oneshot::channel();
     perf.submit(PerformanceOp::Peer(PeerOp::RecordHeaderAnnouncement {
         effect: RecordHeaderAnnouncementEffect {
-            peer: announcer,
+            peer: socket(&announcer),
             header: tip(1, 1),
             parent: None,
             at: t(2),
@@ -1965,7 +1979,7 @@ fn a_remote_share_request_keeps_the_same_addresses() {
 
     let mut direct =
         PeerPerformance::with_sources(static_peers.clone(), BTreeSet::new(), ledger_candidates.clone(), mix.clone());
-    direct.record_connect_failed(failed, at);
+    direct.record_connect_failed(&PeerCandidate::from(failed), at);
     let before = direct.select_share_peers(&requester, 20, now);
 
     let resources = Resources::default();

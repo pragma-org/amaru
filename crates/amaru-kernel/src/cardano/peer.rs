@@ -430,6 +430,15 @@ impl From<Peer> for PeerCandidate {
     }
 }
 
+/// Same rejection as [`TryFrom<SocketAddr> for Peer`]: an IPv4-mapped IPv6 address is not a candidate.
+impl TryFrom<SocketAddr> for PeerCandidate {
+    type Error = PeerError;
+
+    fn try_from(addr: SocketAddr) -> Result<Self, Self::Error> {
+        Peer::try_from(addr).map(Self::Socket)
+    }
+}
+
 impl PeerCandidate {
     pub fn socket(peer: Peer) -> Self {
         Self::Socket(peer)
@@ -472,6 +481,24 @@ impl PeerCandidate {
     pub fn needs_resolution(&self) -> bool {
         !matches!(self, Self::Socket(_))
     }
+
+    /// The socket when this candidate is already an address.
+    ///
+    /// A host or SRV name has no address until it is resolved, so this is `None`.
+    pub fn socket_addr(&self) -> Option<SocketAddr> {
+        self.as_peer().map(SocketAddr::from)
+    }
+
+    /// Label used when a probe reports this candidate.
+    ///
+    /// `"socket"`, `"host"`, or `"CIP-0155 SRV"`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Socket(_) => "socket",
+            Self::Host { .. } => "host",
+            Self::Srv { .. } => "CIP-0155 SRV",
+        }
+    }
 }
 
 impl fmt::Display for PeerCandidate {
@@ -492,7 +519,7 @@ impl FromStr for PeerCandidate {
             return Err(PeerCandidateParseError::Empty);
         }
         if let Ok(addr) = SocketAddr::from_str(s) {
-            return Peer::try_from(addr).map(Self::Socket).map_err(PeerCandidateParseError::Peer);
+            return Ok(Self::try_from(addr)?);
         }
         if s.parse::<IpAddr>().is_ok() {
             return Err(PeerCandidateParseError::LiteralIpMissingPort(s.to_string()));
@@ -642,6 +669,35 @@ mod tests {
             assert!(!unusable.is_reachable_from(*address));
             assert!(!address.is_reachable_from(unusable));
         }
+    }
+
+    #[test]
+    fn candidate_from_socket_addr_rejects_mapped_ipv4() {
+        let mapped = SocketAddr::from_str("[::ffff:127.0.0.1]:3001").unwrap();
+        assert!(matches!(PeerCandidate::try_from(mapped), Err(PeerError::MappedIpv4(_))));
+    }
+
+    #[test]
+    fn candidate_socket_addr_zeroes_flowinfo_and_names_have_none() {
+        let addr = SocketAddr::from(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 3001, 99, 1));
+        let candidate = PeerCandidate::try_from(addr).unwrap();
+        assert_eq!(candidate.socket_addr(), Some(SocketAddr::from(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 3001, 0, 1))));
+        let v4 = PeerCandidate::try_from(SocketAddr::from((Ipv4Addr::new(10, 0, 0, 1), 6000))).unwrap();
+        assert_eq!(v4.socket_addr(), Some(SocketAddr::from((Ipv4Addr::new(10, 0, 0, 1), 6000))));
+        let host = PeerCandidate::host(DnsName::new("relay.example").unwrap(), 3001);
+        let srv = PeerCandidate::srv(DnsName::new("relay.example").unwrap());
+        assert_eq!(host.socket_addr(), None);
+        assert_eq!(srv.socket_addr(), None);
+    }
+
+    #[test]
+    fn candidate_kind_labels_match_the_probe() {
+        let socket = PeerCandidate::from("10.0.0.1:3001".parse::<Peer>().unwrap());
+        let host = PeerCandidate::host(DnsName::new("relay.example").unwrap(), 3001);
+        let srv = PeerCandidate::srv(DnsName::new("pool.example").unwrap());
+        assert_eq!(socket.kind(), "socket");
+        assert_eq!(host.kind(), "host");
+        assert_eq!(srv.kind(), "CIP-0155 SRV");
     }
 
     #[test]

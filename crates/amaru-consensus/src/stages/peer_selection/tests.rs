@@ -507,7 +507,7 @@ fn connect_and_close_between_ticks_resolves_on_the_next_round() {
         },
         at,
     );
-    peers.record_connection_closed(gone, conn_id, CloseReason::BearerEnded, at);
+    peers.record_connection_closed(&PeerCandidate::from(gone), conn_id, CloseReason::BearerEnded, at);
     let view = peers.query_peer_view(0).expect("establish and close move the generation");
     assert!(view.connections.is_empty(), "the bearer is already gone");
     assert_eq!(
@@ -1488,6 +1488,46 @@ fn a_new_non_duplex_cold_bearer_waits_out_the_startup_dwell() {
     drive_until(&mut running, deadline);
     assert_eq!(disconnects(&running), vec![(peer, conn_id)]);
     assert!(!ps_state(&running).inbound_peers.contains_key(&peer));
+}
+
+#[test]
+fn a_demoted_diffusion_bearer_stays_until_local_use_is_none() {
+    let peer = TestPrep::peer("5.5.5.11:11");
+    let conn_id = ConnectionId::initial();
+    let mut prep = test_prep(&[]);
+    prep.state.target_upstream_peers = 0;
+    far_deadlines(&mut prep.state);
+    let mut record = cold_inbound(peer, conn_id, false);
+    record.direction = ConnectionDirection::Outbound;
+    record.local_use = MiniProtocolUse::Diffusion;
+    prep.established_connections.push(record);
+    let mut bearer = DesiredBearer::adopt(
+        &view_conn(peer, conn_id, ConnectionDirection::Outbound, MiniProtocolUse::Diffusion),
+        MiniProtocolUse::None,
+    );
+    bearer.remote_was_hot = true;
+    bearer.local_use_sent_at = Some(sim_t0());
+    prep.state.outbound_peers.insert(peer, OutboundIntent::Connected(bearer));
+
+    let (mut running, _guards, _logs) = setup(&prep, PeerSelectionMsg::Tick);
+    let past = sim_t0() + REMOTE_COLD_DWELL + Duration::from_secs(5);
+    drive_until(&mut running, past);
+    assert!(disconnects(&running).is_empty(), "the stop has not reported None");
+    match ps_state(&running).outbound_peers.get(&peer) {
+        Some(OutboundIntent::Connected(bearer)) => {
+            assert_eq!(bearer.wanted, MiniProtocolUse::None);
+            assert_eq!(bearer.applied, MiniProtocolUse::Diffusion);
+        }
+        other => panic!("bearer kept while diffusion is still applied, got {other:?}"),
+    }
+
+    let performance = running.resources().get::<ResourcePerformance>().expect("performance").clone();
+    performance.record_local_use_applied(peer, conn_id, MiniProtocolUse::None, observed_now());
+    // The query is behind the record on the same worker, so the view has the new use.
+    prep.rt.block_on(performance.remote_use(conn_id));
+    drive_until(&mut running, past + Duration::from_secs(1));
+    assert_eq!(disconnects(&running), vec![(peer, conn_id)]);
+    assert!(!ps_state(&running).outbound_peers.contains_key(&peer));
 }
 
 #[test]

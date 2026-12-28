@@ -16,7 +16,7 @@
 
 use std::time::Duration;
 
-use amaru_kernel::Peer;
+use amaru_kernel::{Peer, PeerCandidate};
 use amaru_pure_stage::Instant;
 
 use super::PeerPerformance;
@@ -107,10 +107,10 @@ fn churn_badness(scores: &PeerScores) -> f64 {
 }
 
 impl PeerPerformance {
-    pub fn record_fetch_failure(&mut self, peers: &[Peer], at: Instant) {
-        for &peer in peers {
+    pub fn record_fetch_failure(&mut self, peers: &[PeerCandidate], at: Instant) {
+        for peer in peers {
             {
-                let state = self.peers.entry(peer).or_default();
+                let state = self.peers.entry(peer.clone()).or_default();
                 state.scores.fetch_timeouts = state.scores.fetch_timeouts.saturating_add(1);
                 state.scores.last_change = Some(at);
             }
@@ -118,9 +118,9 @@ impl PeerPerformance {
         }
     }
 
-    pub fn record_keepalive_rtt(&mut self, peer: Peer, rtt: Duration, at: Instant) {
+    pub fn record_keepalive_rtt(&mut self, peer: &PeerCandidate, rtt: Duration, at: Instant) {
         {
-            let state = self.peers.entry(peer).or_default();
+            let state = self.peers.entry(peer.clone()).or_default();
             state.scores.keepalive_rtt_latest = Some(rtt);
             state.scores.keepalive_rtt_ewma = Some(ewma_duration(state.scores.keepalive_rtt_ewma, rtt));
             state.scores.last_change = Some(at);
@@ -129,34 +129,38 @@ impl PeerPerformance {
     }
 
     /// Copy the rows churn ranking needs. Ordering is the caller's.
-    pub fn churn_inputs(&self, candidates: &[Peer]) -> Vec<ChurnInput> {
+    pub fn churn_inputs(&self, candidates: &[PeerCandidate]) -> Vec<ChurnInput> {
         candidates
             .iter()
-            .map(|peer| ChurnInput { peer: *peer, scores: self.scores(peer), is_static: self.is_static_peer(peer) })
+            .map(|peer| ChurnInput {
+                peer: super::row_peer(peer),
+                scores: self.scores(peer),
+                is_static: self.is_static_peer(peer),
+            })
             .collect()
     }
 
     /// Rank candidates for churn (worst first). `now` is reserved for future staleness ranking.
-    pub fn rank_peers_for_churn(&self, candidates: &[Peer], _now: Instant) -> Vec<ChurnRank> {
+    pub fn rank_peers_for_churn(&self, candidates: &[PeerCandidate], _now: Instant) -> Vec<ChurnRank> {
         rank_churn(self.churn_inputs(candidates))
     }
 
-    pub fn scores(&self, peer: &Peer) -> PeerScores {
+    pub fn scores(&self, peer: &PeerCandidate) -> PeerScores {
         self.peers.get(peer).map(|s| s.scores.clone()).unwrap_or_default()
     }
 
-    pub(super) fn update_header_lag(&mut self, peer: &Peer, lag: Duration, at: Instant) {
+    pub(super) fn update_header_lag(&mut self, peer: &PeerCandidate, lag: Duration, at: Instant) {
         {
-            let state = self.peers.entry(*peer).or_default();
+            let state = self.peers.entry(peer.clone()).or_default();
             state.scores.header_lag_ewma = Some(ewma_duration(state.scores.header_lag_ewma, lag));
             state.scores.last_change = Some(at);
         }
-        self.note_activity(*peer, at);
+        self.note_activity(peer, at);
     }
 
-    pub(super) fn update_block_delivery(&mut self, peer: &Peer, response: Duration, bytes: u64, at: Instant) {
+    pub(super) fn update_block_delivery(&mut self, peer: &PeerCandidate, response: Duration, bytes: u64, at: Instant) {
         {
-            let state = self.peers.entry(*peer).or_default();
+            let state = self.peers.entry(peer.clone()).or_default();
             state.scores.block_response_ewma = Some(ewma_duration(state.scores.block_response_ewma, response));
             let secs = response.as_secs_f64().max(1e-6);
             let bps = bytes as f64 / secs;
@@ -164,7 +168,7 @@ impl PeerPerformance {
             state.scores.fetch_successes = state.scores.fetch_successes.saturating_add(1);
             state.scores.last_change = Some(at);
         }
-        self.note_activity(*peer, at);
+        self.note_activity(peer, at);
     }
 }
 
