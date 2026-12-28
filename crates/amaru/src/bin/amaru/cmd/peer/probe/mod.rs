@@ -491,11 +491,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
 fn probe_resolve_failed(candidate: &PeerCandidate, args: &Args, stream: bool, color: bool) -> session::ProbeReport {
     let out = HumanOut::new(color);
     let address = candidate.to_string();
-    let kind = match candidate {
-        PeerCandidate::Socket(_) => "socket",
-        PeerCandidate::Host { .. } => "host",
-        PeerCandidate::Srv { .. } => "CIP-0155 SRV",
-    };
+    let kind = candidate.kind();
     let report = session::ProbeReport {
         address,
         resolved: None,
@@ -1152,9 +1148,9 @@ mod tests {
         let targets =
             parse_targets(&["10.0.0.1:3001".into(), "relay.example:3002".into(), "pool.example".into()]).unwrap();
         assert_eq!(targets.len(), 3);
-        assert!(matches!(targets[0], PeerCandidate::Socket(_)));
-        assert!(matches!(targets[1], PeerCandidate::Host { .. }));
-        assert!(matches!(targets[2], PeerCandidate::Srv { .. }));
+        assert_eq!(targets[0].kind(), "socket");
+        assert_eq!(targets[1].kind(), "host");
+        assert_eq!(targets[2].kind(), "CIP-0155 SRV");
     }
 
     #[test]
