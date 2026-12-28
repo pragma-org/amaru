@@ -24,45 +24,23 @@ use std::{
 
 use amaru_kernel::{
     Anchor, Constitution, ConstitutionalCommitteeStatus, Epoch, EraHistory, GlobalParameters, Header, IsHeader,
-    MaxString128, MempoolTransaction, NetworkName, Peer, Point, ProtocolParameters, TransactionId,
-    cardano::network_block::make_encoded_chain,
+    MaxString128, NetworkName, Peer, Point, ProtocolParameters, cardano::network_block::make_encoded_chain,
 };
 use amaru_ledger::{
     epoch_transition::GovernanceActivity,
-    state::volatile::VolatileFragment,
     store::{Columns, Store, TransactionalContext},
 };
-use amaru_mempool::InMemoryMempool;
-use amaru_ouroboros::{
-    BaseReadChainStore, ConnectionsResource, WriteChainStore, in_memory_chain_store::InMemoryChainStore,
-};
+use amaru_ouroboros::{BaseReadChainStore, WriteChainStore, in_memory_chain_store::InMemoryChainStore};
 use amaru_pure_stage::{DEFAULT_MAILBOX_SIZE, trace_buffer::TraceBuffer};
 use amaru_stores::rocksdb::{RocksDB, RocksDbConfig};
 use parking_lot::Mutex;
 
-use crate::{
-    stages::config::{Config, MaxExtraLedgerSnapshots, StoreType},
-    tests::{
-        Action,
-        configuration::NodeType::{NodeUnderTest, UpstreamNode},
-        in_memory_connection_provider::InMemoryConnectionProvider,
-        test_data::{create_transactions, create_transactions_in_mempool},
-    },
-};
+use crate::stages::config::{Config, MaxExtraLedgerSnapshots, StoreType};
 
-/// Configuration for running a test node:
-///
-///  - With a specific chain store and mempool.
-///  - With a specific connections resource which could be implemented in memory or via TCP.
-///  - The chain length is the length of the maximum chain that has been created when generated data
-///  - If this configuration is used for the initiator, it also contains the address of the upstream peer to connect to (the responder).
-///
+/// Configuration for a world-loop or lifecycle test node.
 #[derive(Clone)]
 pub struct NodeTestConfig {
     pub chain_store: Arc<InMemoryChainStore>,
-    pub mempool: Arc<InMemoryMempool<MempoolTransaction, VolatileFragment>>,
-    pub connections: ConnectionsResource,
-    pub chain_length: usize,
     pub upstream_peers: Vec<Peer>,
     /// `--peer` entries that are host or SRV names rather than literal sockets.
     pub upstream_names: Vec<String>,
@@ -71,8 +49,6 @@ pub struct NodeTestConfig {
     pub trace_buffer: Arc<Mutex<TraceBuffer>>,
     pub seed: u64,
     pub random_seed: Option<u64>,
-    pub actions: Vec<Action>,
-    pub node_type: NodeType,
     pub network_name: NetworkName,
     /// When set, `make_node_configuration` opens this RocksDB ledger instead of a dummy temp store.
     pub ledger_dir: Option<PathBuf>,
@@ -112,15 +88,12 @@ pub(crate) struct DummyLedgerDir(#[expect(dead_code)] pub Arc<tempfile::TempDir>
 impl Debug for NodeTestConfig {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NodeTestConfig")
-            .field("chain_length", &self.chain_length)
             .field("upstream_peers", &self.upstream_peers)
             .field("upstream_names", &self.upstream_names)
             .field("listen_address", &self.listen_address)
             .field("mailbox_size", &self.mailbox_size)
             .field("seed", &self.seed)
             .field("random_seed", &self.random_seed)
-            .field("actions", &self.actions)
-            .field("node_type", &self.node_type)
             .field("ledger_dir", &self.ledger_dir)
             .field("chain_dir", &self.chain_dir)
             .field("global_epoch_offset", &self.global_epoch_offset)
@@ -136,20 +109,10 @@ impl Debug for NodeTestConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NodeType {
-    UpstreamNode,
-    NodeUnderTest,
-    DownstreamNode,
-}
-
 impl Default for NodeTestConfig {
     fn default() -> Self {
         Self {
             chain_store: Arc::new(InMemoryChainStore::default()),
-            mempool: Arc::new(InMemoryMempool::new(Default::default())),
-            connections: Arc::new(InMemoryConnectionProvider::default()),
-            chain_length: 10,
             upstream_peers: vec![Peer::for_test(3001)],
             upstream_names: Vec::new(),
             listen_address: "127.0.0.1:3000".to_string(),
@@ -157,9 +120,7 @@ impl Default for NodeTestConfig {
             trace_buffer: Arc::new(Mutex::new(TraceBuffer::default())),
             seed: 42,
             random_seed: None,
-            actions: Vec::new(),
             network_name: NetworkName::Preprod,
-            node_type: NodeUnderTest,
             ledger_dir: None,
             chain_dir: None,
             global_epoch_offset: None,
@@ -182,25 +143,6 @@ impl NodeTestConfig {
         tracing::info_span!("node", id = %self.listen_address).entered()
     }
 
-    pub fn initiator() -> Self {
-        Self::default()
-            .with_chain_length(INITIATOR_BLOCKS_NB)
-            .with_txs(INITIATOR_TXS_NB)
-            .with_upstream_peer(Peer::for_test(3001))
-            .with_listen_address("127.0.0.1:3000")
-            .with_node_type(NodeUnderTest)
-    }
-
-    pub fn responder() -> Self {
-        Self::default()
-            .with_chain_length(RESPONDER_BLOCKS_NB)
-            .with_txs(RESPONDER_TXS_NB)
-            .with_no_upstream_peers()
-            .with_listen_address("127.0.0.1:3001")
-            .with_node_type(UpstreamNode)
-    }
-
-    #[allow(clippy::panic)]
     pub fn era_history(&self) -> &EraHistory {
         if let Some(era_history) = &self.era_history_override {
             return era_history;
@@ -210,7 +152,6 @@ impl NodeTestConfig {
             .unwrap_or_else(|| panic!("no default EraHistory for network: {}", self.network_name))
     }
 
-    #[allow(clippy::panic)]
     pub fn global_parameters(&self) -> GlobalParameters {
         self.global_parameters.clone().unwrap_or_else(|| {
             self.network_name
@@ -230,7 +171,6 @@ impl NodeTestConfig {
         self
     }
 
-    #[allow(clippy::panic)]
     pub fn protocol_parameters(&self) -> &ProtocolParameters {
         self.network_name
             .as_protocol_parameters()
@@ -244,31 +184,6 @@ impl NodeTestConfig {
 
     pub fn with_listen_address(mut self, listen_address: &str) -> Self {
         self.listen_address = listen_address.to_string();
-        self
-    }
-
-    pub fn with_chain_length(mut self, chain_length: usize) -> Self {
-        self.chain_length = chain_length;
-        self
-    }
-
-    pub fn with_chain_store(mut self, chain_store: Arc<InMemoryChainStore>) -> Self {
-        self.chain_store = chain_store;
-        self
-    }
-
-    pub fn with_mempool(mut self, mempool: Arc<InMemoryMempool<MempoolTransaction, VolatileFragment>>) -> Self {
-        self.mempool = mempool;
-        self
-    }
-
-    pub fn with_connections(mut self, connections: ConnectionsResource) -> Self {
-        self.connections = connections;
-        self
-    }
-
-    pub fn with_mailbox_size(mut self, size: usize) -> Self {
-        self.mailbox_size = size;
         self
     }
 
@@ -298,11 +213,6 @@ impl NodeTestConfig {
         self
     }
 
-    pub fn with_txs(self, txs_nb: u16) -> Self {
-        create_transactions_in_mempool(self.mempool.clone(), txs_nb);
-        self
-    }
-
     pub fn with_upstream_peer(mut self, upstream_peer: Peer) -> Self {
         self.upstream_peers = vec![upstream_peer];
         self
@@ -316,20 +226,6 @@ impl NodeTestConfig {
     /// Add a host (`name:port`) or SRV (`name`) static peer.
     pub fn with_upstream_name(mut self, name: impl Into<String>) -> Self {
         self.upstream_names.push(name.into());
-        self
-    }
-
-    pub fn with_actions(mut self, actions: Vec<Action>) -> Self {
-        self.actions = actions;
-        self
-    }
-
-    pub fn upstream_peers(&self) -> Vec<Peer> {
-        self.upstream_peers.clone()
-    }
-
-    pub fn with_node_type(mut self, node_type: NodeType) -> Self {
-        self.node_type = node_type;
         self
     }
 
@@ -395,8 +291,6 @@ impl NodeTestConfig {
     /// - Create and store blocks for them.
     /// - Declare that list of header as the best chain.
     /// - Set the chain anchor and best tip to the first header of the chain.
-    ///
-    #[expect(clippy::unwrap_used)]
     pub fn with_validated_blocks(self, headers: Vec<Header>) -> Self {
         let _span = self.enter_span();
         let chain = make_encoded_chain(headers, self.era_history());
@@ -525,15 +419,4 @@ impl NodeTestConfig {
         };
         Ok(config)
     }
-}
-
-pub const RESPONDER_BLOCKS_NB: usize = 10;
-pub const INITIATOR_BLOCKS_NB: usize = 4;
-
-pub const RESPONDER_TXS_NB: u16 = 10;
-pub const INITIATOR_TXS_NB: u16 = 10;
-
-/// By construction we return the same tx ids as the ones created in the function above
-pub fn get_tx_ids() -> Vec<TransactionId> {
-    create_transactions(RESPONDER_TXS_NB).into_iter().map(|tx| tx.tx_id()).collect()
 }
