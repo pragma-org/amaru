@@ -49,6 +49,12 @@
           "epoch": 674,
           "amount": 125,
           "paid": 675
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
         }
       ]
     },
@@ -86,6 +92,12 @@
           "epoch": 674,
           "amount": 125,
           "paid": 675
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
         }
       ]
     },
@@ -123,6 +135,12 @@
           "epoch": 674,
           "amount": 125,
           "paid": 675
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
         }
       ]
     },
@@ -160,6 +178,12 @@
           "epoch": 674,
           "amount": 125,
           "paid": 675
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
         }
       ]
     },
@@ -197,6 +221,12 @@
           "epoch": 674,
           "amount": 125,
           "paid": 675
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
         }
       ]
     },
@@ -234,6 +264,12 @@
           "epoch": 674,
           "amount": 125,
           "paid": 675
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
         }
       ]
     },
@@ -271,6 +307,12 @@
           "epoch": 674,
           "amount": 125,
           "paid": 675
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
         }
       ]
     },
@@ -308,6 +350,12 @@
           "epoch": 674,
           "amount": 125,
           "paid": 675
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
         }
       ]
     },
@@ -345,6 +393,12 @@
           "epoch": 674,
           "amount": 125,
           "paid": 675
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
         }
       ]
     },
@@ -382,6 +436,12 @@
           "epoch": 674,
           "amount": 125,
           "paid": 675
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
         }
       ]
     },
@@ -419,6 +479,12 @@
           "epoch": 674,
           "amount": 125,
           "paid": 675
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
         }
       ]
     },
@@ -456,6 +522,12 @@
           "epoch": 674,
           "amount": 125,
           "paid": 675
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
         }
       ]
     },
@@ -493,6 +565,12 @@
           "epoch": 674,
           "amount": 125,
           "paid": 675
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
         }
       ]
     },
@@ -530,6 +608,12 @@
           "epoch": 674,
           "amount": 125,
           "paid": 675
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
         }
       ]
     },
@@ -561,6 +645,12 @@
           "epoch": 674,
           "amount": 125,
           "paid": 675
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
         }
       ]
     },
@@ -605,6 +695,12 @@
           "epoch": 674,
           "amount": 125,
           "paid": 675
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
         }
       ]
     },
@@ -630,6 +726,12 @@
           "epoch": 674,
           "amount": 125,
           "paid": 675
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
         }
       ]
     },
@@ -668,6 +770,12 @@
           "action": 1,
           "amount": 100,
           "paid": 675
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
         }
       ]
     },
@@ -693,6 +801,56 @@
           "epoch": 674,
           "amount": 125,
           "paid": 675
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
+        }
+      ]
+    },
+    {
+      "pool": "pool16cy45uggzv3ah3s5m960v9vuxlx47sfnezpszuhcwl99z7nq8kq",
+      "ticker": "NIXE",
+      "registration": {
+        "tx": "4ac061bb410d452c0e61f94c1cfd16693b0e0e5617b30072ab0b6b57f9420b06",
+        "epoch": 675,
+        "key": "vrf"
+      },
+      "lastBlockEpoch": 666,
+      "poolStatus": "registered",
+      "rewardRequested": true,
+      "actions": [
+        {
+          "action": 1,
+          "amount": 100,
+          "paid": 676
+        },
+        {
+          "action": 2,
+          "epoch": 675,
+          "amount": 125,
+          "paid": 676
+        }
+      ]
+    },
+    {
+      "pool": "pool1sffl322qgsrsmkcedzzwk05396dkmj56pcepqvj6px3n2re3qu4",
+      "ticker": "MOON1",
+      "registration": {
+        "tx": "bf7e07cb5a913f9f6f860ab2db06e05dec1b4262cc31d6515d295c1daf4bf6aa",
+        "epoch": 675,
+        "key": "vrf"
+      },
+      "lastBlockEpoch": 670,
+      "poolStatus": "registered",
+      "rewardRequested": true,
+      "actions": [
+        {
+          "action": 1,
+          "amount": 100,
+          "paid": 676
         }
       ]
     }
