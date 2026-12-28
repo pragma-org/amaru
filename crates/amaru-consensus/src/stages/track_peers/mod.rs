@@ -19,8 +19,8 @@ use std::{
 };
 
 use amaru_kernel::{
-    BlockHeight, Epoch, EraHistory, EraName, Header, IsHeader, ORIGIN_HASH, Peer, Point, Slot, from_cbor_no_leftovers,
-    num::CheckedSub,
+    BlockHeight, Epoch, EraHistory, EraName, Header, IsHeader, ORIGIN_HASH, Peer, PeerCandidate, Point, Slot,
+    from_cbor_no_leftovers, num::CheckedSub,
 };
 use amaru_observability::{
     CarriedHeader, ChainChoice, ChainSyncProcess, Instrument, TraceContext,
@@ -594,7 +594,7 @@ impl TrackPeers {
     /// Drop availability claims when the peer has no remaining sessions (scores kept).
     async fn clear_availability_if_gone(&self, peer: &Peer, eff: &Effects<TrackPeersMsg>) {
         if !self.peer_still_tracked(peer) {
-            eff.external(Performance::clear_peer_availability(*peer)).await;
+            eff.external(Performance::clear_peer_availability(PeerCandidate::from(*peer))).await;
         }
     }
 
@@ -816,7 +816,7 @@ impl TrackPeers {
                 let slot_onset = self.slot_onset(header_tip.slot());
                 let already_stored = true;
                 eff.external(Performance::record_header_announcement(
-                    peer,
+                    PeerCandidate::from(peer),
                     header_tip,
                     header_parent,
                     received_at,
@@ -850,7 +850,7 @@ impl TrackPeers {
                     .external(Performance::open_header_forward(header_tip.hash(), Some(trace_context.clone())))
                     .await;
                 eff.external(Performance::record_header_announcement(
-                    peer,
+                    PeerCandidate::from(peer),
                     header_tip,
                     header_parent,
                     received_at,
@@ -923,7 +923,7 @@ impl TrackPeers {
                     tip_height = u64::from(tip.block_height())
                 );
                 let now = eff.clock().await;
-                eff.external(Performance::record_intersection(peer, current_tip, None, now)).await;
+                eff.external(Performance::record_intersection(PeerCandidate::from(peer), current_tip, None, now)).await;
                 self.upstream.insert(conn_id, PerPeer::Established { peer, current: current_tip, highest: tip });
             }
             IntersectNotFound(tip) => {
@@ -1056,7 +1056,13 @@ impl TrackPeers {
                                 .and_then(|h| h.parent_hash())
                                 .filter(|p| *p != ORIGIN_HASH);
                             let now = eff.clock().await;
-                            eff.external(Performance::record_rollback(peer, current_tip, parent, now)).await;
+                            eff.external(Performance::record_rollback(
+                                PeerCandidate::from(peer),
+                                current_tip,
+                                parent,
+                                now,
+                            ))
+                            .await;
                         }
                         // A missing hash is included. The store holds every header back to its
                         // snapshot, so that point is not a chain this node can follow.
@@ -1146,7 +1152,7 @@ async fn record_header_rejected<T: amaru_pure_stage::SendData + Sync>(
     hash: Option<amaru_kernel::HeaderHash>,
     error: Option<String>,
 ) {
-    eff.external(Performance::record_header_rejected_with(outcome, peer, hash, error)).await;
+    eff.external(Performance::record_header_rejected_with(outcome, peer.map(PeerCandidate::from), hash, error)).await;
 }
 
 #[cfg(test)]

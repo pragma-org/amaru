@@ -250,14 +250,12 @@ pub(crate) fn dispatch(
 fn dispatch_peer(peers: &mut PeerPerformance, headers: &mut HeaderPerformance, op: PeerOp) {
     match op {
         PeerOp::RecordIntersection { effect } => {
-            let peer = PeerCandidate::from(effect.peer);
-            peers.record_intersection(&peer, effect.current, effect.parent, effect.at);
+            peers.record_intersection(&effect.peer, effect.current, effect.parent, effect.at);
         }
         PeerOp::RecordHeaderAnnouncement { effect, reply } => {
-            let peer = PeerCandidate::from(effect.peer);
-            peers.record_header_announcement(&peer, effect.header, effect.parent, effect.at);
+            peers.record_header_announcement(&effect.peer, effect.header, effect.parent, effect.at);
             let telemetry = headers.apply_header_received(
-                &peer,
+                &effect.peer,
                 effect.header,
                 effect.at,
                 effect.slot_start_to_header_micros,
@@ -267,9 +265,8 @@ fn dispatch_peer(peers: &mut PeerPerformance, headers: &mut HeaderPerformance, o
             let _ = reply.send(telemetry);
         }
         PeerOp::RecordBlockDelivery { effect, reply } => {
-            let peer = PeerCandidate::from(effect.peer);
             peers.record_block_delivery(
-                &peer,
+                &effect.peer,
                 effect.hash,
                 effect.height,
                 effect.parent,
@@ -278,7 +275,7 @@ fn dispatch_peer(peers: &mut PeerPerformance, headers: &mut HeaderPerformance, o
                 effect.bytes,
             );
             let telemetry = headers.apply_block_downloaded(
-                &peer,
+                &effect.peer,
                 &effect.hash,
                 effect.height,
                 effect.slot,
@@ -288,36 +285,29 @@ fn dispatch_peer(peers: &mut PeerPerformance, headers: &mut HeaderPerformance, o
             let _ = reply.send(telemetry);
         }
         PeerOp::RecordFetchFailure { effect } => {
-            let failed: Vec<PeerCandidate> = effect.peers.iter().copied().map(PeerCandidate::from).collect();
-            peers.record_fetch_failure(&failed, effect.at);
+            peers.record_fetch_failure(&effect.peers, effect.at);
         }
         PeerOp::RecordKeepaliveRtt { effect } => {
-            let peer = PeerCandidate::from(effect.peer);
-            peers.record_keepalive_rtt(&peer, effect.rtt, effect.at);
+            peers.record_keepalive_rtt(&effect.peer, effect.rtt, effect.at);
         }
         PeerOp::RecordAdvertisability { effect } => {
-            let peer = PeerCandidate::from(effect.peer);
-            peers.record_advertisability(&peer, effect.advertisable, effect.at);
+            peers.record_advertisability(&effect.peer, effect.advertisable, effect.at);
         }
         PeerOp::RecordConnectionFailure { effect } => {
-            let peer = PeerCandidate::from(effect.peer);
-            peers.record_connection_failure(&peer, effect.at);
+            peers.record_connection_failure(&effect.peer, effect.at);
         }
         PeerOp::ClearPeerAvailability { effect } => {
-            let peer = PeerCandidate::from(effect.peer);
-            peers.clear_availability(&peer);
+            peers.clear_availability(&effect.peer);
         }
         PeerOp::PeerAdversarial { effect } => {
-            let peer = PeerCandidate::from(effect.peer);
-            peers.mark_adversarial(&peer, effect.at);
+            peers.mark_adversarial(&effect.peer, effect.at);
         }
         PeerOp::SelectPeersForFetch { effect, reply } => {
             let result = peers.select_peers_for_fetch(effect.params);
             let _ = reply.send(result);
         }
         PeerOp::PeerCoversFragment { effect, reply } => {
-            let peer = PeerCandidate::from(effect.peer);
-            let result = peers.peer_covers_fragment(&peer, &effect.need);
+            let result = peers.peer_covers_fragment(&effect.peer, &effect.need);
             let _ = reply.send(result);
         }
         PeerOp::DirectClaimants { effect, reply } => {
@@ -329,36 +319,30 @@ fn dispatch_peer(peers: &mut PeerPerformance, headers: &mut HeaderPerformance, o
             let _ = reply.send(result);
         }
         PeerOp::RankPeersForChurn { effect, reply } => {
-            let candidates: Vec<PeerCandidate> = effect.candidates.iter().copied().map(PeerCandidate::from).collect();
-            let result = peers.churn_inputs(&candidates);
+            let result = peers.churn_inputs(&effect.candidates);
             let _ = reply.send(result);
         }
         PeerOp::Scores { effect, reply } => {
-            let peer = PeerCandidate::from(effect.peer);
-            let result = peers.scores(&peer);
+            let result = peers.scores(&effect.peer);
             let _ = reply.send(result);
         }
         PeerOp::ShareFlags { effect, reply } => {
-            let peer = PeerCandidate::from(effect.peer);
-            let result = peers.share_flags(&peer);
+            let result = peers.share_flags(&effect.peer);
             let _ = reply.send(result);
         }
         PeerOp::Snapshot { effect, reply } => {
-            let peer = PeerCandidate::from(effect.peer);
-            let result = peers.snapshot(&peer);
+            let result = peers.snapshot(&effect.peer);
             let _ = reply.send(result);
         }
         PeerOp::OkForSharing { effect, reply } => {
-            let peer = PeerCandidate::from(effect.peer);
-            let result = peers.ok_for_sharing(&peer, effect.now);
+            let result = peers.ok_for_sharing(&effect.peer, effect.now);
             let _ = reply.send(result);
         }
         PeerOp::SetLedgerCandidates { effect } => {
             peers.set_ledger_candidates(effect.candidates);
         }
         PeerOp::EvictRecords { effect } => {
-            let protected = effect.protected_peers.iter().copied().map(PeerCandidate::from).collect();
-            peers.evict_batch(effect.now, &protected, &effect.protected_candidates);
+            peers.evict_batch(effect.now, &effect.protected_peers, &effect.protected_candidates);
         }
         PeerOp::OutboundInputs { excluded, reply } => {
             let result = peers.outbound_inputs(&excluded);
@@ -373,17 +357,14 @@ fn dispatch_peer(peers: &mut PeerPerformance, headers: &mut HeaderPerformance, o
             let _ = reply.send(result);
         }
         PeerOp::IsStaticPeer { effect, reply } => {
-            let peer = PeerCandidate::from(effect.peer);
-            let result = peers.is_static_peer(&peer);
+            let result = peers.is_static_peer(&effect.peer);
             let _ = reply.send(result);
         }
         PeerOp::NoteDial { effect } => {
-            let peer = PeerCandidate::from(effect.peer);
-            peers.note_dial(effect.origin, &effect.candidate, &peer, effect.at);
+            peers.note_dial(effect.origin, &effect.candidate, &effect.peer, effect.at);
         }
         PeerOp::SharedContains { effect, reply } => {
-            let peer = PeerCandidate::from(effect.peer);
-            let result = peers.shared_contains(&peer);
+            let result = peers.shared_contains(&effect.peer);
             let _ = reply.send(result);
         }
         PeerOp::SourceCounts { effect: SourceCountsEffect, reply } => {
@@ -391,8 +372,7 @@ fn dispatch_peer(peers: &mut PeerPerformance, headers: &mut HeaderPerformance, o
             let _ = reply.send(result);
         }
         PeerOp::RecordRollback { effect } => {
-            let peer = PeerCandidate::from(effect.peer);
-            peers.record_rollback(&peer, effect.point, effect.parent, effect.at);
+            peers.record_rollback(&effect.peer, effect.point, effect.parent, effect.at);
         }
         PeerOp::RecordConnectionEstablished { conn, at, reply } => {
             peers.record_connection_established(conn, at);
@@ -451,8 +431,7 @@ fn dispatch_header(peers: &mut PeerPerformance, headers: &mut HeaderPerformance,
             headers.apply_blocks_requested(&effect.hashes, effect.requested_at);
         }
         HeaderOp::RecordPeersAsked { effect, reply } => {
-            let asked: Vec<PeerCandidate> = effect.peers.iter().copied().map(PeerCandidate::from).collect();
-            let telemetry = headers.apply_peers_asked(&effect.hashes, &asked, effect.at);
+            let telemetry = headers.apply_peers_asked(&effect.hashes, &effect.peers, effect.at);
             let _ = reply.send(telemetry);
         }
         HeaderOp::PruneBelow { effect, reply } => {
