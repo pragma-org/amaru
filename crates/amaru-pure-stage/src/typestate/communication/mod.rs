@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 
 pub use graph::{Graph, Name, Tau, WithTau, WithoutTau};
 
-use crate::typestate::{RoleName, TypeGraph};
+use crate::typestate::{MessageLabel, RoleName, RoleTagApi, TypeGraph};
 
 mod graph;
 mod project;
@@ -41,4 +41,20 @@ pub fn project_communication(types: &TypeGraph, cfg: &CommunicationProjection) -
 pub struct CommunicationProjection {
     pub wire_messages: BTreeSet<&'static str>,
     pub targets: BTreeSet<RoleName>,
+}
+
+impl CommunicationProjection {
+    /// Wire alphabet and send targets.
+    ///
+    /// Pass message labels and role tags, for example `[Ping::LABEL, Pong::LABEL]` and `[&Peer]`.
+    /// The projected graph still records those names as strings.
+    pub fn new<const W: usize, const T: usize>(
+        wire_messages: [&dyn MessageLabel; W],
+        targets: [&dyn RoleTagApi; T],
+    ) -> Self {
+        Self {
+            wire_messages: wire_messages.iter().map(|message| message.label()).collect(),
+            targets: targets.iter().map(|target| target.name()).collect(),
+        }
+    }
 }

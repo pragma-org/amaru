@@ -18,7 +18,7 @@ use amaru_pure_stage::{
     session::{Agency, ProjectionConfig, assert_projects},
     session_spec,
     typestate::{
-        RoleTag,
+        MessageLabel, RoleTag,
         communication::{CommunicationProjection, project_communication},
         labels,
     },
@@ -77,15 +77,15 @@ fn responder_projection() -> ProjectionConfig {
     }
 }
 
-fn wire_messages() -> BTreeSet<&'static str> {
-    labels([Accept::LABEL, Refuse::LABEL, QueryReply::LABEL, Propose::LABEL])
+fn wire_messages() -> [&'static dyn MessageLabel; 4] {
+    [Accept::LABEL, Refuse::LABEL, QueryReply::LABEL, Propose::LABEL]
 }
 
 #[test]
 fn network_projection_matches_the_initiator() {
     let got = project_communication(
         &initiator::Proto::type_graph(),
-        &CommunicationProjection { wire_messages: wire_messages(), targets: BTreeSet::from([ToPeer::NAME]) },
+        &CommunicationProjection::new(wire_messages(), [&ToPeer]),
     );
     got.assert_structurally_eq(&session_spec().project(Agency::Initiator));
 }
@@ -93,10 +93,7 @@ fn network_projection_matches_the_initiator() {
 #[test]
 #[should_panic]
 fn network_projection_rejects_responder_entry() {
-    project_communication(
-        &responder::Proto::type_graph(),
-        &CommunicationProjection { wire_messages: wire_messages(), targets: BTreeSet::from([ToPeer::NAME]) },
-    );
+    project_communication(&responder::Proto::type_graph(), &CommunicationProjection::new(wire_messages(), [&ToPeer]));
 }
 
 #[test]

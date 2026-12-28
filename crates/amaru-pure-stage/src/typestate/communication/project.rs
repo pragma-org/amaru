@@ -325,8 +325,6 @@ fn assert_receives(graph: &Graph<WithTau>, receives: &Labels, v: Vertex, r: Labe
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::*;
     use crate::{
         session::Agency,
@@ -382,10 +380,7 @@ mod tests {
 
     #[test]
     fn project_keeps_only_wire_communication() {
-        let cfg = CommunicationProjection {
-            wire_messages: BTreeSet::from(["Ping", "Pong"]),
-            targets: BTreeSet::from(["Peer"]),
-        };
+        let cfg = CommunicationProjection::new([Ping::LABEL, Pong::LABEL], [&Peer]);
         let graph = project(&Live::type_graph(), &cfg).without_tau();
         let spec = session_spec! {
             Message unused [LocalMsg];

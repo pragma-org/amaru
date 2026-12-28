@@ -71,7 +71,7 @@ pub use list::{
 };
 pub use message::{MessageLabel, MessageLabels, assert_message_alphabet_covered, labels};
 pub use occupancy::{Occupancy, OccupancyOf};
-pub use role::{IntoRoleCall, IntoRoleMail, Role, RoleTag};
+pub use role::{IntoRoleCall, IntoRoleMail, Role, RoleTag, RoleTagApi};
 pub use session::{
     DescribeReceives, DescribeStates, ExtractInput, FromMailbox, InitialState, Marker, NotInitialState, OnReceive,
     SendAnyOp, Session, SessionOps, State, To, TypeGraph, initial_state,
@@ -80,8 +80,9 @@ pub use session::{
 pub mod prelude {
     pub use super::{
         AddStage, Call, CancelSchedule, Choice, ClearTimeout, Clock, Detach, External, ExtractInput, FromMailbox,
-        IntoRoleCall, IntoRoleMail, Occupancy, OccupancyOf, OnReceive, Par, Receive, Remainder, Repeat, Role, RoleTag,
-        Schedule, Send, SendAny, Session, SessionOps, SetTimeout, State, Terminate, To, Wait, initial_state,
+        IntoRoleCall, IntoRoleMail, MessageLabel, Occupancy, OccupancyOf, OnReceive, Par, Receive, Remainder, Repeat,
+        Role, RoleTag, RoleTagApi, Schedule, Send, SendAny, Session, SessionOps, SetTimeout, State, Terminate, To,
+        Wait, initial_state,
     };
     pub use crate::{
         define_mailbox, define_messages, define_role, define_role_tag, impl_label, make_states, on_receive,

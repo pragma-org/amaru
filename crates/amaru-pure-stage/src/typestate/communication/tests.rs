@@ -17,23 +17,15 @@
 //! Each case declares a typestate, projects it, and either matches a session
 //! spec or panics with a specific message.
 
-use std::collections::BTreeSet;
-
 use super::{CommunicationProjection, Graph, project_communication};
 use crate::{Cfsm, Direction, Label, SessionSpec, session::Agency, typestate::TypeGraph};
 
-fn project(types: &TypeGraph, wire: &[&'static str]) -> Graph {
-    project_with_targets(types, wire, &["Peer"])
-}
-
-fn project_with_targets(types: &TypeGraph, wire: &[&'static str], targets: &[&'static str]) -> Graph {
-    project_communication(
-        types,
-        &CommunicationProjection {
-            wire_messages: wire.iter().copied().collect(),
-            targets: targets.iter().copied().collect(),
-        },
-    )
+fn project<const W: usize, const T: usize>(
+    types: &TypeGraph,
+    wire: [&dyn crate::typestate::MessageLabel; W],
+    targets: [&dyn crate::typestate::RoleTagApi; T],
+) -> Graph {
+    project_communication(types, &CommunicationProjection::new(wire, targets))
 }
 
 fn check(graph: Graph, spec: Cfsm) {
@@ -76,7 +68,7 @@ mod silent_step {
 
     #[test]
     fn silent_step_collapses_to_the_initial_state() {
-        check(project(&Live::type_graph(), &[]), terminal("Idle"));
+        check(project(&Live::type_graph(), [], []), terminal("Idle"));
     }
 }
 
@@ -95,7 +87,7 @@ mod silent_chain {
 
     #[test]
     fn silent_chain_collapses_to_the_initial_state() {
-        check(project(&Live::type_graph(), &[]), terminal("Idle"));
+        check(project(&Live::type_graph(), [], []), terminal("Idle"));
     }
 }
 
@@ -117,7 +109,7 @@ mod silent_meet {
 
     #[test]
     fn silent_branches_that_meet_collapse_together() {
-        check(project(&Live::type_graph(), &[]), terminal("Idle"));
+        check(project(&Live::type_graph(), [], []), terminal("Idle"));
     }
 }
 
@@ -133,7 +125,7 @@ mod silent_repeat {
 
     #[test]
     fn repeat_of_a_silent_effect_collapses() {
-        check(project(&Live::type_graph(), &[]), terminal("Idle"));
+        check(project(&Live::type_graph(), [], []), terminal("Idle"));
     }
 }
 
@@ -160,7 +152,7 @@ mod wire_send {
             Idle --> Done: Ping
             note left of Idle: Initiator
         };
-        check(project(&Live::type_graph(), &["Ping"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
@@ -187,7 +179,7 @@ mod send_self_loop {
             Idle --> Idle: Ping
             note left of Idle: Initiator
         };
-        check(project(&Live::type_graph(), &["Ping"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
@@ -220,7 +212,7 @@ mod two_sends_same_dest {
             Idle --> Done: Pong
             note left of Idle: Initiator
         };
-        check(project(&Live::type_graph(), &["Ping", "Pong"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL, Pong::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
@@ -252,7 +244,7 @@ mod reused_send {
             Idle --> Done: Ping
             note left of Idle: Initiator
         };
-        check(project(&Live::type_graph(), &["Ping"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
@@ -285,7 +277,7 @@ mod same_label_split {
             Idle --> Done: Ping
             note left of Idle: Initiator
         };
-        check(project(&Live::type_graph(), &["Ping"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
@@ -313,7 +305,7 @@ mod same_label_split_receives {
     #[test]
     #[should_panic(expected = "receive actions in state")]
     fn the_same_send_label_to_different_receives_panics() {
-        let _ = project(&Live::type_graph(), &["Ping", "Ack", "Nack"]);
+        let _ = project(&Live::type_graph(), [Ping::LABEL, Ack::LABEL, Nack::LABEL], [&Peer]);
     }
 }
 
@@ -337,7 +329,7 @@ mod wire_receive {
             Idle --> Done: Ping
             note left of Idle: Responder
         };
-        check(project(&Live::type_graph(), &["Ping"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL], []), spec.project(Agency::Initiator));
     }
 }
 
@@ -361,7 +353,7 @@ mod receive_self_loop {
             Idle --> Idle: Ping
             note left of Idle: Responder
         };
-        check(project(&Live::type_graph(), &["Ping"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL], []), spec.project(Agency::Initiator));
     }
 }
 
@@ -388,7 +380,7 @@ mod receive_then_silent {
             note left of Idle: Responder
             note left of Busy: Responder
         };
-        check(project(&Live::type_graph(), &["Ping"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL], []), spec.project(Agency::Initiator));
     }
 }
 
@@ -416,7 +408,7 @@ mod receive_then_send {
             note left of Idle: Responder
             note left of Await: Initiator
         };
-        check(project(&Live::type_graph(), &["Ping", "Pong"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL, Pong::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
@@ -446,7 +438,7 @@ mod send_then_receive {
             note left of Idle: Initiator
             note left of Await: Responder
         };
-        check(project(&Live::type_graph(), &["Ping", "Pong"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL, Pong::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
@@ -474,7 +466,7 @@ mod two_receives {
             Idle --> Done: Pong
             note left of Idle: Responder
         };
-        check(project(&Live::type_graph(), &["Ping", "Pong"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL, Pong::LABEL], []), spec.project(Agency::Initiator));
     }
 }
 
@@ -505,7 +497,10 @@ mod receive_then_choice {
             note left of Idle: Responder
             note left of Await: Initiator
         };
-        check(project(&Live::type_graph(), &["Ping", "Left", "Right"]), spec.project(Agency::Initiator));
+        check(
+            project(&Live::type_graph(), [Ping::LABEL, Left::LABEL, Right::LABEL], [&Peer]),
+            spec.project(Agency::Initiator),
+        );
     }
 }
 
@@ -535,7 +530,7 @@ mod call_response {
             note left of Idle: Initiator
             note left of Await: Responder
         };
-        check(project(&Live::type_graph(), &["Ping", "Pong"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL, Pong::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
@@ -562,7 +557,7 @@ mod call_send_only {
             Idle --> Done: Ping
             note left of Idle: Initiator
         };
-        check(project(&Live::type_graph(), &["Ping"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
@@ -589,13 +584,15 @@ mod call_recv_only {
             Idle --> Done: Pong
             note left of Idle: Responder
         };
-        check(project(&Live::type_graph(), &["Pong"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Pong::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
 mod call_non_target {
     use super::*;
     use crate::typestate::prelude::*;
+
+    define_role_tag!(Peer);
 
     define_role_tag!(Local);
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -616,7 +613,7 @@ mod call_non_target {
             Idle --> Done: Pong
             note left of Idle: Responder
         };
-        check(project_with_targets(&Live::type_graph(), &["Ping", "Pong"], &["Peer"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL, Pong::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
@@ -646,7 +643,7 @@ mod repeat_then_exit {
             Idle --> Done: Finish
             note left of Idle: Initiator
         };
-        check(project(&Live::type_graph(), &["Ping", "Finish"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL, Finish::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
@@ -677,7 +674,7 @@ mod send_then_repeat {
             note left of Idle: Initiator
             note left of Done: Initiator
         };
-        check(project(&Live::type_graph(), &["Ping", "Pong"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL, Pong::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
@@ -710,7 +707,7 @@ mod trailing_repeat {
             Idle --> Done: Finish
             note left of Idle: Initiator
         };
-        check(project(&Live::type_graph(), &["Ping", "Finish"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL, Finish::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
@@ -740,7 +737,7 @@ mod choice_sends {
             Idle --> Done: Right
             note left of Idle: Initiator
         };
-        check(project(&Live::type_graph(), &["Left", "Right"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Left::LABEL, Right::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
@@ -771,7 +768,7 @@ mod choice_destinations {
             Idle --> RightDone: Right
             note left of Idle: Initiator
         };
-        check(project(&Live::type_graph(), &["Left", "Right"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Left::LABEL, Right::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
@@ -808,7 +805,7 @@ mod matching_join {
             note left of Idle: Responder
             note left of Reply: Initiator
         };
-        check(project(&Live::type_graph(), &["Ping"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
@@ -838,7 +835,7 @@ mod silent_then_send {
             Idle --> Done: Ping
             note left of Idle: Initiator
         };
-        check(project(&Live::type_graph(), &["Ping"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
@@ -874,7 +871,7 @@ mod collapse_new_tau {
             Idle --> Done: Ping
             note left of Idle: Initiator
         };
-        check(project(&Live::type_graph(), &["Ping"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
@@ -911,7 +908,7 @@ mod internal_join {
             note left of Idle: Initiator
         };
         check(
-            project(&Live::type_graph(), &["Ping", "Pong"]),
+            project(&Live::type_graph(), [Ping::LABEL, Pong::LABEL], [&Peer]),
             with_receives(spec.project(Agency::Initiator), &["Pong"]),
         );
     }
@@ -947,7 +944,7 @@ mod internal_receives {
             Idle --> Done: Pong
             note left of Idle: Responder
         };
-        check(project(&Live::type_graph(), &["Ping", "Pong"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL, Pong::LABEL], []), spec.project(Agency::Initiator));
     }
 }
 
@@ -976,7 +973,7 @@ mod parallel_silent_wire {
             Idle --> Done: Ping
             note left of Idle: Initiator
         };
-        check(project(&Live::type_graph(), &["Ping"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
@@ -1006,13 +1003,15 @@ mod dropped_effects {
             Idle --> Done: Ping
             note left of Idle: Initiator
         };
-        check(project(&Live::type_graph(), &["Ping", "LocalMsg"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [Ping::LABEL, LocalMsg::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 
 mod send_any_local {
     use super::*;
     use crate::typestate::prelude::*;
+
+    define_role_tag!(Peer);
 
     define_role_tag!(Local);
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1023,7 +1022,7 @@ mod send_any_local {
 
     #[test]
     fn send_any_to_an_untracked_role_is_silent() {
-        check(project_with_targets(&Live::type_graph(), &[], &["Peer"]), terminal("Idle"));
+        check(project(&Live::type_graph(), [], [&Peer]), terminal("Idle"));
     }
 }
 
@@ -1047,7 +1046,7 @@ mod parallel_wire {
     #[test]
     #[should_panic(expected = "wire effects present in parallel branches at state Idle")]
     fn wire_in_two_parallel_branches_panics() {
-        let _ = project(&Live::type_graph(), &["Left", "Right"]);
+        let _ = project(&Live::type_graph(), [Left::LABEL, Right::LABEL], [&Peer]);
     }
 }
 
@@ -1065,7 +1064,7 @@ mod send_any {
     #[test]
     #[should_panic(expected = "SendAny to tracked role Peer in state Idle")]
     fn send_any_to_a_tracked_role_panics() {
-        let _ = project(&Live::type_graph(), &["Ping"]);
+        let _ = project(&Live::type_graph(), [], [&Peer]);
     }
 }
 
@@ -1084,13 +1083,15 @@ mod wide_repeat {
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Ping;
+    impl_label!(Ping);
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Pong;
+    impl_label!(Pong);
 
     #[test]
     #[should_panic(expected = "Repeat contains more than one wire action in state Idle")]
     fn repeat_of_two_wire_actions_panics() {
-        let _ = project(&Live::type_graph(), &["Ping", "Pong"]);
+        let _ = project(&Live::type_graph(), [Ping::LABEL, Pong::LABEL], [&Peer]);
     }
 }
 
@@ -1116,7 +1117,7 @@ mod receive_mismatch {
     #[test]
     #[should_panic(expected = "receive actions in state")]
     fn tau_join_of_different_receives_panics() {
-        let _ = project(&Live::type_graph(), &["Ping", "Pong"]);
+        let _ = project(&Live::type_graph(), [Ping::LABEL, Pong::LABEL], []);
     }
 }
 
@@ -1139,7 +1140,7 @@ mod injected_wire {
     #[test]
     #[should_panic(expected = "assert_structurally_eq mismatch")]
     fn wire_receive_on_an_internal_state_fails_the_spec() {
-        let graph = project(&Live::type_graph(), &["Ping"]);
+        let graph = project(&Live::type_graph(), [Ping::LABEL], []);
         graph.assert_structurally_eq(&terminal("Idle"));
     }
 }
@@ -1162,7 +1163,7 @@ mod spec_mismatch {
     #[test]
     #[should_panic(expected = "labels")]
     fn missing_spec_edge_panics() {
-        project(&Live::type_graph(), &["Ping"]).assert_structurally_eq(&terminal("Idle"));
+        project(&Live::type_graph(), [Ping::LABEL], [&Peer]).assert_structurally_eq(&terminal("Idle"));
     }
 
     #[test]
@@ -1174,7 +1175,7 @@ mod spec_mismatch {
             Idle --> Idle: Ping
             note left of Idle: Initiator
         };
-        project(&Live::type_graph(), &["Ping"]).assert_structurally_eq(&spec.project(Agency::Initiator));
+        project(&Live::type_graph(), [Ping::LABEL], [&Peer]).assert_structurally_eq(&spec.project(Agency::Initiator));
     }
 }
 
@@ -1191,6 +1192,7 @@ mod missing_state {
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Ping;
+    impl_label!(Ping);
 
     #[test]
     #[should_panic(expected = "state must exist")]
@@ -1200,7 +1202,7 @@ mod missing_state {
         // name those states. This case deletes `"Done"` after the fact.
         let mut types = Live::type_graph();
         types.receives.remove("Done");
-        let _ = project(&types, &["Ping"]);
+        let _ = project(&types, [Ping::LABEL], [&Peer]);
     }
 }
 
@@ -1220,7 +1222,7 @@ mod leftover_tau {
         // NOTE: unreachable from a real typestate. `project_communication`
         // collapses tau until none remain, then calls `without_tau`. This case
         // skips that loop and converts the raw `project` graph.
-        let cfg = CommunicationProjection { wire_messages: BTreeSet::new(), targets: BTreeSet::from(["Peer"]) };
+        let cfg = CommunicationProjection::new([], []);
         let graph = super::super::project::project(&Live::type_graph(), &cfg);
         let _ = graph.without_tau();
     }
@@ -1239,7 +1241,7 @@ mod internal_initial {
     fn internal_initial_state_panics() {
         let mut types = Live::type_graph();
         types.internal.insert(types.initial);
-        let _ = project(&types, &[]);
+        let _ = project(&types, [], []);
     }
 }
 
@@ -1289,7 +1291,7 @@ mod tau_group_union {
             Idle --> Idle: C
             note left of Idle: Initiator
         };
-        check(project(&Live::type_graph(), &["A", "B", "C"]), spec.project(Agency::Initiator));
+        check(project(&Live::type_graph(), [A::LABEL, B::LABEL, C::LABEL], [&Peer]), spec.project(Agency::Initiator));
     }
 }
 

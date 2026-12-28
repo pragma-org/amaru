@@ -102,26 +102,17 @@ fn protocol_conformance() {
 
 #[test]
 fn network_projection_matches_the_session() {
-    let wire = labels([
-        RequestRange::LABEL,
-        ClientDone::LABEL,
-        StartBatch::LABEL,
-        NoBlocks::LABEL,
-        Block::LABEL,
-        BatchDone::LABEL,
-    ]);
+    let wire =
+        [RequestRange::LABEL, ClientDone::LABEL, StartBatch::LABEL, NoBlocks::LABEL, Block::LABEL, BatchDone::LABEL];
     let spec = session_spec();
     let initiator = project_communication(
         &initiator::Proto::type_graph(),
-        &CommunicationProjection {
-            wire_messages: wire.clone(),
-            targets: BTreeSet::from([initiator::ToResponder::NAME]),
-        },
+        &CommunicationProjection::new(wire, [&initiator::ToResponder]),
     );
     initiator.assert_structurally_eq(&spec.project(Agency::Initiator));
     let responder = project_communication(
         &responder::Proto::type_graph(),
-        &CommunicationProjection { wire_messages: wire, targets: BTreeSet::from([responder::ToInitiator::NAME]) },
+        &CommunicationProjection::new(wire, [&responder::ToInitiator]),
     );
     responder.assert_structurally_eq(&spec.project(Agency::Responder));
 }
