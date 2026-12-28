@@ -44,6 +44,9 @@
 /// // LiveIn::Idle(Idle, IdleIn) keeps the token. Signed's input is uninhabited,
 /// // so that Ok arm cannot occur; Err gives the Live back.
 ///
+/// make_states!(Live as LiveIn { Idle(IdleIn); Done(DoneIn) } internal Step(StepIn));
+/// // Internal states stay out of Live and LiveIn. convert_input matches live states only.
+///
 /// make_states!(Live { Idle; Busy, Done } switch Idle, terminal Done);
 /// // OccupancyOf: Idle is Switch, Done is Terminal, Busy is Remote
 ///
@@ -129,7 +132,9 @@ macro_rules! make_states {
     ($vis:vis $enum:ident as $inputs:ident { $($init:ident ($init_in:ty)),+ $(,)?; $($other:ident ($other_in:ty)),+ $(,)? } internal $($internal:ident ($internal_in:ty)),+) => {
         $crate::typestate_state_structs!($vis $($init),+ ; $($other),+, $($internal),+);
         $crate::typestate_live_enum!($vis $enum { $($init),+, $($other),+ } internal []);
-        $crate::typestate_live_input!($vis $inputs $enum { $($init ($init_in)),+, $($other ($other_in)),+, $($internal ($internal_in)),+ });
+        $crate::typestate_live_input!($vis $inputs $enum { $($init ($init_in)),+, $($other ($other_in)),+ });
+        $crate::typestate_describe_states!($enum ; $($init),+ ; $($other),+ ;);
+        $crate::typestate_type_graph!($enum ; $($init),+, $($other),+, $($internal),+ ; $($internal),+);
     };
     ($vis:vis $enum:ident { $($init:ident),+ $(,)?; $($other:ident),+ $(,)? } internal $($internal:ident),+ switch $switch:ident $(| $switches:ident)+ , terminal $term:ident) => {
         $crate::typestate_state_structs!($vis $($init),+ ; $($other),+, $($internal),+);

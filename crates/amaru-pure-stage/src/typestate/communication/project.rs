@@ -185,6 +185,15 @@ pub fn collapse_tau(graph: &mut Graph<WithTau>, internal: &BTreeSet<StateName>) 
     fn leader(groups: &BTreeMap<Vertex, Member>, v: Vertex) -> Vertex {
         if let Some(Member::Other(l)) = groups.get(&v) { *l } else { v }
     }
+    fn retarget_members(groups: &mut BTreeMap<Vertex, Member>, old_leader: Vertex, new_leader: Vertex) {
+        for member in groups.values_mut() {
+            if let Member::Other(current) = member
+                && *current == old_leader
+            {
+                *current = new_leader;
+            }
+        }
+    }
     fn update_other_member(
         graph: &Graph<WithTau>,
         groups: &mut BTreeMap<Vertex, Member>,
@@ -194,29 +203,25 @@ pub fn collapse_tau(graph: &mut Graph<WithTau>, internal: &BTreeSet<StateName>) 
         if leader == other {
             return smallvec![];
         }
-        if let Some(member) = groups.insert(other, Member::Other(leader)) {
-            match member {
-                Member::Leader(names) => return names,
-                Member::Other(other_leader) if other_leader != leader => {
-                    let Some(Member::Leader(names)) = groups.insert(other_leader, Member::Other(leader)) else {
-                        panic!("previous leader must have been a Leader");
-                    };
-                    return names;
-                }
-                Member::Other(_) => {}
+        match groups.insert(other, Member::Other(leader)) {
+            Some(Member::Leader(names)) => {
+                retarget_members(groups, other, leader);
+                names
             }
-        } else if let Name::String(s) = graph.name(other) {
-            return s.clone();
+            Some(Member::Other(_)) => panic!("update_other_member must be called with leader vertex"),
+            None if let Name::String(s) = graph.name(other) => s.clone(),
+            None => smallvec![],
         }
-        smallvec![]
     }
 
     let mut group_membership = BTreeMap::<Vertex, Member>::new();
     for (from, to) in graph.iter_tau() {
-        let leader = leader(&group_membership, from).min(leader(&group_membership, to));
+        let from_root = leader(&group_membership, from);
+        let to_root = leader(&group_membership, to);
+        let leader = from_root.min(to_root);
         let mut add_names: Names = smallvec![];
-        add_names.extend(update_other_member(graph, &mut group_membership, leader, from));
-        add_names.extend(update_other_member(graph, &mut group_membership, leader, to));
+        add_names.extend(update_other_member(graph, &mut group_membership, leader, from_root));
+        add_names.extend(update_other_member(graph, &mut group_membership, leader, to_root));
         match group_membership.entry(leader) {
             Entry::Vacant(vacant) => {
                 vacant.insert(Member::Leader(add_names));

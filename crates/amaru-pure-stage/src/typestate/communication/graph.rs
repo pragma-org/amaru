@@ -39,6 +39,10 @@ pub trait Tau {
     fn drop_self(edges: &mut Self::Edges, vertex: Vertex) {}
 
     fn absorb(into: &mut Self::Edges, removed: Self::Edges, skip: Vertex) {}
+
+    fn tau_targets(edges: &Self::Edges) -> impl Iterator<Item = Vertex> + '_ {
+        std::iter::empty()
+    }
 }
 
 pub struct WithTau;
@@ -63,6 +67,10 @@ impl Tau for WithTau {
 
     fn absorb(into: &mut Self::Edges, removed: Self::Edges, skip: Vertex) {
         into.extend(removed.into_iter().filter(|vertex| *vertex != skip));
+    }
+
+    fn tau_targets(edges: &Self::Edges) -> impl Iterator<Item = Vertex> + '_ {
+        edges.iter().copied()
     }
 }
 
@@ -235,6 +243,7 @@ impl<T: Tau> Graph<T> {
             }
             if let Some(state) = self.states.get(&s) {
                 stack.extend(state.transitions.values().copied());
+                stack.extend(T::tau_targets(&state.tau));
             }
         }
         seen

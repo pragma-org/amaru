@@ -1242,3 +1242,66 @@ mod internal_initial {
         let _ = project(&types, &[]);
     }
 }
+
+mod tau_group_union {
+    use super::*;
+    use crate::typestate::prelude::*;
+
+    define_role_tag!(Peer);
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct StartA;
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct StartB;
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct StartC;
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct EnterFour;
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Tick;
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Tock;
+    define_messages! {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Message { A, B, C }
+    }
+    make_states!(Live { Idle; One, Two, Three, Four });
+    on_receive!(Idle as IdleIn {
+        StartA => { Send<Peer, A> => One }
+        StartB => { Send<Peer, B> => Two }
+        StartC => { Send<Peer, C> => Three }
+        EnterFour => { Four }
+    });
+    on_receive!(One as OneIn {
+        Tick => { Two }
+        Tock => { Three }
+    });
+    on_receive!(Four as FourIn { Tick => { Two } });
+    on_receive!(Two as TwoIn {});
+    on_receive!(Three as ThreeIn {});
+
+    #[test]
+    fn joining_two_tau_groups_keeps_the_sends() {
+        let spec = session_spec! {
+            Message;
+            [*] --> Idle
+            Idle --> Idle: A
+            Idle --> Idle: B
+            Idle --> Idle: C
+            note left of Idle: Initiator
+        };
+        check(project(&Live::type_graph(), &["A", "B", "C"]), spec.project(Agency::Initiator));
+    }
+}
+
+mod tau_reachability {
+    use crate::typestate::communication::{Graph, WithTau};
+
+    #[test]
+    fn tau_destination_is_reachable() {
+        let mut graph = Graph::<WithTau>::new("Idle");
+        let idle = graph.named_vertex("Idle");
+        let dest = graph.tau(idle, None);
+        assert!(graph.reachable().contains(&dest));
+        graph.assert_contiguous();
+    }
+}
