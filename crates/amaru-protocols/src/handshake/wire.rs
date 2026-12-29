@@ -19,7 +19,10 @@
 use std::time::Duration;
 
 use amaru_kernel::{NonEmptyBytes, cbor};
-use amaru_pure_stage::{StageRef, define_mailbox, define_role, define_role_tag, typestate::prelude::*};
+use amaru_pure_stage::{
+    StageRef, define_mailbox, define_role, define_role_tag,
+    typestate::{StateTimeout, prelude::*},
+};
 
 pub use super::messages::{Accept, Message, Propose, QueryReply, Refuse};
 use crate::{
@@ -34,6 +37,12 @@ define_role!(pub ReplyTo, ToConnection, HandshakeResult);
 
 /// Receive deadline for `StPropose` and `Confirm` (network spec table 3.3).
 pub const HANDSHAKE_RECV_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Named receive timeout for the handshake wait states.
+pub struct HandshakeRecvTimeout;
+impl StateTimeout for HandshakeRecvTimeout {
+    const TIMEOUT: Duration = HANDSHAKE_RECV_TIMEOUT;
+}
 
 /// Mux registration. The initiator sends `MsgProposeVersions`. The responder waits for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

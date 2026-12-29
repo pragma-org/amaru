@@ -102,6 +102,8 @@ pub enum ManagerMessage {
     RememberStatic(Peer),
     /// A configured hostname resolved to a different socket. This address is no longer static.
     ForgetStatic(Peer),
+    /// INTERNAL. The coalesced transient-inbound timer fired.
+    TransientWake,
 }
 
 impl ManagerMessage {
@@ -120,6 +122,7 @@ impl ManagerMessage {
             ManagerMessage::SetLocalUse { .. } => "SetLocalUse",
             ManagerMessage::RememberStatic(_) => "RememberStatic",
             ManagerMessage::ForgetStatic(_) => "ForgetStatic",
+            ManagerMessage::TransientWake => "TransientWake",
         }
     }
 
@@ -253,7 +256,12 @@ struct Connection {
     full_duplex: bool,
     /// Admitted above the soft inbound limit. Peer tracking was never told about it.
     transient: bool,
+    /// When a transient bearer must be closed. `None` for a durable connection.
+    transient_deadline: Option<Instant>,
 }
+
+struct TransientInbound;
+impl amaru_pure_stage::typestate::DynamicTimeout for TransientInbound {}
 
 impl<MempoolState> Manager<MempoolState>
 where
@@ -725,20 +733,18 @@ where
             return;
         }
         let transient = matches!(admission, Some(InboundAdmission::Transient));
-        self.connections.insert(conn_id, Connection { stage, direction, full_duplex, peer, transient });
+        let transient_deadline = if transient {
+            let now = eff.clock().await;
+            Some(now + TRANSIENT_INBOUND_TTL)
+        } else {
+            None
+        };
+        self.connections
+            .insert(conn_id, Connection { stage, direction, full_duplex, peer, transient, transient_deadline });
         self.record_connection_counts(eff).await;
         if transient {
-            // FIXME: Find a better way to coalesce transient timers.
-            //
-            // Using `set_timeout_at` here instead of `schedule_after` so all transient TTLs share
-            // the runtime's coalesced `TimeoutHeap` (at most one armed schedule) and cannot exceed
-            // `PRIORITY_MAILBOX_SIZE` when more than 10 handshakes finish within TTL.
-            //
-            // Ideally, we should avoiding arming one timer per connection and we likely want a
-            // dedicated handling of these transient timers.
             debug!(protocols::manager::peer::INBOUND_TRANSIENT, peer, conn_id = conn_id.as_u64());
-            eff.set_timeout_at(conn_id.as_u64(), TRANSIENT_INBOUND_TTL, ManagerMessage::Disconnect(peer, conn_id))
-                .await;
+            self.arm_transient_timer(eff).await;
             eff.send(&caller, HandshakeAdmission::Transient).await;
             return;
         }
@@ -912,10 +918,41 @@ where
         // A grace bearer was never established, so there is no peer-tracking row to close.
         // Clear its coalesced TTL timeout so stale entries do not linger after early exit.
         if connection.transient {
-            eff.clear_timeout_at(conn_id.as_u64()).await;
+            self.arm_transient_timer(eff).await;
         } else {
             record_closed(eff, peer, conn_id, CloseReason::BearerEnded).await;
         }
+    }
+
+    /// Arm one timer for the earliest transient deadline, or clear it when none remain.
+    async fn arm_transient_timer(&self, eff: &Effects<ManagerMessage>) {
+        let Some(deadline) = self.connections.values().filter_map(|connection| connection.transient_deadline).min()
+        else {
+            eff.clear_named_timeout::<TransientInbound>().await;
+            return;
+        };
+        let now = eff.clock().await;
+        eff.set_dynamic_timeout::<TransientInbound>(deadline.saturating_since(now), ManagerMessage::TransientWake)
+            .await;
+    }
+
+    /// Close every transient bearer whose grace window has elapsed, then arm the next deadline.
+    async fn transient_wake(&mut self, eff: &Effects<ManagerMessage>) {
+        let now = eff.clock().await;
+        let due: Vec<_> = self
+            .connections
+            .iter()
+            .filter(|(_, connection)| connection.transient_deadline.is_some_and(|deadline| deadline <= now))
+            .map(|(conn_id, connection)| (*conn_id, connection.peer, connection.stage.clone()))
+            .collect();
+        for (conn_id, peer, stage) in due {
+            if let Some(connection) = self.connections.get_mut(&conn_id) {
+                connection.transient_deadline = None;
+            }
+            close_connection(eff, &peer, conn_id).await;
+            eff.send(&stage, ConnectionMessage::Disconnect).await;
+        }
+        self.arm_transient_timer(eff).await;
     }
 
     /// Report the live connections as the connection manager gauges SPO tooling reads from cardano-node.
@@ -1101,6 +1138,9 @@ where
             ManagerMessage::RememberStatic(peer) => {
                 manager.static_peers.insert(peer);
             }
+            ManagerMessage::TransientWake => {
+                manager.transient_wake(&eff).await;
+            }
             ManagerMessage::ForgetStatic(peer) => {
                 manager.static_peers.remove(&peer);
             }
@@ -1176,9 +1216,7 @@ async fn disconnect_live(
     close_connection(eff, &peer, conn_id).await;
     // A grace bearer was never established, so there is no peer-tracking row to close.
     // Clear its coalesced TTL timeout so stale entries do not linger after early disconnect.
-    if connection.transient {
-        eff.clear_timeout_at(conn_id.as_u64()).await;
-    } else {
+    if !connection.transient {
         record_closed(eff, peer, conn_id, CloseReason::LocalDisconnect).await;
     }
     eff.send(&connection.stage, ConnectionMessage::Disconnect).await;

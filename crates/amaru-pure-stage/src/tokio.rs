@@ -907,14 +907,21 @@ async fn interpreter(
                     StageResponse::CancelScheduleResponse(false)
                 }
             }
-            StageEffect::SetTimeout { slot, delay, msg } => {
+            StageEffect::SetTimeout { slot, delay, msg, name: timeout_name } => {
                 let now = inner.clock.now(inner.global_epoch_offset);
+                let slot = timeout_name.map(|timeout_name| timeouts.named_slot(timeout_name.id)).unwrap_or(slot);
                 timeouts.set(slot, now + delay, msg);
                 tokio_rearm_timeouts(inner, timeouts, timers, name);
                 StageResponse::Unit
             }
-            StageEffect::ClearTimeout { slot } => {
-                timeouts.clear(slot);
+            StageEffect::ClearTimeout { slot, name: timeout_name } => {
+                if let Some(timeout_name) = timeout_name {
+                    if let Some(slot) = timeouts.lookup_named_slot(timeout_name.id) {
+                        timeouts.clear(slot);
+                    }
+                } else {
+                    timeouts.clear(slot);
+                }
                 tokio_rearm_timeouts(inner, timeouts, timers, name);
                 StageResponse::Unit
             }

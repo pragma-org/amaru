@@ -170,6 +170,8 @@ impl<T> NotRepeat for super::effect::Schedule<T> {}
 impl NotRepeat for super::effect::CancelSchedule {}
 impl NotRepeat for super::effect::SetTimeout {}
 impl NotRepeat for super::effect::ClearTimeout {}
+impl<N: super::effect::StateTimeout> NotRepeat for super::effect::SetTimeout<N> {}
+impl<N: super::effect::StateTimeout> NotRepeat for super::effect::ClearTimeout<N> {}
 impl<E: crate::ExternalEffect> NotRepeat for super::effect::External<E> {}
 impl<E: crate::ExternalEffect> NotRepeat for super::effect::Detach<E> {}
 impl NotRepeat for super::effect::AddStage {}
@@ -417,6 +419,16 @@ impl<Tail: Prefix<super::effect::SetTimeout>> StripHead<Tail> for super::effect:
     type Out = Tail::Out;
 }
 impl<Tail: Prefix<super::effect::ClearTimeout>> StripHead<Tail> for super::effect::ClearTimeout {
+    type Out = Tail::Out;
+}
+impl<N: super::effect::StateTimeout, Tail: Prefix<super::effect::SetTimeout<N>>> StripHead<Tail>
+    for super::effect::SetTimeout<N>
+{
+    type Out = Tail::Out;
+}
+impl<N: super::effect::StateTimeout, Tail: Prefix<super::effect::ClearTimeout<N>>> StripHead<Tail>
+    for super::effect::ClearTimeout<N>
+{
     type Out = Tail::Out;
 }
 impl<E: crate::ExternalEffect, Tail: Prefix<super::effect::External<E>>> StripHead<Tail>
@@ -777,6 +789,15 @@ pub enum EffectAst {
     Repeat(Vec<EffectAst>),
     SetTimeout,
     ClearTimeout,
+    SetNamedTimeout {
+        id: std::any::TypeId,
+        name: &'static str,
+        duration: std::time::Duration,
+    },
+    ClearNamedTimeout {
+        id: std::any::TypeId,
+        name: &'static str,
+    },
     Wait,
     Terminate,
     Clock,
@@ -930,6 +951,22 @@ impl DescribeEffect for super::effect::SetTimeout {
 impl DescribeEffect for super::effect::ClearTimeout {
     fn describe_effect() -> EffectAst {
         EffectAst::ClearTimeout
+    }
+}
+
+impl<N: super::effect::StateTimeout> DescribeEffect for super::effect::SetTimeout<N> {
+    fn describe_effect() -> EffectAst {
+        EffectAst::SetNamedTimeout {
+            id: std::any::TypeId::of::<N>(),
+            name: type_last_segment::<N>(),
+            duration: N::TIMEOUT,
+        }
+    }
+}
+
+impl<N: super::effect::StateTimeout> DescribeEffect for super::effect::ClearTimeout<N> {
+    fn describe_effect() -> EffectAst {
+        EffectAst::ClearNamedTimeout { id: std::any::TypeId::of::<N>(), name: type_last_segment::<N>() }
     }
 }
 

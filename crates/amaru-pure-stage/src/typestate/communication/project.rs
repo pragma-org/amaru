@@ -14,13 +14,13 @@
 
 //! A projector of typestate graphs into the communication behaviour of the stage.
 //!
-//! Only send/receive/timeout actions are retained, collapsing states that only
+//! Only send and receive actions are retained, collapsing states that only
 //! differ in internal state. Two states cannot be collapsed if they have different
 //! receive actions, and the send actions are merged by taking their union.
-//! Timeouts are tracked per state: all paths into a state must set the timeout and
-//! all paths out of a state must clear the timeout.
-//!
-//! A timeout occurring is considered a fatal event that kills the stage.
+//! Listed named timeouts are recorded on the communication edges: a cancel
+//! belongs to the first edge of the transition, and an arm belongs to the last.
+//! A silent transition may not change a listed timeout, except that a silent
+//! self-loop may re-arm a timeout already armed on entry.
 
 // These facilities are only to be used in tests, hence the panics
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
@@ -29,8 +29,8 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use smallvec::{SmallVec, smallvec};
 
-use super::graph::WithTau;
 pub use super::graph::{Graph, Name};
+use super::graph::{TimeoutMarks, WithTau};
 use crate::{
     Label, Vertex,
     typestate::{EffectAst, StateName, TypeGraph, communication::CommunicationProjection},
@@ -38,8 +38,8 @@ use crate::{
 
 type Labels = SmallVec<[Label; 4]>;
 type Steps = SmallVec<[Step; 4]>;
-type Names = SmallVec<[&'static str; 4]>;
 type Vertexes = SmallVec<[Vertex; 4]>;
+type EdgeId = (Vertex, Label);
 
 /// One wire action. A repeat loops on the vertex where the action is reached.
 #[derive(Clone, Copy)]
@@ -64,32 +64,50 @@ struct Step {
 pub fn project(types: &TypeGraph, cfg: &CommunicationProjection) -> Graph<WithTau> {
     let mut graph = Graph::<WithTau>::new(types.initial);
     let mut todo = vec![types.initial];
+    let mut annotated = BTreeMap::<EdgeId, TimeoutMarks>::new();
     while let Some(name) = todo.pop() {
         let v = graph.named_vertex(name);
         let receives = types.receives.get(name).expect("state must exist");
         for (recv, ast) in receives {
-            let from = if cfg.wire_messages.contains(recv) { graph.edge(v, Label::recv(recv), None) } else { v };
+            let recv_label = Label::recv(recv);
+            let wire_recv = cfg.wire_messages.contains(recv);
+            let from = if wire_recv { graph.edge(v, recv_label, None, TimeoutMarks::default()) } else { v };
 
             // alternatives reach different next states
             for alt in &ast.alternatives {
                 let mut vertex = from;
+                let marks = timeout_marks(alt, cfg);
 
                 // each alternative may permit independently ordered effects
                 let mut has_wire = false;
+                let mut first_edge = wire_recv.then_some((v, recv_label));
+                let mut last_edge = first_edge;
                 for par in &alt.parallel {
                     for (idx, step) in par.iter().flat_map(filter_effect(name, cfg)).enumerate() {
                         if idx == 0 && has_wire {
                             panic!("wire effects present in parallel branches at state {name}");
                         }
                         has_wire = true;
+                        let edge_from = if graph.has_label(vertex, step.label) {
+                            vertex = graph.tau(vertex, None);
+                            vertex
+                        } else {
+                            vertex
+                        };
                         vertex = emit(&mut graph, vertex, step);
+                        let edge = (edge_from, step.label);
+                        first_edge.get_or_insert(edge);
+                        last_edge = Some(edge);
                     }
                 }
 
                 // A wire receive is already the communication step. Tau is only
                 // for a silent input whose continuation has no wire effect.
-                if !has_wire && !cfg.wire_messages.contains(recv) {
+                if !has_wire && !wire_recv {
+                    assert_silent_timeouts(name, alt.next, &marks);
                     vertex = graph.tau(vertex, None);
+                } else {
+                    record_transition_timeouts(&mut graph, &mut annotated, first_edge, last_edge, &marks);
                 }
                 finish(&mut graph, vertex, alt.next, &mut todo);
             }
@@ -98,17 +116,94 @@ pub fn project(types: &TypeGraph, cfg: &CommunicationProjection) -> Graph<WithTa
     graph
 }
 
-/// Emit one wire action. A repeated label starts a tau-copy of `vertex` so the
-/// new destination does not overwrite the earlier one.
-fn emit(graph: &mut Graph<WithTau>, mut vertex: Vertex, step: Step) -> Vertex {
-    if graph.has_label(vertex, step.label) {
-        vertex = graph.tau(vertex, None);
-    }
+/// Emit one wire action. A repeated step loops on `vertex`.
+fn emit(graph: &mut Graph<WithTau>, vertex: Vertex, step: Step) -> Vertex {
     if step.repeat {
-        graph.edge(vertex, step.label, Some(vertex));
+        graph.edge(vertex, step.label, Some(vertex), TimeoutMarks::default());
         vertex
     } else {
-        graph.edge(vertex, step.label, None)
+        graph.edge(vertex, step.label, None, TimeoutMarks::default())
+    }
+}
+
+/// A silent self-loop may re-arm. Any other silent timeout change is rejected.
+fn assert_silent_timeouts(name: &'static str, next: &'static str, marks: &TimeoutMarks) {
+    let rearm = next == name && !marks.has_cancel();
+    assert!(rearm || marks.is_empty(), "silent transition from {name} to {next} changes a timeout");
+}
+
+/// Attach this alternative's timeout actions to its first and last communication edges.
+///
+/// Alternatives that share an edge must agree: one CFSM edge has one set of actions.
+fn record_transition_timeouts(
+    graph: &mut Graph<WithTau>,
+    annotated: &mut BTreeMap<EdgeId, TimeoutMarks>,
+    first_edge: Option<EdgeId>,
+    last_edge: Option<EdgeId>,
+    marks: &TimeoutMarks,
+) {
+    match (first_edge, last_edge) {
+        (Some(first), Some(last)) if first == last => record_timeouts(graph, annotated, first, marks.clone()),
+        (first, last) => {
+            if let Some(edge) = first {
+                record_timeouts(graph, annotated, edge, marks.cancels_only());
+            }
+            if let Some(edge) = last {
+                record_timeouts(graph, annotated, edge, marks.arms_only());
+            }
+        }
+    }
+}
+
+fn record_timeouts(
+    graph: &mut Graph<WithTau>,
+    annotated: &mut BTreeMap<EdgeId, TimeoutMarks>,
+    edge: EdgeId,
+    marks: TimeoutMarks,
+) {
+    match annotated.entry(edge) {
+        Entry::Occupied(prev) => assert_eq!(
+            prev.get(),
+            &marks,
+            "edge {} from {} has conflicting timeout actions",
+            edge.1,
+            graph.name(edge.0)
+        ),
+        Entry::Vacant(slot) => {
+            graph.set_timeouts(edge.0, edge.1, marks.clone());
+            slot.insert(marks);
+        }
+    }
+}
+
+/// Timeout actions of this alternative. Bare timeouts and unlisted names are discarded.
+///
+/// A clear records a cancel and drops an earlier arm of the same name. A later
+/// set arms again, so leaving one timed state and entering another keeps both.
+fn timeout_marks(alt: &crate::typestate::ThenAst, cfg: &CommunicationProjection) -> TimeoutMarks {
+    let mut marks = TimeoutMarks::default();
+    for branch in &alt.parallel {
+        let mut branch_marks = TimeoutMarks::default();
+        scan_timeouts(branch, cfg, &mut branch_marks);
+        marks.merge(&branch_marks);
+    }
+    marks
+}
+
+fn scan_timeouts(seq: &[EffectAst], cfg: &CommunicationProjection, marks: &mut TimeoutMarks) {
+    for effect in seq {
+        #[expect(clippy::wildcard_enum_match_arm)]
+        match effect {
+            EffectAst::SetNamedTimeout { id, name, duration } if cfg.timeout_names.contains_key(id) => {
+                marks.arm(*id, name, *duration);
+            }
+            EffectAst::ClearNamedTimeout { id, name } if cfg.timeout_names.contains_key(id) => {
+                marks.cancel(*id, name);
+                marks.disarm(*id);
+            }
+            EffectAst::Repeat(inner) => scan_timeouts(inner, cfg, marks),
+            _ => {}
+        }
     }
 }
 
@@ -170,16 +265,8 @@ fn filter_effect<'a>(name: &'static str, cfg: &'a CommunicationProjection) -> im
 /// Transitions out of joined states are unified, recursively following links.
 pub fn collapse_tau(graph: &mut Graph<WithTau>, internal: &BTreeSet<StateName>) -> usize {
     enum Member {
-        Leader(Names),
+        Leader,
         Other(Vertex),
-    }
-    impl Member {
-        fn take_names(&mut self) -> Names {
-            match self {
-                Member::Leader(names) => std::mem::take(names),
-                Member::Other(_) => smallvec![],
-            }
-        }
     }
 
     fn leader(groups: &BTreeMap<Vertex, Member>, v: Vertex) -> Vertex {
@@ -194,65 +281,32 @@ pub fn collapse_tau(graph: &mut Graph<WithTau>, internal: &BTreeSet<StateName>) 
             }
         }
     }
-    fn update_other_member(
-        graph: &Graph<WithTau>,
-        groups: &mut BTreeMap<Vertex, Member>,
-        leader: Vertex,
-        other: Vertex,
-    ) -> Names {
+    fn demote(groups: &mut BTreeMap<Vertex, Member>, leader: Vertex, other: Vertex) {
         if leader == other {
-            return smallvec![];
+            return;
         }
         match groups.insert(other, Member::Other(leader)) {
-            Some(Member::Leader(names)) => {
-                retarget_members(groups, other, leader);
-                names
-            }
-            Some(Member::Other(_)) => panic!("update_other_member must be called with leader vertex"),
-            None if let Name::String(s) = graph.name(other) => s.clone(),
-            None => smallvec![],
+            Some(Member::Leader) => retarget_members(groups, other, leader),
+            Some(Member::Other(_)) => panic!("demote must be called with a leader vertex"),
+            None => {}
         }
     }
 
-    let mut group_membership = BTreeMap::<Vertex, Member>::new();
+    let mut membership = BTreeMap::<Vertex, Member>::new();
     for (from, to) in graph.iter_tau() {
-        let from_root = leader(&group_membership, from);
-        let to_root = leader(&group_membership, to);
+        let from_root = leader(&membership, from);
+        let to_root = leader(&membership, to);
         let leader = from_root.min(to_root);
-        let mut add_names: Names = smallvec![];
-        add_names.extend(update_other_member(graph, &mut group_membership, leader, from_root));
-        add_names.extend(update_other_member(graph, &mut group_membership, leader, to_root));
-        match group_membership.entry(leader) {
-            Entry::Vacant(vacant) => {
-                vacant.insert(Member::Leader(add_names));
-            }
-            Entry::Occupied(occupied) => {
-                let m = occupied.into_mut();
-                let mut names = m.take_names();
-                names.extend(add_names);
-                *m = Member::Leader(names);
-            }
-        };
+        demote(&mut membership, leader, from_root);
+        demote(&mut membership, leader, to_root);
+        membership.entry(leader).or_insert(Member::Leader);
     }
 
-    struct Group {
-        name: Name,
-        members: Vertexes,
-    }
-    impl Group {
-        fn new(v: Vertex) -> Self {
-            Self { name: Name::Vertex(v), members: smallvec![] }
-        }
-    }
-    let mut groups = BTreeMap::<Vertex, Group>::new();
-    for (&v, m) in &group_membership {
-        match m {
-            Member::Leader(names) => {
-                let g = groups.entry(v).or_insert_with(|| Group::new(v));
-                g.name.append(names);
-                g.members.push(v);
-            }
-            Member::Other(vertex) => groups.entry(*vertex).or_insert_with(|| Group::new(*vertex)).members.push(v),
+    let mut groups = BTreeMap::<Vertex, Vertexes>::new();
+    for (&v, member) in &membership {
+        match member {
+            Member::Leader => groups.entry(v).or_default().push(v),
+            Member::Other(leader) => groups.entry(*leader).or_default().push(v),
         }
     }
 
@@ -265,13 +319,13 @@ pub fn collapse_tau(graph: &mut Graph<WithTau>, internal: &BTreeSet<StateName>) 
 
     let mut new_tau = 0;
     let mut redirect = BTreeMap::<Vertex, Vertex>::new();
-    for (vertex, mut group) in groups {
-        group.members.sort();
-        assert_eq!(vertex, group.members[0]);
-        assert!(group.members.len() > 1, "non-group: {:?}", group.members);
+    for (vertex, mut members) in groups {
+        members.sort();
+        assert_eq!(vertex, members[0]);
+        assert!(members.len() > 1, "non-group: {members:?}");
 
         let mut receives = None;
-        for v in group.members {
+        for v in members {
             // A marked internal state may join without matching receive actions:
             // the stage supplies its next input. Wire receives on that state are
             // still projected, so an injected wire message fails the spec check.
@@ -289,9 +343,9 @@ pub fn collapse_tau(graph: &mut Graph<WithTau>, internal: &BTreeSet<StateName>) 
             // form the union of the send actions within the group
             let transitions = graph.collapse(v, vertex);
             redirect.insert(v, vertex);
-            for (label, old_dst) in transitions {
-                let old_dst = resolve(&redirect, old_dst);
-                let dst = graph.edge(vertex, label, Some(old_dst));
+            for (label, edge) in transitions {
+                let old_dst = resolve(&redirect, edge.to);
+                let dst = graph.edge(vertex, label, Some(old_dst), edge.timeouts);
                 if dst != old_dst {
                     graph.tau(dst, Some(old_dst));
                     new_tau += 1;
@@ -325,8 +379,6 @@ fn assert_receives(graph: &Graph<WithTau>, receives: &Labels, v: Vertex, r: Labe
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::*;
     use crate::{
         session::Agency,
@@ -366,7 +418,8 @@ mod tests {
     on_receive!(Await as AwaitIn {});
 
     fn with_receives(mut spec: crate::Cfsm, messages: &[&'static str]) -> crate::Cfsm {
-        for edges in spec.transitions.values_mut() {
+        for state in spec.states.values_mut() {
+            let edges = &mut state.transitions;
             let flips: Vec<_> = edges
                 .iter()
                 .filter(|(label, _)| label.direction == crate::Direction::Send && messages.contains(&label.message))
@@ -382,11 +435,9 @@ mod tests {
 
     #[test]
     fn project_keeps_only_wire_communication() {
-        let cfg = CommunicationProjection {
-            wire_messages: BTreeSet::from(["Ping", "Pong"]),
-            targets: BTreeSet::from(["Peer"]),
-        };
+        let cfg = CommunicationProjection::new([Ping::LABEL, Pong::LABEL], [&Peer]);
         let graph = project(&Live::type_graph(), &cfg).without_tau();
+        let graph = graph.into_cfsm();
         let spec = session_spec! {
             Message unused [LocalMsg];
             [*] --> Idle
@@ -398,7 +449,6 @@ mod tests {
             note left of Await: Initiator
             note left of Mid: Initiator
         };
-        graph.assert_contiguous();
         graph.assert_structurally_eq(&with_receives(spec.project(Agency::Initiator), &["Pong"]));
     }
 }

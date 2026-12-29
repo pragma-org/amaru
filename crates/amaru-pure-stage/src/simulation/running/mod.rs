@@ -1385,7 +1385,7 @@ impl SimulationRunning {
                 resume_cancel_schedule_internal(data, run, cancelled)
                     .expect("cancel_schedule effect is always runnable");
             }
-            Effect::SetTimeout { at_stage, slot, delay, msg } => {
+            Effect::SetTimeout { at_stage, slot, delay, msg, name } => {
                 let now = self.clock.now(self.global_epoch_offset);
                 {
                     let data = self
@@ -1393,16 +1393,23 @@ impl SimulationRunning {
                         .get_mut(&at_stage)
                         .log_termination(&at_stage)?
                         .assert_stage("which cannot set a timeout");
-                    if !matches!(data.waiting, Some(StageEffect::SetTimeout { slot: s, .. }) if s == slot) {
+                    let waiting_name = match &data.waiting {
+                        Some(StageEffect::SetTimeout { slot: s, name: n, .. }) if *s == slot => *n,
+                        _ => {
+                            panic!("stage `{at_stage}` was not waiting for SetTimeout({slot}), but {:?}", data.waiting)
+                        }
+                    };
+                    if waiting_name.map(|key| key.label.to_string()) != name {
                         panic!("stage `{at_stage}` was not waiting for SetTimeout({slot}), but {:?}", data.waiting);
                     }
                     data.waiting = None;
+                    let slot = waiting_name.map(|key| data.timeouts.named_slot(key.id)).unwrap_or(slot);
                     data.timeouts.set(slot, now + delay, msg);
                     rearm_timeouts(data, &mut self.scheduled, &self.schedule_ids, now);
                 }
                 run(at_stage, StageResponse::Unit);
             }
-            Effect::ClearTimeout { at_stage, slot } => {
+            Effect::ClearTimeout { at_stage, slot, name } => {
                 let now = self.clock.now(self.global_epoch_offset);
                 {
                     let data = self
@@ -1410,11 +1417,24 @@ impl SimulationRunning {
                         .get_mut(&at_stage)
                         .log_termination(&at_stage)?
                         .assert_stage("which cannot clear a timeout");
-                    if !matches!(data.waiting, Some(StageEffect::ClearTimeout { slot: s }) if s == slot) {
+                    let waiting_name = match &data.waiting {
+                        Some(StageEffect::ClearTimeout { slot: s, name: n }) if *s == slot => *n,
+                        _ => panic!(
+                            "stage `{at_stage}` was not waiting for ClearTimeout({slot}), but {:?}",
+                            data.waiting
+                        ),
+                    };
+                    if waiting_name.map(|key| key.label.to_string()) != name {
                         panic!("stage `{at_stage}` was not waiting for ClearTimeout({slot}), but {:?}", data.waiting);
                     }
                     data.waiting = None;
-                    data.timeouts.clear(slot);
+                    if let Some(key) = waiting_name {
+                        if let Some(slot) = data.timeouts.lookup_named_slot(key.id) {
+                            data.timeouts.clear(slot);
+                        }
+                    } else {
+                        data.timeouts.clear(slot);
+                    }
                     rearm_timeouts(data, &mut self.scheduled, &self.schedule_ids, now);
                 }
                 run(at_stage, StageResponse::Unit);

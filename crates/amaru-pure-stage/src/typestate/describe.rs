@@ -257,6 +257,14 @@ const_lit!(Terminate, "Terminate");
 const_lit!(CancelSchedule, "CancelSchedule");
 const_lit!(SetTimeout, "SetTimeout");
 const_lit!(ClearTimeout, "ClearTimeout");
+
+impl<N: super::effect::StateTimeout> ConstDesc for SetTimeout<N> {
+    const TEXT: &'static str = Angle1::<N, "SetTimeout">::TEXT;
+}
+
+impl<N: super::effect::StateTimeout> ConstDesc for ClearTimeout<N> {
+    const TEXT: &'static str = Angle1::<N, "ClearTimeout">::TEXT;
+}
 const_lit!(AddStage, "AddStage");
 
 impl<R, T> ConstDesc for Send<R, T> {

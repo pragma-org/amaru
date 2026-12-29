@@ -26,8 +26,8 @@ use amaru_pure_stage::{DeserializerGuards, Effects, StageRef, make_states, on_re
 use super::{
     compute_negotiation_result,
     wire::{
-        Accept, HANDSHAKE_RECV_TIMEOUT, Mail, Propose, QueryReply, Refuse, Reply, ReplyTo, Start, Timeout,
-        ToConnection, ToPeer,
+        Accept, HandshakeRecvTimeout, Mail, Propose, QueryReply, Refuse, Reply, ReplyTo, Start, Timeout, ToConnection,
+        ToPeer,
     },
 };
 use crate::{
@@ -39,10 +39,10 @@ use crate::{
 make_states!(pub Proto { Init; StPropose, Confirm, Done });
 
 on_receive!(Init as InitIn {
-    Start => { Send<ToMux, WantNext>, SetTimeout => StPropose }
+    Start => { Send<ToMux, WantNext>, SetTimeout<HandshakeRecvTimeout> => StPropose }
 });
 on_receive!(StPropose as StProposeIn {
-    Propose => { ClearTimeout => Confirm }
+    Propose => { ClearTimeout<HandshakeRecvTimeout> => Confirm }
 });
 on_receive!(Confirm as ConfirmIn {
     Reply => {
@@ -102,7 +102,7 @@ pub async fn responder(state: HandshakeResponder, mail: Mail, eff: Effects<Mail>
                 .receive(&start, eff)
                 .send(&mux, WantNext)
                 .await
-                .set_timeout(HANDSHAKE_RECV_TIMEOUT, HandshakeResponder::timeout_mail())
+                .set_named_timeout(HandshakeResponder::timeout_mail())
                 .await
                 .finish()
                 .into(),
@@ -114,7 +114,7 @@ pub async fn responder(state: HandshakeResponder, mail: Mail, eff: Effects<Mail>
                 let result = compute_negotiation_result(&versions, &propose.0);
                 let reply_eff = eff.clone();
                 let span = debug_span!(protocols::handshake::responder::HANDSHAKE_RESPONDER_STAGE, version_table);
-                let confirm = async move { st.receive(&propose, eff).clear_timeout().await.finish() }
+                let confirm = async move { st.receive(&propose, eff).clear_named_timeout().await.finish() }
                     .instrument(span.into())
                     .await;
                 send_reply_for(confirm, &mux, &connection, result, reply_eff).await

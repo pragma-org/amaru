@@ -19,7 +19,7 @@
 //! `Mailbox: From<T>` at the send site. [`IntoRoleCall`] injects the reply slot.
 //! Receive has no role (one mailbox, uniquely named cases).
 
-use std::time::Duration;
+use std::{any::Any, time::Duration};
 
 use serde::de::DeserializeOwned;
 
@@ -31,6 +31,18 @@ use crate::{SendData, StageRef};
 /// wrapper that claims this tag and holds the [`StageRef`].
 pub trait RoleTag {
     const NAME: &'static str;
+}
+
+/// Dyn-safe view of a [`RoleTag`], used when collecting send targets for projection.
+pub trait RoleTagApi: Any {
+    /// Name of this role tag, matching [`RoleTag::NAME`].
+    fn name(&self) -> &'static str;
+}
+
+impl<T: Any + RoleTag> RoleTagApi for T {
+    fn name(&self) -> &'static str {
+        T::NAME
+    }
 }
 
 /// A [`StageRef`] wrapper that may be used wherever [`Send<Tag, T>`](super::Send)

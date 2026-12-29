@@ -15,13 +15,97 @@
 #![expect(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use std::{
+    any::TypeId,
     collections::{BTreeMap, BTreeSet},
-    fmt::{self, Write},
+    fmt,
+    time::Duration,
 };
 
 use smallvec::{SmallVec, smallvec};
 
 use crate::{Cfsm, Direction, Label, Vertex};
+
+/// Timeout actions recorded on one edge.
+///
+/// A transition that leaves one timed state and enters another both cancels and
+/// arms the same name, so the two sets are independent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TimeoutMarks {
+    armed: BTreeMap<TypeId, (&'static str, Duration)>,
+    cancelled: BTreeMap<TypeId, &'static str>,
+}
+
+impl TimeoutMarks {
+    pub fn is_empty(&self) -> bool {
+        self.armed.is_empty() && self.cancelled.is_empty()
+    }
+
+    pub fn has_cancel(&self) -> bool {
+        !self.cancelled.is_empty()
+    }
+
+    pub fn arm(&mut self, id: TypeId, name: &'static str, duration: Duration) {
+        self.armed.insert(id, (name, duration));
+    }
+
+    pub fn cancel(&mut self, id: TypeId, name: &'static str) {
+        self.cancelled.insert(id, name);
+    }
+
+    /// Drop an earlier arm of `id`. A later clear supersedes that set.
+    pub fn disarm(&mut self, id: TypeId) {
+        self.armed.remove(&id);
+    }
+
+    pub fn armed(&self) -> impl Iterator<Item = (TypeId, &'static str, Duration)> + '_ {
+        self.armed.iter().map(|(id, (name, duration))| (*id, *name, *duration))
+    }
+
+    pub fn cancelled(&self) -> impl Iterator<Item = (TypeId, &'static str)> + '_ {
+        self.cancelled.iter().map(|(id, name)| (*id, *name))
+    }
+
+    pub fn arms(&self, id: TypeId) -> bool {
+        self.armed.contains_key(&id)
+    }
+
+    pub fn cancels(&self, id: TypeId) -> bool {
+        self.cancelled.contains_key(&id)
+    }
+
+    pub fn duration(&self, id: TypeId) -> Option<Duration> {
+        self.armed.get(&id).map(|(_, duration)| *duration)
+    }
+
+    /// Union timeout actions. A conflicting arm duration for the same name panics.
+    pub fn merge(&mut self, other: &Self) {
+        for (id, (name, duration)) in &other.armed {
+            match self.armed.get(id) {
+                Some((_, prev)) if prev != duration => {
+                    panic!("timeout {name} is armed with conflicting durations {prev:?} and {duration:?}")
+                }
+                _ => {
+                    self.armed.insert(*id, (*name, *duration));
+                }
+            }
+        }
+        self.cancelled.extend(other.cancelled.iter().map(|(id, name)| (*id, *name)));
+    }
+
+    pub fn cancels_only(&self) -> Self {
+        Self { armed: BTreeMap::new(), cancelled: self.cancelled.clone() }
+    }
+
+    pub fn arms_only(&self) -> Self {
+        Self { armed: self.armed.clone(), cancelled: BTreeMap::new() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edge {
+    pub to: Vertex,
+    pub timeouts: TimeoutMarks,
+}
 
 /// Whether a [`Graph`] stores internal (“tau”) transitions.
 ///
@@ -138,9 +222,9 @@ impl<T: Tau> Graph<T> {
         if let Some(v2) = self.names.get(name).copied() {
             assert!(vertex != v2, "vertex {vertex} already has name {name}");
             for (me, incoming) in self.states.iter_mut() {
-                for next in incoming.transitions.values_mut() {
-                    if *next == vertex {
-                        *next = v2;
+                for edge in incoming.transitions.values_mut() {
+                    if edge.to == vertex {
+                        edge.to = v2;
                     }
                 }
                 T::retarget(&mut incoming.tau, vertex, v2, *me);
@@ -164,24 +248,38 @@ impl<T: Tau> Graph<T> {
         }
     }
 
-    /// Ensure that the given edge is present and return its destination vertex
-    pub fn edge(&mut self, from: Vertex, label: Label, to: Option<Vertex>) -> Vertex {
-        let from_state = self.states.get_mut(&from).expect("src vertex must exist");
-        if let Some(to) = from_state.transitions.get(&label) {
-            *to
-        } else {
-            let to = to.unwrap_or_else(|| self.anon_vertex());
-            assert!(self.states.contains_key(&to));
-            self.states.get_mut(&from).unwrap().transitions.insert(label, to);
-            to
+    /// Ensure that the given edge is present and return its destination vertex.
+    ///
+    /// An existing edge keeps its destination. Its timeout actions must match `timeouts`.
+    pub fn edge(&mut self, from: Vertex, label: Label, to: Option<Vertex>, timeouts: TimeoutMarks) -> Vertex {
+        if let Some(edge) = self.states.get(&from).expect("src vertex must exist").transitions.get(&label) {
+            let to = edge.to;
+            assert_eq!(
+                edge.timeouts, timeouts,
+                "edge {label} from {} has conflicting timeout actions",
+                self.states[&from].name
+            );
+            return to;
         }
+        let to = to.unwrap_or_else(|| self.anon_vertex());
+        assert!(self.states.contains_key(&to));
+        self.states.get_mut(&from).unwrap().transitions.insert(label, Edge { to, timeouts });
+        to
+    }
+
+    /// Write timeout actions onto an edge that projection has already created.
+    pub fn set_timeouts(&mut self, from: Vertex, label: Label, timeouts: TimeoutMarks) {
+        let Some(edge) = self.states.get_mut(&from).expect("src vertex must exist").transitions.get_mut(&label) else {
+            panic!("edge {label} from {} must exist", self.fmt_vertex(from))
+        };
+        edge.timeouts = timeouts;
     }
 
     /// Removes `old` and attaches its incoming edges, tau edges, and names to `to`.
     ///
     /// A tau that now points at its own state is dropped. Returned transitions that
     /// pointed at `old` now point at `to`.
-    pub fn collapse(&mut self, old: Vertex, to: Vertex) -> BTreeMap<Label, Vertex> {
+    pub fn collapse(&mut self, old: Vertex, to: Vertex) -> BTreeMap<Label, Edge> {
         assert!(self.states.contains_key(&to));
         assert!(old != to, "cannot collapse {old} into itself");
         let Some(mut ret) = self.states.remove(&old) else { return BTreeMap::new() };
@@ -189,8 +287,8 @@ impl<T: Tau> Graph<T> {
             *v = to;
         }
         for (vertex, s) in self.states.iter_mut() {
-            for v in s.transitions.values_mut().filter(|v| **v == old) {
-                *v = to;
+            for edge in s.transitions.values_mut().filter(|edge| edge.to == old) {
+                edge.to = to;
             }
             T::retarget(&mut s.tau, old, to, *vertex);
         }
@@ -202,9 +300,9 @@ impl<T: Tau> Graph<T> {
             to_state.name.append(names.iter());
         }
         T::absorb(&mut to_state.tau, ret.tau, to);
-        for dst in ret.transitions.values_mut() {
-            if *dst == old {
-                *dst = to;
+        for edge in ret.transitions.values_mut() {
+            if edge.to == old {
+                edge.to = to;
             }
         }
         ret.transitions
@@ -216,6 +314,10 @@ impl<T: Tau> Graph<T> {
 
     pub fn name(&self, v: Vertex) -> &Name {
         &self.states[&v].name
+    }
+
+    pub(crate) fn initial_vertex(&self) -> Vertex {
+        self.initial
     }
 
     pub fn vertex_named(&self, name: &str) -> Option<Vertex> {
@@ -242,7 +344,7 @@ impl<T: Tau> Graph<T> {
                 continue;
             }
             if let Some(state) = self.states.get(&s) {
-                stack.extend(state.transitions.values().copied());
+                stack.extend(state.transitions.values().map(|edge| edge.to));
                 stack.extend(T::tau_targets(&state.tau));
             }
         }
@@ -292,90 +394,23 @@ impl Graph<WithTau> {
 }
 
 impl Graph<WithoutTau> {
-    /// Panic unless this graph and `other` are the same deterministic automaton.
-    ///
-    /// Edge labels and destinations must match. State names are not compared.
-    /// An extra edge or a redundant reachable state fails. Unreachable states
-    /// are ignored; [`assert_contiguous`](Self::assert_contiguous) rejects those.
-    #[track_caller]
-    pub fn assert_structurally_eq(&self, other: &Cfsm) {
-        if let Err(reason) = self.structural_eq(other) {
-            panic!(
-                "assert_structurally_eq mismatch: {reason}\nleft:\n{}\n\nright:\n{}",
-                self.fmt_table(),
-                other.fmt_table()
-            );
-        }
+    pub(crate) fn outgoing(&self, v: Vertex) -> impl Iterator<Item = (Label, &Edge)> + '_ {
+        self.states[&v].transitions.iter().map(|(label, edge)| (*label, edge))
     }
 
-    pub fn structural_eq(&self, other: &Cfsm) -> Result<(), String> {
-        let left_size = self.reachable().len();
-        let right_size = other.reachable().len();
-
-        let mut fwd = BTreeMap::new();
-        fwd.insert(self.initial, other.initial);
-        let mut rev = BTreeMap::new();
-        rev.insert(other.initial, self.initial);
-
-        let mut stack = vec![(self.initial, other.initial)];
-        let empty = BTreeMap::new();
-
-        while let Some((x, y)) = stack.pop() {
-            let xn = self.fmt_vertex(x);
-            let yn = y.to_string();
-
-            let xe = self.edges(x);
-            let ye = other.transitions.get(&y).unwrap_or(&empty);
-
-            let xk: BTreeSet<_> = xe.keys().collect();
-            let yk: BTreeSet<_> = ye.keys().collect();
-            if xk != yk {
-                return Err(format!("{xn} labels {xk:?} vs {yn} labels {yk:?}"));
-            }
-            for (lab, &xto) in xe {
-                let yto = ye[lab];
-                match (fwd.get(&xto), rev.get(&yto)) {
-                    (None, None) => {
-                        fwd.insert(xto, yto);
-                        rev.insert(yto, xto);
-                        stack.push((xto, yto));
-                    }
-                    (Some(&y2), Some(&x2)) if y2 == yto && x2 == xto => {}
-                    _ => {
-                        return Err(format!(
-                            "{xn} --{lab}--> {} disagrees with {yn} --{lab}--> {yto}",
-                            self.fmt_vertex(xto)
-                        ));
-                    }
-                }
-            }
-        }
-        if fwd.len() != left_size || rev.len() != right_size {
-            return Err(format!("visited {}/{} vs {}/{}", fwd.len(), left_size, rev.len(), right_size));
-        }
-        Ok(())
+    pub(crate) fn vertices(&self) -> impl Iterator<Item = Vertex> + '_ {
+        self.states.keys().copied()
     }
 
-    fn edges(&self, v: Vertex) -> &BTreeMap<Label, Vertex> {
-        &self.states[&v].transitions
-    }
-
-    pub fn fmt_table(&self) -> String {
-        let mut s = String::new();
-        let _ = writeln!(s, "initial: {}", self.fmt_vertex(self.initial));
-        for (vertex, state) in &self.states {
-            let _ = writeln!(s, "{}", self.fmt_vertex(*vertex));
-            for (label, to) in &state.transitions {
-                let _ = writeln!(s, "  {label} -> {}", self.fmt_vertex(*to));
-            }
-        }
-        s
+    /// Convert a tau-free graph into a [`Cfsm`], resolving timeout actions to a duration per state.
+    pub fn into_cfsm(self) -> Cfsm {
+        super::timeout::into_cfsm(self)
     }
 }
 
 struct State<E> {
     name: Name,
-    transitions: BTreeMap<Label, Vertex>,
+    transitions: BTreeMap<Label, Edge>,
     tau: E,
 }
 
@@ -404,6 +439,14 @@ impl fmt::Display for Name {
 }
 
 impl Name {
+    /// Diagnostic label for a [`Cfsm`](crate::Cfsm) state.
+    pub(crate) fn diagnostic(&self) -> Option<String> {
+        match self {
+            Name::String(names) if !names.is_empty() => Some(names.join("|")),
+            Name::String(_) | Name::Vertex(_) => None,
+        }
+    }
+
     fn string(s: &'static str) -> Self {
         Self::String(smallvec![s])
     }

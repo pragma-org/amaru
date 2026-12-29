@@ -31,7 +31,7 @@ use amaru_pure_stage::{
 
 use super::{BatchDone, Block, ClientDone, Message, NoBlocks, RequestRange, StartBatch};
 use crate::{
-    blockfetch::BLOCKFETCH_AGENCY_TIMEOUT,
+    blockfetch::BlockfetchAgencyTimeout,
     mux::{Frame, HandlerMessage, MuxMessage, Sent},
     protocol::{
         Inputs, Internal, MuxClient, NETWORK_SEND_TIMEOUT, PROTO_N2N_BLOCK_FETCH, Pipelined, Pull, ToMux, WantNext,
@@ -83,17 +83,17 @@ define_role_tag!(pub ToCollector);
 define_role!(CollectorOut, ToCollector, Blocks);
 
 on_receive!(Idle as PipelineIdleIn {
-    Fetch => { Call<ToResponder, RequestRange, Sent> => Busy }
+    Fetch => { Call<ToResponder, RequestRange, Sent>, SetTimeout<BlockfetchAgencyTimeout> => Busy }
     Close => { Call<ToResponder, ClientDone, Sent> | Repeat<SendAny<ToCollector>> | Terminate => Done }
 });
 on_receive!(Busy as ClientBusyIn {
-    Pull => { Send<ToMux, WantNext>, SetTimeout => Busy }
-    StartBatch => { Send<ToMux, WantNext>, SetTimeout => Streaming }
-    NoBlocks => { ClearTimeout, Repeat<SendAny<ToCollector>> => Idle }
+    Pull => { Send<ToMux, WantNext>, SetTimeout<BlockfetchAgencyTimeout> => Busy }
+    StartBatch => { ClearTimeout<BlockfetchAgencyTimeout>, Send<ToMux, WantNext>, SetTimeout<BlockfetchAgencyTimeout> => Streaming }
+    NoBlocks => { ClearTimeout<BlockfetchAgencyTimeout>, Repeat<SendAny<ToCollector>> => Idle }
 });
 on_receive!(Streaming as ClientStreamingIn {
-    Block => { Send<ToMux, WantNext>, Repeat<SendAny<ToCollector>>, SetTimeout => Streaming }
-    BatchDone => { ClearTimeout, Repeat<SendAny<ToCollector>> => Idle }
+    Block => { Send<ToMux, WantNext>, Repeat<SendAny<ToCollector>>, SetTimeout<BlockfetchAgencyTimeout> => Streaming }
+    BatchDone => { ClearTimeout<BlockfetchAgencyTimeout>, Repeat<SendAny<ToCollector>> => Idle }
 });
 on_receive!(Done as DoneIn {});
 
@@ -282,7 +282,7 @@ async fn instance(inst: Instance, mail: Mail, eff: Effects<Mail>) -> Instance {
                 let range = RequestRange { from: fetch.from, through: fetch.through };
                 inflight = Some(Inflight { id: fetch.id, cr: fetch.cr.clone(), remaining: MAX_FETCHED_BLOCKS });
                 let (_, s) = idle.receive(&fetch, eff).call(&mux, range).await;
-                s.finish().into()
+                s.set_named_timeout(Instance::timeout_mail()).await.finish().into()
             }
             Ok(PipelineIdleIn::Close(close)) => {
                 let (_, s) = idle.receive(&close, eff).call(&mux, ClientDone).await;
@@ -297,15 +297,17 @@ async fn instance(inst: Instance, mail: Mail, eff: Effects<Mail>) -> Instance {
                 .receive(&pull, eff)
                 .send(&mux, WantNext)
                 .await
-                .set_timeout(BLOCKFETCH_AGENCY_TIMEOUT, Instance::timeout_mail())
+                .set_named_timeout(Instance::timeout_mail())
                 .await
                 .finish()
                 .into(),
             Ok(ClientBusyIn::StartBatch(start)) => busy
                 .receive(&start, eff)
+                .clear_named_timeout()
+                .await
                 .send(&mux, WantNext)
                 .await
-                .set_timeout(BLOCKFETCH_AGENCY_TIMEOUT, Instance::timeout_mail())
+                .set_named_timeout(Instance::timeout_mail())
                 .await
                 .finish()
                 .into(),
@@ -315,7 +317,7 @@ async fn instance(inst: Instance, mail: Mail, eff: Effects<Mail>) -> Instance {
                 };
                 let collector = CollectorOut::new(flight.cr);
                 busy.receive(&no_blocks, eff)
-                    .clear_timeout()
+                    .clear_named_timeout()
                     .await
                     .send_any(&collector, Blocks::NoBlocks(flight.id, peer))
                     .await
@@ -355,7 +357,7 @@ async fn instance(inst: Instance, mail: Mail, eff: Effects<Mail>) -> Instance {
                     .await
                     .send_any(&collector, Blocks::Block(id, peer, network_block))
                     .await
-                    .set_timeout(BLOCKFETCH_AGENCY_TIMEOUT, Instance::timeout_mail())
+                    .set_named_timeout(Instance::timeout_mail())
                     .await
                     .finish()
                     .into()
@@ -367,7 +369,7 @@ async fn instance(inst: Instance, mail: Mail, eff: Effects<Mail>) -> Instance {
                 let collector = CollectorOut::new(flight.cr);
                 streaming
                     .receive(&done, eff)
-                    .clear_timeout()
+                    .clear_named_timeout()
                     .await
                     .send_any(&collector, Blocks::Done(flight.id))
                     .await
@@ -403,11 +405,13 @@ async fn instance(inst: Instance, mail: Mail, eff: Effects<Mail>) -> Instance {
             let range = RequestRange { from: fetch.from, through: fetch.through };
             inflight = Some(Inflight { id: fetch.id, cr: fetch.cr.clone(), remaining: MAX_FETCHED_BLOCKS });
             let (_, s) = idle.receive(&fetch, follow_eff).call(&mux, range).await;
-            s.finish()
+            s.set_named_timeout(Instance::timeout_mail())
+                .await
+                .finish()
                 .receive(&Pull, pull_eff)
                 .send(&mux, WantNext)
                 .await
-                .set_timeout(BLOCKFETCH_AGENCY_TIMEOUT, Instance::timeout_mail())
+                .set_named_timeout(Instance::timeout_mail())
                 .await
                 .finish()
                 .into()

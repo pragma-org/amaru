@@ -347,8 +347,8 @@ fn deserialize_effect(effect: Effect) -> anyhow::Result<Effect> {
         Effect::Schedule { at_stage, msg, id } => {
             Ok(Effect::Schedule { at_stage, msg: deserialize_send_data_value(msg)?, id })
         }
-        Effect::SetTimeout { at_stage, slot, delay, msg } => {
-            Ok(Effect::SetTimeout { at_stage, slot, delay, msg: deserialize_send_data_value(msg)? })
+        Effect::SetTimeout { at_stage, slot, delay, msg, name } => {
+            Ok(Effect::SetTimeout { at_stage, slot, delay, msg: deserialize_send_data_value(msg)?, name })
         }
         Effect::WireStage { at_stage, name, initial_state, tombstone, mailbox_size } => Ok(Effect::WireStage {
             at_stage,

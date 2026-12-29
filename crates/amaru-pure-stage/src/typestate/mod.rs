@@ -62,8 +62,8 @@ mod session;
 
 pub use describe::{ConstDesc, Remainder, remainder_ctfe_panic};
 pub use effect::{
-    AddStage, Call, CancelSchedule, ClearTimeout, Clock, Detach, Effect, External, Receive, Repeat, Schedule, Send,
-    SendAny, SetTimeout, Terminate, Wait,
+    AddStage, Call, CancelSchedule, ClearTimeout, Clock, Detach, DynamicTimeout, Effect, External, Receive, Repeat,
+    Schedule, Send, SendAny, SetTimeout, StateTimeout, StateTimeoutApi, Terminate, Wait,
 };
 pub use list::{
     CanFinish, Choice, Clean, DescribeAst, DiscardRepeat, EffectAst, FinishIn, FmtPar, Here, InputName, Par,
@@ -71,7 +71,7 @@ pub use list::{
 };
 pub use message::{MessageLabel, MessageLabels, assert_message_alphabet_covered, labels};
 pub use occupancy::{Occupancy, OccupancyOf};
-pub use role::{IntoRoleCall, IntoRoleMail, Role, RoleTag};
+pub use role::{IntoRoleCall, IntoRoleMail, Role, RoleTag, RoleTagApi};
 pub use session::{
     DescribeReceives, DescribeStates, ExtractInput, FromMailbox, InitialState, Marker, NotInitialState, OnReceive,
     SendAnyOp, Session, SessionOps, State, To, TypeGraph, initial_state,
@@ -79,9 +79,10 @@ pub use session::{
 
 pub mod prelude {
     pub use super::{
-        AddStage, Call, CancelSchedule, Choice, ClearTimeout, Clock, Detach, External, ExtractInput, FromMailbox,
-        IntoRoleCall, IntoRoleMail, Occupancy, OccupancyOf, OnReceive, Par, Receive, Remainder, Repeat, Role, RoleTag,
-        Schedule, Send, SendAny, Session, SessionOps, SetTimeout, State, Terminate, To, Wait, initial_state,
+        AddStage, Call, CancelSchedule, Choice, ClearTimeout, Clock, Detach, DynamicTimeout, External, ExtractInput,
+        FromMailbox, IntoRoleCall, IntoRoleMail, MessageLabel, Occupancy, OccupancyOf, OnReceive, Par, Receive,
+        Remainder, Repeat, Role, RoleTag, RoleTagApi, Schedule, Send, SendAny, Session, SessionOps, SetTimeout, State,
+        StateTimeout, StateTimeoutApi, Terminate, To, Wait, initial_state,
     };
     pub use crate::{
         define_mailbox, define_messages, define_role, define_role_tag, impl_label, make_states, on_receive,

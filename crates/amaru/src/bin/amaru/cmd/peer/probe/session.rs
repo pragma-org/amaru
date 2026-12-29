@@ -34,11 +34,23 @@ use amaru_protocols::{
     protocol_messages::{version_data::PeerSharing, version_number::VersionNumber, version_table::VersionTable},
     store_effects::ResourceHeaderStore,
 };
-use amaru_pure_stage::{Effects, StageGraph, StageRef, tokio::TokioBuilder};
+use amaru_pure_stage::{Effects, StageGraph, StageRef, tokio::TokioBuilder, typestate::DynamicTimeout};
 use anyhow::{Context, bail};
 use futures_util::StreamExt;
 use serde::Serialize;
 use tokio::runtime::Handle;
+
+struct HandshakeTimeout;
+impl DynamicTimeout for HandshakeTimeout {}
+
+struct TipTimeout;
+impl DynamicTimeout for TipTimeout {}
+
+struct PeerShareTimeout;
+impl DynamicTimeout for PeerShareTimeout {}
+
+struct PingTimeout;
+impl DynamicTimeout for PingTimeout {}
 
 #[derive(Debug, Clone)]
 pub struct SessionRequest {
@@ -726,11 +738,11 @@ async fn driver_stage(mut state: Driver, msg: DriverMsg, eff: Effects<DriverMsg>
 
             state.muxer = Some(muxer);
             state.phase = Phase::Handshaking;
-            eff.set_timeout_at(1, state.handshake_timeout, DriverMsg::StepTimeout).await;
+            eff.set_dynamic_timeout::<HandshakeTimeout>(state.handshake_timeout, DriverMsg::StepTimeout).await;
             state
         }
         DriverMsg::Handshake(result) => {
-            eff.clear_timeout_at(1).await;
+            eff.clear_named_timeout::<HandshakeTimeout>().await;
             match result {
                 HandshakeResult::Accepted(version, data) => {
                     if state.handshake_mode == HandshakeMode::Query {
@@ -771,7 +783,7 @@ async fn driver_stage(mut state: Driver, msg: DriverMsg, eff: Effects<DriverMsg>
             }
         }
         DriverMsg::Ping(result) => {
-            eff.clear_timeout_at(5).await;
+            eff.clear_named_timeout::<PingTimeout>().await;
             match result {
                 KaResult::Response { round_trip: Some(rtt), .. } => {
                     let rtt_ms = rtt.as_secs_f64() * 1_000.0;
@@ -800,7 +812,7 @@ async fn driver_stage(mut state: Driver, msg: DriverMsg, eff: Effects<DriverMsg>
             if let Some(ka) = state.keepalive.clone() {
                 mark(&mut state, "ping_start");
                 eff.send(&ka, KaLocal::SendKeepAlive).await;
-                eff.set_timeout_at(5, state.protocol_timeout, DriverMsg::StepTimeout).await;
+                eff.set_dynamic_timeout::<PingTimeout>(state.protocol_timeout, DriverMsg::StepTimeout).await;
             }
             state
         }
@@ -809,7 +821,7 @@ async fn driver_stage(mut state: Driver, msg: DriverMsg, eff: Effects<DriverMsg>
             CsResult::IntersectFound(_, tip) | CsResult::IntersectNotFound(tip) => {
                 state.partial.tip = Some(TipInfo::from_point(tip));
                 mark(&mut state, "tip_ok");
-                eff.clear_timeout_at(2).await;
+                eff.clear_named_timeout::<TipTimeout>().await;
                 eff.send(&msg.handler, CsLocal::Done).await;
                 advance_after_tip(state, &eff).await
             }
@@ -826,12 +838,12 @@ async fn driver_stage(mut state: Driver, msg: DriverMsg, eff: Effects<DriverMsg>
                 } else {
                     mark(&mut state, "tip_ok");
                 }
-                eff.clear_timeout_at(2).await;
+                eff.clear_named_timeout::<TipTimeout>().await;
                 advance_after_tip(state, &eff).await
             }
         },
         DriverMsg::Share(share) => {
-            eff.clear_timeout_at(3).await;
+            eff.clear_named_timeout::<PeerShareTimeout>().await;
             state.partial.peers = Some(share.peers.iter().map(|a| a.to_string()).collect());
             mark(&mut state, "peershare_ok");
             advance_after_peershare(state, &eff).await
@@ -839,7 +851,7 @@ async fn driver_stage(mut state: Driver, msg: DriverMsg, eff: Effects<DriverMsg>
         DriverMsg::ChildDied if state.phase == Phase::Handshaking => {
             // A handshake result leaves the stage running. Death while this probe is still
             // waiting is the protocol timeout, or a message the stage rejected.
-            eff.clear_timeout_at(1).await;
+            eff.clear_named_timeout::<HandshakeTimeout>().await;
             mark(&mut state, "handshake_timeout");
             state.partial.errors.push("handshake timed out".to_string());
             finish(state, &eff).await
@@ -914,7 +926,7 @@ async fn start_ping(mut state: Driver, muxer: StageRef<MuxMessage>, count: u32, 
     let ka = register_keepalive_oneshot(state.peer, state.conn_id, &muxer, report_to, eff, DriverMsg::ChildDied).await;
     state.keepalive = Some(ka.clone());
     eff.send(&ka, KaLocal::SendKeepAlive).await;
-    eff.set_timeout_at(5, state.protocol_timeout, DriverMsg::StepTimeout).await;
+    eff.set_dynamic_timeout::<PingTimeout>(state.protocol_timeout, DriverMsg::StepTimeout).await;
     state
 }
 
@@ -946,7 +958,7 @@ async fn start_tip(mut state: Driver, muxer: StageRef<MuxMessage>, eff: &Effects
     let _ =
         chainsync::register_chainsync_initiator(&muxer, state.peer, state.conn_id, pipeline, eff, DriverMsg::ChildDied)
             .await;
-    eff.set_timeout_at(2, state.protocol_timeout, DriverMsg::StepTimeout).await;
+    eff.set_dynamic_timeout::<TipTimeout>(state.protocol_timeout, DriverMsg::StepTimeout).await;
     state
 }
 
@@ -998,7 +1010,7 @@ async fn start_peershare(
         DriverMsg::ChildDied,
     )
     .await;
-    eff.set_timeout_at(3, state.protocol_timeout, DriverMsg::StepTimeout).await;
+    eff.set_dynamic_timeout::<PeerShareTimeout>(state.protocol_timeout, DriverMsg::StepTimeout).await;
     state
 }
 

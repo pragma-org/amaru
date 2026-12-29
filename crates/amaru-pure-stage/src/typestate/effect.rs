@@ -20,7 +20,12 @@
 //! [`Schedule`], and [`CancelSchedule`] are selected by [`Session`](super::Session)
 //! the same way as [`Wait`] / [`SetTimeout`].
 
-use std::{any::type_name, fmt, marker::PhantomData};
+use std::{
+    any::{Any, type_name},
+    fmt,
+    marker::PhantomData,
+    time::Duration,
+};
 
 use crate::ExternalEffect;
 
@@ -201,19 +206,70 @@ impl Effect for CancelSchedule {
     }
 }
 
+/// A named protocol timeout with a fixed duration.
+///
+/// The struct is the name; [`TIMEOUT`](Self::TIMEOUT) is its duration.
+/// Runtime identity is [`Any::type_id`]. [`name`](Self::name) is only the diagnostic label.
+/// A dynamic timeout has no fixed duration: on typestate it is a bare [`SetTimeout`],
+/// and elsewhere it is a [`DynamicTimeout`].
+pub trait StateTimeout: Any {
+    const TIMEOUT: Duration;
+
+    /// Last path segment of this timeout type, used as the diagnostic label.
+    fn name() -> &'static str
+    where
+        Self: Sized,
+    {
+        type_last_segment::<Self>()
+    }
+}
+
+/// A named protocol timeout whose duration is supplied when it is armed.
+///
+/// Typestate uses a bare [`SetTimeout`] for this case. Stages that are not typestate
+/// use this trait so several dynamic timers can share one stage.
+pub trait DynamicTimeout: Any {}
+
+/// Dyn-safe view of a [`StateTimeout`], used when collecting timeout names for projection.
+pub trait StateTimeoutApi: Any {
+    /// Last path segment of this timeout type, used as the diagnostic label.
+    fn name(&self) -> &'static str;
+}
+
+impl<T: Any + StateTimeout> StateTimeoutApi for T {
+    fn name(&self) -> &'static str {
+        T::name()
+    }
+}
+
 /// Replace the current protocol timeout (see [`SessionOps::set_timeout`](super::SessionOps::set_timeout)).
-pub struct SetTimeout;
-impl Effect for SetTimeout {
+///
+/// Bare `SetTimeout` is the dynamic form: the duration is supplied at the call.
+/// `SetTimeout<Name>` names a [`StateTimeout`] and uses [`StateTimeout::TIMEOUT`].
+pub struct SetTimeout<N = ()>(PhantomData<N>);
+impl Effect for SetTimeout<()> {
     fn fmt(f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "SetTimeout")
     }
 }
+impl<N: StateTimeout> Effect for SetTimeout<N> {
+    fn fmt(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SetTimeout<{}>", type_last_segment::<N>())
+    }
+}
 
 /// Cancel the current protocol timeout (see [`SessionOps::clear_timeout`](super::SessionOps::clear_timeout)).
-pub struct ClearTimeout;
-impl Effect for ClearTimeout {
+///
+/// Bare `ClearTimeout` cancels the dynamic timeout. `ClearTimeout<Name>` names a [`StateTimeout`].
+pub struct ClearTimeout<N = ()>(PhantomData<N>);
+impl Effect for ClearTimeout<()> {
     fn fmt(f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "ClearTimeout")
+    }
+}
+impl<N: StateTimeout> Effect for ClearTimeout<N> {
+    fn fmt(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ClearTimeout<{}>", type_last_segment::<N>())
     }
 }
 

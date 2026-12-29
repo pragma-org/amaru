@@ -670,9 +670,9 @@ pub trait SessionOps<M, Rem>: Sized {
         Rem: Take<Wait, I>,
         M: Send;
 
-    /// Arm a protocol timeout. Consumes a [`SetTimeout`] allowance.
+    /// Arm a dynamic protocol timeout. Consumes a bare [`SetTimeout`] allowance.
     ///
-    /// Uses slot 0. For pipelined instances on one stage, use
+    /// The duration is supplied here. Uses slot 0. For pipelined instances on one stage, use
     /// [`set_timeout_at`](Self::set_timeout_at).
     ///
     /// ```compile_fail
@@ -695,6 +695,19 @@ pub trait SessionOps<M, Rem>: Sized {
         Rem: Take<SetTimeout, I>,
         M: SendData;
 
+    /// Arm named timeout `N` for [`StateTimeout::TIMEOUT`](super::StateTimeout::TIMEOUT).
+    ///
+    /// Consumes a [`SetTimeout<N>`](super::SetTimeout) allowance.
+    /// The first arm of `N` on this stage takes its own slot. Setting `N` again replaces that timeout.
+    fn set_named_timeout<N, I>(
+        self,
+        msg: M,
+    ) -> impl Future<Output = Session<M, <Rem as Take<super::SetTimeout<N>, I>>::Rest>> + Send
+    where
+        N: super::StateTimeout,
+        Rem: Take<super::SetTimeout<N>, I>,
+        M: SendData;
+
     /// Arm a protocol timeout on `slot`. Consumes a [`SetTimeout`] allowance.
     fn set_timeout_at<I>(
         self,
@@ -710,6 +723,15 @@ pub trait SessionOps<M, Rem>: Sized {
     fn clear_timeout<I>(self) -> impl Future<Output = Session<M, <Rem as Take<ClearTimeout, I>>::Rest>> + Send
     where
         Rem: Take<ClearTimeout, I>,
+        M: Send;
+
+    /// Cancel named timeout `N`. Consumes a [`ClearTimeout<N>`](super::ClearTimeout) allowance.
+    fn clear_named_timeout<N, I>(
+        self,
+    ) -> impl Future<Output = Session<M, <Rem as Take<super::ClearTimeout<N>, I>>::Rest>> + Send
+    where
+        N: super::StateTimeout,
+        Rem: Take<super::ClearTimeout<N>, I>,
         M: Send;
 
     /// Cancel the protocol timeout on `slot`. Consumes a [`ClearTimeout`] allowance.
@@ -849,6 +871,22 @@ impl<M, Rem> SessionOps<M, Rem> for Session<M, Rem> {
         self.set_timeout_at(0, delay, msg)
     }
 
+    fn set_named_timeout<N, I>(
+        self,
+        msg: M,
+    ) -> impl Future<Output = Session<M, <Rem as Take<super::SetTimeout<N>, I>>::Rest>> + Send
+    where
+        N: super::StateTimeout,
+        Rem: Take<super::SetTimeout<N>, I>,
+        M: SendData,
+    {
+        let set = self.effects.set_named_timeout::<N>(msg);
+        async move {
+            set.await;
+            Session::new(self.effects)
+        }
+    }
+
     fn set_timeout_at<I>(
         self,
         slot: u64,
@@ -872,6 +910,21 @@ impl<M, Rem> SessionOps<M, Rem> for Session<M, Rem> {
         M: Send,
     {
         self.clear_timeout_at(0)
+    }
+
+    fn clear_named_timeout<N, I>(
+        self,
+    ) -> impl Future<Output = Session<M, <Rem as Take<super::ClearTimeout<N>, I>>::Rest>> + Send
+    where
+        N: super::StateTimeout,
+        Rem: Take<super::ClearTimeout<N>, I>,
+        M: Send,
+    {
+        let clear = self.effects.clear_named_timeout::<N>();
+        async move {
+            clear.await;
+            Session::new(self.effects)
+        }
     }
 
     fn clear_timeout_at<I>(

@@ -41,10 +41,6 @@ impl<State, Message> PerState<State, Message> {
         Self { agency: Role::Responder, transitions: Default::default() }
     }
 
-    fn role(role: Role) -> Self {
-        Self { agency: role, transitions: Default::default() }
-    }
-
     fn insert(&mut self, msg: Message, role: Role, to: State) -> Option<(Role, State)>
     where
         Message: std::fmt::Debug + Ord,
@@ -218,39 +214,5 @@ where
                 }
             }
         }
-    }
-
-    /// Assert that this protocol refines the other protocol.
-    ///
-    /// This means that this protocol has more states than the other
-    /// protocol, thus the state projection must be a surjection.
-    pub fn assert_refines<S2, R2>(&self, other: &ProtoSpec<S2, Message, R2>, surjection: impl Fn(&State) -> S2)
-    where
-        S2: Ord + std::fmt::Debug + Clone + ProtocolState<R2, WireMsg = Message>,
-        R2: RoleT,
-    {
-        let mut simplified = BTreeMap::<S2, PerState<S2, Message>>::new();
-
-        for (from, per_state) in &self.transitions {
-            let from = surjection(from);
-            for (message, (role, to, _)) in per_state.transitions.iter() {
-                let to = surjection(to);
-                let existing_target = simplified.entry(from.clone()).or_insert_with(|| PerState::role(*role)).insert(
-                    message.clone(),
-                    *role,
-                    to.clone(),
-                );
-                if let Some((existing_role, existing_target)) = existing_target.as_ref()
-                    && (existing_target != &to || existing_role != role)
-                {
-                    panic!(
-                        "transition {:?} -> {:?} -> {:?} already defined with different target state when inserting {:?}",
-                        from, message, existing_target, to
-                    );
-                }
-            }
-        }
-
-        assert_eq!(simplified, other.transitions);
     }
 }
