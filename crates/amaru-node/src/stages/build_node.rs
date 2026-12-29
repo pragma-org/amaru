@@ -21,7 +21,7 @@ use amaru_consensus::{
         ResourceEraHistory, ResourceHasStakePools, ResourceMeter, ResourcePoolSummaries, ResourceTxValidation,
         StakeDistributionSource, find_best_candidate,
     },
-    performance::{BlockDelayWindow, Performance},
+    performance::{BlockDelayWindow, Performance, install_peer_resolutions},
 };
 use amaru_kernel::{
     ConsensusParameters, EraHistory, GlobalParameters, HeaderHash, IsHeader, MempoolTransaction, PeerCandidate, Point,
@@ -587,12 +587,14 @@ fn register_resources(
         .map(PeerCandidate::from)
         .chain(config.peer_snapshot_unresolved.iter().cloned())
         .collect();
+    let resolutions = install_peer_resolutions(stage_graph.resources());
     let performance = Performance::with_peer_sources(
         static_peers.clone(),
         snapshot_candidates,
         Default::default(),
         config.peer_mix.clone(),
         BlockDelayWindow::for_security_param(global_parameters.consensus_security_param),
+        resolutions,
     );
     let join_performance = Box::new(performance.install(stage_graph.resources()));
 

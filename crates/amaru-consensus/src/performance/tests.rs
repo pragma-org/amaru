@@ -34,7 +34,7 @@ use tracing_subscriber::{EnvFilter, prelude::*};
 
 use super::{
     ClaimKind, DialOutcome, HeaderLifecycleOutcome, HeaderPerformance, PeerPerformance, PeerShareFlags, Performance,
-    ResourcePerformance, SHARE_REQUEST_WINDOW, SelectPeersParams, ShareRequestRecord,
+    ResourcePerformance, SHARE_REQUEST_WINDOW, SelectPeersParams, ShareRequestRecord, install_peer_resolutions,
 };
 
 fn t(secs: u64) -> Instant {
@@ -2074,9 +2074,16 @@ fn a_remote_share_request_keeps_the_same_addresses() {
     let before = direct.select_share_peers(&requester, 20, now);
 
     let resources = Resources::default();
-    let _join =
-        Performance::with_peer_sources(static_peers, BTreeSet::new(), ledger_candidates, mix, Default::default())
-            .install(&resources);
+    let resolutions = install_peer_resolutions(&resources);
+    let _join = Performance::with_peer_sources(
+        static_peers,
+        BTreeSet::new(),
+        ledger_candidates,
+        mix,
+        Default::default(),
+        resolutions,
+    )
+    .install(&resources);
     let tracking = resources.get::<PeerTrackingResource>().expect("peer tracking").clone();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
     let mut ids = ConnectionId::initial();
