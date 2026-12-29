@@ -30,6 +30,9 @@ pub use connections::*;
 pub mod resolve;
 pub use resolve::*;
 
+pub mod resolutions;
+pub use resolutions::*;
+
 pub mod peers;
 pub use peers::*;
 
