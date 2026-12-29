@@ -887,8 +887,8 @@ fn churn_ranks_unreliable_peers_first() {
     peers.record_fetch_failure(std::slice::from_ref(&bad), t(4));
 
     let ranked = peers.rank_peers_for_churn(&[good.clone(), bad.clone()], t(5));
-    assert_eq!(ranked[0].peer, socket(&bad));
-    assert_eq!(ranked[1].peer, socket(&good));
+    assert_eq!(ranked[0].peer, bad);
+    assert_eq!(ranked[1].peer, good);
 }
 
 #[test]
@@ -1680,8 +1680,8 @@ fn observations_do_not_change_fetch_or_share_replies() {
         churn_peers.rank_peers_for_churn(&[alice.clone(), bob.clone()], t(2)).into_iter().map(|row| row.peer).collect();
     assert_eq!(churn_before.len(), 2);
     // Worst-first: the last peer is the one churn prefers. A slow sample there would move it first.
-    churn_peers.record_keepalive_rtt(&PeerCandidate::from(churn_before[1]), Duration::from_secs(3600), t(3));
-    churn_peers.record_keepalive_rtt(&PeerCandidate::from(churn_before[0]), Duration::from_millis(1), t(3));
+    churn_peers.record_keepalive_rtt(&churn_before[1], Duration::from_secs(3600), t(3));
+    churn_peers.record_keepalive_rtt(&churn_before[0], Duration::from_millis(1), t(3));
     let churn_after: Vec<_> =
         churn_peers.rank_peers_for_churn(&[alice.clone(), bob.clone()], t(4)).into_iter().map(|row| row.peer).collect();
     assert_eq!(churn_after, churn_before);
@@ -2172,6 +2172,36 @@ fn an_outbound_observation_scores_the_dial_candidate_and_not_an_alias() {
     assert!(peers.peer_covers_fragment(&host, &[hash(1)]));
     assert!(!peers.peer_covers_fragment(&alias, &[hash(1)]));
     assert!(!peers.peer_covers_fragment(&socket_key, &[hash(1)]));
+}
+
+#[test]
+fn churn_ranks_the_dial_candidate_not_the_live_socket() {
+    let host = PeerCandidate::host("relay.example".parse().unwrap(), 3001);
+    let socket_peer = Peer::for_test(3001);
+    let socket_key = PeerCandidate::from(socket_peer);
+    let mut peers = PeerPerformance::new();
+    peers.note_dial(crate::performance::PeerSource::Static, &host, socket_peer, t(0));
+    let at = observed(1, 0);
+    let (id, _) = conn_ids();
+    peers.record_connection_established(
+        ConnectionRecord {
+            peer: socket_peer,
+            conn_id: id,
+            direction: ConnectionDirection::Outbound,
+            full_duplex: false,
+            advertisable: true,
+            local_use: MiniProtocolUse::None,
+            remote_initiators: RemoteInitiators::default(),
+            established_at: at,
+        },
+        at,
+    );
+    peers.record_fetch_failure(std::slice::from_ref(&socket_key), t(2));
+
+    let ranked_socket = peers.rank_peers_for_churn(std::slice::from_ref(&socket_key), t(3));
+    assert_eq!(ranked_socket[0].peer, host);
+    let ranked_name = peers.rank_peers_for_churn(std::slice::from_ref(&host), t(3));
+    assert_eq!(ranked_name[0].peer, host);
 }
 
 #[test]

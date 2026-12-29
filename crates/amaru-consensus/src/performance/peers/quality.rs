@@ -16,7 +16,7 @@
 
 use std::time::Duration;
 
-use amaru_kernel::{Peer, PeerCandidate};
+use amaru_kernel::PeerCandidate;
 use amaru_pure_stage::Instant;
 
 use super::PeerPerformance;
@@ -126,25 +126,28 @@ impl PeerPerformance {
         self.note_activity(&peer, at);
     }
 
-    /// Copy the rows churn ranking needs. The result is unordered.
+    /// Rows for churn ranking. The result is unordered.
     ///
-    /// Each row names a socket. A name with no live attributed bearer is left out.
+    /// Each row names the attributed candidate: the dial candidate of an outbound bearer, or the
+    /// socket of an inbound one. A name with no live attributed bearer is left out.
     pub fn churn_inputs(&self, candidates: &[PeerCandidate]) -> Vec<ChurnInput> {
         candidates
             .iter()
             .filter_map(|peer| {
-                let socket = self.socket_of(peer)?;
+                self.socket_of(peer)?;
                 let candidate = self.observation_candidate(peer);
                 Some(ChurnInput {
-                    peer: socket,
                     scores: self.scores(&candidate),
                     is_static: self.is_static_peer(&candidate),
+                    peer: candidate,
                 })
             })
             .collect()
     }
 
-    /// Rank candidates for churn (worst first). `now` is ignored.
+    /// Rank candidates for churn, worst first. `now` is ignored.
+    ///
+    /// Each result names the attributed candidate. A name with no live attributed bearer is left out.
     pub fn rank_peers_for_churn(&self, candidates: &[PeerCandidate], _now: Instant) -> Vec<ChurnRank> {
         rank_churn(self.churn_inputs(candidates))
     }
@@ -178,22 +181,25 @@ impl PeerPerformance {
 }
 
 /// Scores and static-ness of one churn candidate.
+///
+/// `peer` is the attributed candidate: the dial candidate of an outbound bearer, or the socket
+/// of an inbound one.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChurnInput {
-    pub peer: Peer,
+    pub peer: PeerCandidate,
     pub scores: PeerScores,
     pub is_static: bool,
 }
 
-/// One peer after churn ranking (worst first).
+/// One candidate after churn ranking. `peer` is the attributed candidate.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChurnRank {
-    pub peer: Peer,
+    pub peer: PeerCandidate,
     pub scores: PeerScores,
     pub is_static: bool,
 }
 
-/// Rank copied rows, worst first. Ties break toward the smaller peer address.
+/// Rank `inputs` worst first. Ties break toward the smaller candidate.
 pub fn rank_churn(inputs: Vec<ChurnInput>) -> Vec<ChurnRank> {
     let mut ranked: Vec<(f64, ChurnInput)> = inputs
         .into_iter()

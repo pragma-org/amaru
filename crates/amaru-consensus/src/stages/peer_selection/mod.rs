@@ -629,13 +629,22 @@ impl PeerSelection {
         }
         let want = (using.len() * CHURN_FRACTION_PERCENT / 100).max(1).min(using.len());
         let ranked = eff
-            .external(Performance::rank_peers_for_churn(using.into_iter().map(PeerCandidate::from).collect(), now))
+            .external(Performance::rank_peers_for_churn(
+                using
+                    .into_iter()
+                    .map(|peer| self.related_candidates(peer).into_iter().next().unwrap_or(PeerCandidate::Socket(peer)))
+                    .collect(),
+                now,
+            ))
             .await;
         let mut demoted = 0;
-        for ChurnRank { peer, .. } in ranked {
+        for ChurnRank { peer: candidate, .. } in ranked {
             if demoted >= want {
                 break;
             }
+            let Some(peer) = candidate.as_peer().or_else(|| self.bound.get(&candidate).copied()) else {
+                continue;
+            };
             let Some(OutboundIntent::Connected(bearer)) = self.outbound_peers.get(&peer) else {
                 continue;
             };
