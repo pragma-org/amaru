@@ -1372,7 +1372,7 @@ fn last_close_clears_claims_and_keeps_reputation() {
     let mid = peers.snapshot(&alice).expect("peer row");
     assert!(!mid.tips.is_empty(), "claims stay while another bearer is live");
     assert!(peers.connection(id_b).is_some());
-    assert_eq!(peers.last_close(&alice), Some((id_a, CloseReason::BearerEnded, at)));
+    assert_eq!(peers.last_close(&socket(&alice)), Some((id_a, CloseReason::BearerEnded, at)));
 
     let later = observed(5, 9);
     peers.record_connection_closed(&alice, id_b, CloseReason::LocalDisconnect, later);
@@ -1382,7 +1382,7 @@ fn last_close_clears_claims_and_keeps_reputation() {
     assert!(end.share.advertisable);
     assert!(peers.connection(id_a).is_none());
     assert!(peers.connection(id_b).is_none());
-    assert_eq!(peers.last_close(&alice), Some((id_b, CloseReason::LocalDisconnect, later)));
+    assert_eq!(peers.last_close(&socket(&alice)), Some((id_b, CloseReason::LocalDisconnect, later)));
 }
 
 #[test]
@@ -1400,8 +1400,8 @@ fn close_for_unknown_connection_or_other_peer_changes_nothing() {
 
     assert_eq!(peers.connection(id_a).map(|conn| conn.peer), Some(socket(&alice)));
     assert!(!peers.snapshot(&alice).expect("row").tips.is_empty());
-    assert!(peers.last_close(&alice).is_none());
-    assert!(peers.last_close(&bob).is_none());
+    assert!(peers.last_close(&socket(&alice)).is_none());
+    assert!(peers.last_close(&socket(&bob)).is_none());
 }
 
 #[test]
@@ -1438,7 +1438,7 @@ fn connect_failure_raises_malus_without_ever_connected() {
         peers.share_flags(&bob),
         Some(PeerShareFlags { ever_connected: false, advertisable: false, failure_count: 1, adversarial: false })
     );
-    assert_eq!(peers.last_connect_failure(&bob), Some(at));
+    assert_eq!(peers.last_connect_failure(&socket(&bob)), Some(at));
     let last = peers.scores(&bob).last_change.expect("failure time");
     assert_eq!(last.sim_elapsed(), Duration::from_secs(3));
     assert_eq!(last.duration_since_global_epoch(), Duration::from_secs(7));

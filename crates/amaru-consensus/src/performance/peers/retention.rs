@@ -318,11 +318,13 @@ impl PeerPerformance {
         self.clear_peer_claims(peer);
         self.peers.remove(peer);
         self.share_requests.remove(peer);
-        self.last_close.remove(peer);
-        self.last_connect_failure.remove(peer);
+        if let Some(socket) = peer.as_peer() {
+            self.last_close.remove(&socket);
+            self.last_connect_failure.remove(&socket);
+            self.uninteresting.remove(&socket);
+            self.idle_closes.remove(&socket);
+        }
         self.last_shared_at.remove(peer);
-        self.uninteresting.remove(peer);
-        self.idle_closes.remove(peer);
         self.peer_origin.remove(peer);
         if let Some(candidates) = self.last_peer_by_peer.remove(peer) {
             for candidate in candidates {
