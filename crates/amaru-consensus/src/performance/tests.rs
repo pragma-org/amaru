@@ -1584,6 +1584,9 @@ fn shared_peers_and_share_requests_are_recorded() {
     peers.record_shared_peers(&PeerCandidate::from(donor), &[addr], at);
     assert!(peers.shared_contains(&PeerCandidate::from(other)));
     assert_eq!(peers.last_shared_at(&PeerCandidate::from(donor)), Some(at));
+    assert!(peers.query_share_peers(&asker, 1, at).is_empty(), "a learned address is not shared before a handshake");
+    let (id, _) = conn_ids();
+    peers.record_connection_established(connection_record(&PeerCandidate::from(other), id, at, true), at);
     assert_eq!(peers.query_share_peers(&asker, 1, at), vec![addr]);
     assert!(peers.query_share_peers(&asker, 0, at).is_empty());
 
@@ -1688,6 +1691,9 @@ fn observations_do_not_change_fetch_or_share_replies() {
     let asker = Peer::for_test(4003);
     let at = observed(2, 0);
     peers.record_shared_peers(&PeerCandidate::from(donor), &[SocketAddr::from(other), SocketAddr::from(donor)], at);
+    let (donor_id, other_id) = conn_ids();
+    peers.record_connection_established(connection_record(&PeerCandidate::from(donor), donor_id, at, true), at);
+    peers.record_connection_established(connection_record(&PeerCandidate::from(other), other_id, at, true), at);
     let now = t(2);
     let reply_before = peers.select_share_peers(&asker, 10, now);
     assert!(!reply_before.is_empty());
@@ -1738,6 +1744,10 @@ fn install_shares_one_worker_and_a_later_query_sees_the_write() {
     let other = Peer::for_test(4102);
     let asker = Peer::for_test(4103);
     rt.block_on(tracking.record_shared_peers(donor, vec![SocketAddr::from(other)], at));
+    let (_, other_id) = conn_ids();
+    rt.block_on(
+        tracking.record_connection_established(connection_record(&PeerCandidate::from(other), other_id, at, true), at),
+    );
     let flags_response = rt.block_on(Box::new(Performance::share_flags(alice.clone())).run(resources));
     let flags = *flags_response.cast::<Option<PeerShareFlags>>().expect("share flags");
     assert_eq!(
@@ -2052,6 +2062,14 @@ fn a_remote_share_request_keeps_the_same_addresses() {
 
     let mut direct =
         PeerPerformance::with_sources(static_peers.clone(), BTreeSet::new(), ledger_candidates.clone(), mix.clone());
+    let mut ids = ConnectionId::initial();
+    for port in 5001..=5011 {
+        let id = ids.get_and_increment();
+        direct.record_connection_established(
+            connection_record(&PeerCandidate::from(Peer::for_test(port)), id, at, true),
+            at,
+        );
+    }
     direct.record_connect_failed(&PeerCandidate::from(failed), at);
     let before = direct.select_share_peers(&requester, 20, now);
 
@@ -2060,8 +2078,16 @@ fn a_remote_share_request_keeps_the_same_addresses() {
         Performance::with_peer_sources(static_peers, BTreeSet::new(), ledger_candidates, mix, Default::default())
             .install(&resources);
     let tracking = resources.get::<PeerTrackingResource>().expect("peer tracking").clone();
-    tracking.record_connect_failed(failed, at);
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let mut ids = ConnectionId::initial();
+    for port in 5001..=5011 {
+        let id = ids.get_and_increment();
+        rt.block_on(tracking.record_connection_established(
+            connection_record(&PeerCandidate::from(Peer::for_test(port)), id, at, true),
+            at,
+        ));
+    }
+    tracking.record_connect_failed(failed, at);
     let after = rt.block_on(tracking.query_share_peers(requester, 20, at));
     let again = rt.block_on(tracking.query_share_peers(requester, 20, at));
 
@@ -2160,4 +2186,27 @@ fn a_static_name_does_not_add_its_resolved_socket_to_a_share_reply() {
     peers.bind_resolutions(reader);
     let reply = peers.select_share_peers(&asker, 10, t(1));
     assert!(!reply.contains(&SocketAddr::from(resolved)));
+}
+
+#[test]
+fn a_share_reply_requires_a_successful_handshake_that_allows_sharing() {
+    let allowed = Peer::for_test(5201);
+    let refused = Peer::for_test(5202);
+    let unused = Peer::for_test(5203);
+    let asker = Peer::for_test(5200);
+    let at = observed(2, 0);
+    let mut peers = PeerPerformance::with_sources(
+        BTreeSet::from([PeerCandidate::from(allowed), PeerCandidate::from(refused), PeerCandidate::from(unused)]),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        Default::default(),
+    );
+    assert!(peers.select_share_peers(&asker, 10, t(2)).is_empty());
+
+    let (allowed_id, refused_id) = conn_ids();
+    peers.record_connection_established(connection_record(&PeerCandidate::from(allowed), allowed_id, at, true), at);
+    peers.record_connection_established(connection_record(&PeerCandidate::from(refused), refused_id, at, false), at);
+
+    let reply = peers.select_share_peers(&asker, 10, t(2));
+    assert_eq!(reply, vec![SocketAddr::from(allowed)]);
 }

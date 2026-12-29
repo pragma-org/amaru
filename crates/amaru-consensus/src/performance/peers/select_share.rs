@@ -22,7 +22,7 @@ use std::{
     net::SocketAddr,
 };
 
-use amaru_kernel::{Peer, PeerCandidate};
+use amaru_kernel::Peer;
 pub use amaru_protocols::peer_sharing::SHARE_POLICY_MAX;
 use amaru_pure_stage::Instant;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
@@ -31,8 +31,8 @@ use super::PeerPerformance;
 
 /// One share-pool socket.
 ///
-/// `shareable` is false when the last handshake refused sharing, or when the attributed
-/// candidate's row fails the share checks. With no handshake facts, a missing row is shareable.
+/// `shareable` is false unless this socket has a successful handshake that allowed sharing
+/// and the handshake candidate passes the share checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShareCandidate {
     pub peer: Peer,
@@ -75,11 +75,10 @@ impl PeerPerformance {
         self.share_candidate_pool()
             .into_iter()
             .map(|peer| {
-                let key = PeerCandidate::from(peer);
-                let handshake_allows = self.share_facts.get(&peer).is_none_or(|facts| facts.advertisable);
-                let scored = self.share_facts.get(&peer).map(|facts| facts.candidate.clone()).unwrap_or(key);
-                let shareable =
-                    handshake_allows && (!self.peers.contains_key(&scored) || self.ok_for_sharing(&scored, now));
+                let shareable = self
+                    .share_facts
+                    .get(&peer)
+                    .is_some_and(|facts| facts.advertisable && self.ok_for_sharing(&facts.candidate, now));
                 ShareCandidate { peer, address: SocketAddr::from(peer), shareable }
             })
             .collect()
