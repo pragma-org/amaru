@@ -21,7 +21,7 @@
 //!
 //! A shared address is as fresh as the later of when it was first learned and that activity.
 //! Repeating a share reply does not move the learned instant. An in-flight dial is protected by
-//! the set peer selection passes in, and the dial note records activity at the dial instant.
+//! the set passed to eviction, and the dial note records activity at the dial instant.
 
 #[cfg(test)]
 use std::net::SocketAddr;
@@ -39,8 +39,8 @@ pub const PEER_RECORD_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How long a banned peer's reputation stub is kept after the mark.
 ///
-/// While peer selection still lists the peer as protected, each eviction extends this by the
-/// same duration, so the stub outlasts the ban.
+/// While the peer is listed as protected, each eviction extends this by the same duration, so
+/// the stub outlasts the ban.
 pub const BAN_STUB_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Learned share-reply addresses. Newcomers past this cap are dropped on ingest.
@@ -75,15 +75,18 @@ impl PeerPerformance {
     ///
     /// Examines at most [`EVICTION_BATCH`] entries. When both indexes are non-empty the budget is
     /// split evenly. Each index resumes from its cursor, so a later call does not rescan the
-    /// prefix. Does not bump [`Self::generation`]: the next selection round reads the pools.
+    /// prefix. Does not bump [`Self::generation`].
     pub fn evict_batch(
         &mut self,
         now: Instant,
         protected_peers: &BTreeSet<PeerCandidate>,
         protected_candidates: &BTreeSet<PeerCandidate>,
     ) -> EvictBatch {
-        let live: BTreeSet<PeerCandidate> =
-            self.connections.values().map(|live| PeerCandidate::from(live.record.peer)).collect();
+        let live: BTreeSet<PeerCandidate> = self
+            .connections
+            .values()
+            .map(|live| self.attribute_peer(live.record.peer, Some(live.record.conn_id)))
+            .collect();
         let (record_budget, shared_budget) = self.eviction_budgets();
         let (record_examined, removed_records) =
             self.evict_peer_records(now, record_budget, &live, protected_peers, protected_candidates);
@@ -241,13 +244,10 @@ impl PeerPerformance {
         if protected_candidates.contains(candidate) {
             return false;
         }
-        if let Some(peer) = candidate.as_peer() {
-            let key = PeerCandidate::from(peer);
-            if self.externally_protected(&key, live, protected_peers, protected_candidates)
-                || self.stub_active(&key, now)
-            {
-                return false;
-            }
+        if self.externally_protected(candidate, live, protected_peers, protected_candidates)
+            || self.stub_active(candidate, now)
+        {
+            return false;
         }
         if !stale && !over_cap {
             return false;
@@ -260,10 +260,7 @@ impl PeerPerformance {
     }
 
     fn shared_useful_at(&self, candidate: &PeerCandidate, learned: Instant) -> Instant {
-        let Some(peer) = candidate.as_peer() else {
-            return learned;
-        };
-        match self.activity.get(&PeerCandidate::from(peer)).copied() {
+        match self.activity.get(candidate).copied() {
             Some(at) if at > learned => at,
             _ => learned,
         }
@@ -276,9 +273,10 @@ impl PeerPerformance {
         protected_peers: &BTreeSet<PeerCandidate>,
         protected_candidates: &BTreeSet<PeerCandidate>,
     ) -> bool {
-        if live.contains(peer) || protected_peers.contains(peer) {
-            return true;
-        }
+        live.contains(peer) || protected_peers.contains(peer) || self.configured_or_listed(peer, protected_candidates)
+    }
+
+    fn configured_or_listed(&self, peer: &PeerCandidate, protected_candidates: &BTreeSet<PeerCandidate>) -> bool {
         protected_candidates.contains(peer)
             || self.static_peers.contains(peer)
             || self.snapshot_candidates.contains(peer)
@@ -298,7 +296,7 @@ impl PeerPerformance {
     }
 
     fn candidate_is_established(&self, candidate: &PeerCandidate) -> bool {
-        candidate.as_peer().is_some_and(|peer| self.is_established_peer(&PeerCandidate::from(peer)))
+        self.is_established_peer(candidate)
     }
 
     fn refresh_ban_stub(&mut self, peer: &PeerCandidate, now: Instant) {
@@ -323,16 +321,11 @@ impl PeerPerformance {
             self.last_connect_failure.remove(&socket);
             self.uninteresting.remove(&socket);
             self.idle_closes.remove(&socket);
+            self.share_facts.remove(&socket);
+            self.dial_sources.remove(&socket);
         }
         self.last_shared_at.remove(peer);
-        self.peer_origin.remove(peer);
-        if let Some(candidates) = self.last_peer_by_peer.remove(peer) {
-            for candidate in candidates {
-                if self.last_peer.get(&candidate).is_some_and(|resolved| &PeerCandidate::from(*resolved) == peer) {
-                    self.last_peer.remove(&candidate);
-                }
-            }
-        }
+        // The resolutions table is not owned here, so a name keeps its latest address.
         if let Some(at) = self.activity.remove(peer) {
             self.activity_order.remove(&(at, peer.clone()));
         }
@@ -439,7 +432,8 @@ mod tests {
 
     use amaru_kernel::{BlockHeight, HeaderHash, Peer, PeerCandidate, Point, Slot};
     use amaru_ouroboros::{
-        ConnectionDirection, ConnectionId, ConnectionRecord, MiniProtocolUse, ObservedAt, RemoteInitiators,
+        ConnectionDirection, ConnectionId, ConnectionRecord, MiniProtocolUse, ObservedAt, PeerResolutions,
+        RemoteInitiators,
     };
     use amaru_pure_stage::Instant;
 
@@ -510,6 +504,42 @@ mod tests {
         assert!(peers.direct_claimants(&hash(1)).is_empty());
         assert_eq!(peers.peer_record_count(), 0);
         assert_eq!(peers.generation(), generation);
+    }
+
+    #[test]
+    fn a_static_name_does_not_protect_a_resolved_socket_row() {
+        let address = Peer::for_test(9);
+        let name = PeerCandidate::host("relay.example".parse().unwrap(), 3001);
+        let (writer, reader) = PeerResolutions::new();
+        writer.record(name.clone(), vec![(0, address)]);
+        let mut peers =
+            PeerPerformance::with_sources(BTreeSet::from([name]), BTreeSet::new(), BTreeSet::new(), PeerMix::default());
+        peers.bind_resolutions(reader);
+        peers.testing_insert_idle_peer(address, t(1_000));
+        let (protected_peers, protected_candidates) = empty();
+        let due = t(1_000) + PEER_RECORD_RETENTION;
+
+        let gone = peers.evict_batch(due, &protected_peers, &protected_candidates);
+        assert_eq!(gone.removed_records, 1);
+        assert_eq!(peers.peer_record_count(), 0);
+    }
+
+    #[test]
+    fn a_shared_address_listed_by_a_static_name_can_still_age_out() {
+        let address = Peer::for_test(9);
+        let name = PeerCandidate::host("relay.example".parse().unwrap(), 3001);
+        let (writer, reader) = PeerResolutions::new();
+        writer.record(name.clone(), vec![(0, address)]);
+        let mut peers =
+            PeerPerformance::with_sources(BTreeSet::from([name]), BTreeSet::new(), BTreeSet::new(), PeerMix::default());
+        peers.bind_resolutions(reader);
+        peers.testing_insert_shared(addr(9), t(1_000));
+        let (protected_peers, protected_candidates) = empty();
+        let due = t(1_000) + PEER_RECORD_RETENTION;
+
+        let gone = peers.evict_batch(due, &protected_peers, &protected_candidates);
+        assert_eq!(gone.removed_shared, 1);
+        assert!(!peers.shared_contains(&PeerCandidate::from(address)));
     }
 
     #[test]

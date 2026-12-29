@@ -390,7 +390,7 @@ impl PeerSelection {
         if !budget.send(eff, &manager, ManagerMessage::AddPeer(peer)).await {
             return false;
         }
-        eff.external(Performance::note_dial(origin, candidate.clone(), PeerCandidate::from(peer), now)).await;
+        eff.external(Performance::note_dial(origin, candidate.clone(), peer, now)).await;
         if candidate.needs_resolution() {
             self.bound.insert(candidate, peer);
         }
@@ -1442,7 +1442,7 @@ pub async fn stage(mut state: PeerSelection, msg: PeerSelectionMsg, eff: Effects
                 .filter(|bearer| bearer.full_duplex)
                 .map(|bearer| (bearer.id, bearer.wanted));
             if state.outbound_peers.contains_key(&peer) {
-                eff.external(Performance::note_dial(origin, candidate.clone(), PeerCandidate::from(peer), now)).await;
+                eff.external(Performance::note_dial(origin, candidate.clone(), peer, now)).await;
                 if candidate.needs_resolution() {
                     state.bound.insert(candidate.clone(), peer);
                 }
@@ -1460,8 +1460,7 @@ pub async fn stage(mut state: PeerSelection, msg: PeerSelectionMsg, eff: Effects
                         .get(&peer)
                         .is_some_and(|bearer| bearer.wanted == MiniProtocolUse::Diffusion);
                     if raised && candidate.needs_resolution() {
-                        eff.external(Performance::note_dial(origin, candidate.clone(), PeerCandidate::from(peer), now))
-                            .await;
+                        eff.external(Performance::note_dial(origin, candidate.clone(), peer, now)).await;
                         state.bound.insert(candidate, peer);
                     }
                 }

@@ -35,11 +35,31 @@ pub struct ResolutionsWriterResource {
     writer: ResolutionsWriter,
 }
 
-/// Install an empty mapping beside the resolver.
+/// Install the resolutions table in `resources`.
 ///
 /// The reader is [`PeerResolutions`]. The writer is [`ResolutionsWriterResource`].
-/// A later call replaces both halves.
+/// When a [`crate::performance::Performance`] worker owns a table, that table is installed once.
+/// Otherwise a fresh table is installed, and a later call replaces both halves.
 pub fn install_peer_resolutions(resources: &Resources) {
+    let claim = {
+        let Ok(performance) = resources.get::<crate::performance::ResourcePerformance>() else {
+            install_private_resolutions(resources);
+            return;
+        };
+        performance.claim_resolutions()
+    };
+    match claim {
+        crate::performance::ResolutionsClaim::Shared { writer, reader } => {
+            resources.put::<PeerResolutions>(reader);
+            resources.put(ResolutionsWriterResource { writer });
+        }
+        #[cfg(test)]
+        crate::performance::ResolutionsClaim::Private => install_private_resolutions(resources),
+        crate::performance::ResolutionsClaim::Installed => {}
+    }
+}
+
+fn install_private_resolutions(resources: &Resources) {
     let (writer, reader) = PeerResolutions::new();
     resources.put::<PeerResolutions>(reader);
     resources.put(ResolutionsWriterResource { writer });
@@ -340,6 +360,39 @@ mod tests {
         let resources = Resources::default();
 
         drive::<QueryAlternativesEffect>(&rt, &resources, QueryAlternativesEffect::new(host()));
+    }
+
+    #[test]
+    fn the_worker_reads_the_table_the_resolve_effect_writes() {
+        let rt = runtime();
+        let resources = Resources::default();
+        let performance = crate::performance::Performance::with_peer_sources(
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            crate::performance::PeerMix::default(),
+            Default::default(),
+        );
+        let reader = performance.peer_resolutions();
+        let _join = performance.install(&resources);
+        let candidate = host();
+        let peer = Peer::for_test(4001);
+        let mut alternatives = BTreeMap::new();
+        alternatives.insert(candidate.clone(), vec![(0, peer)]);
+        resources.put::<ResolverResource>(Arc::new(amaru_ouroboros::FakeResolver::new(alternatives)));
+
+        let result = drive::<ResolvePeerCandidate>(
+            &rt,
+            &resources,
+            ResolvePeerCandidate::new(candidate.clone(), PeerSource::Ledger),
+        );
+
+        assert_eq!(result.peer, Some(peer));
+        assert_eq!(reader.alternatives(&candidate), vec![(0, peer)]);
+        assert_eq!(resources.get::<PeerResolutions>().unwrap().alternatives(&candidate), vec![(0, peer)]);
+        install_peer_resolutions(&resources);
+        assert_eq!(reader.alternatives(&candidate), vec![(0, peer)]);
+        assert_eq!(resources.get::<PeerResolutions>().unwrap().alternatives(&candidate), vec![(0, peer)]);
     }
 
     #[test]

@@ -23,6 +23,8 @@ use super::PeerPerformance;
 
 const EWMA_ALPHA: f64 = 0.2;
 
+// NOTE: Fetch and churn scores are provisional heuristics.
+
 /// Quality aggregates used for ranking.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PeerScores {
@@ -55,10 +57,7 @@ fn ewma_f64(prev: Option<f64>, sample: f64) -> f64 {
     }
 }
 
-/// Compute a "goodness" score for fetch ranking: higher is better.
-///
-/// NOTE: **these are made-up heuristics for now, and may be tuned or replaced with a more
-/// principled approach later.**
+/// Fetch-ranking score: higher is better.
 pub(super) fn rank_score(scores: Option<&PeerScores>, need_len: usize) -> f64 {
     let scores = scores.cloned().unwrap_or_default();
     let mut score = 0.0;
@@ -84,10 +83,7 @@ pub(super) fn rank_score(scores: Option<&PeerScores>, need_len: usize) -> f64 {
     score
 }
 
-/// Compute a "badness" score for churn ranking: higher is worse.
-///
-/// NOTE: **these are made-up heuristics for now, and may be tuned or replaced with a more
-/// principled approach later.**
+/// Churn-ranking score: higher is worse.
 fn churn_badness(scores: &PeerScores) -> f64 {
     let mut bad = 0.0;
     let attempts = scores.fetch_successes.saturating_add(scores.fetch_timeouts);
@@ -109,42 +105,51 @@ fn churn_badness(scores: &PeerScores) -> f64 {
 impl PeerPerformance {
     pub fn record_fetch_failure(&mut self, peers: &[PeerCandidate], at: Instant) {
         for peer in peers {
+            let peer = self.observation_candidate(peer);
             {
                 let state = self.peers.entry(peer.clone()).or_default();
                 state.scores.fetch_timeouts = state.scores.fetch_timeouts.saturating_add(1);
                 state.scores.last_change = Some(at);
             }
-            self.note_activity(peer, at);
+            self.note_activity(&peer, at);
         }
     }
 
     pub fn record_keepalive_rtt(&mut self, peer: &PeerCandidate, rtt: Duration, at: Instant) {
+        let peer = self.observation_candidate(peer);
         {
             let state = self.peers.entry(peer.clone()).or_default();
             state.scores.keepalive_rtt_latest = Some(rtt);
             state.scores.keepalive_rtt_ewma = Some(ewma_duration(state.scores.keepalive_rtt_ewma, rtt));
             state.scores.last_change = Some(at);
         }
-        self.note_activity(peer, at);
+        self.note_activity(&peer, at);
     }
 
-    /// Copy the rows churn ranking needs. Ordering is the caller's.
+    /// Copy the rows churn ranking needs. The result is unordered.
+    ///
+    /// Each row names a socket. A name with no live attributed bearer is left out.
     pub fn churn_inputs(&self, candidates: &[PeerCandidate]) -> Vec<ChurnInput> {
         candidates
             .iter()
-            .map(|peer| ChurnInput {
-                peer: super::row_peer(peer),
-                scores: self.scores(peer),
-                is_static: self.is_static_peer(peer),
+            .filter_map(|peer| {
+                let socket = self.socket_of(peer)?;
+                let candidate = self.observation_candidate(peer);
+                Some(ChurnInput {
+                    peer: socket,
+                    scores: self.scores(&candidate),
+                    is_static: self.is_static_peer(&candidate),
+                })
             })
             .collect()
     }
 
-    /// Rank candidates for churn (worst first). `now` is reserved for future staleness ranking.
+    /// Rank candidates for churn (worst first). `now` is ignored.
     pub fn rank_peers_for_churn(&self, candidates: &[PeerCandidate], _now: Instant) -> Vec<ChurnRank> {
         rank_churn(self.churn_inputs(candidates))
     }
 
+    /// Scores stored under `peer`. A socket is not attributed. Missing rows yield the default.
     pub fn scores(&self, peer: &PeerCandidate) -> PeerScores {
         self.peers.get(peer).map(|s| s.scores.clone()).unwrap_or_default()
     }
@@ -172,7 +177,7 @@ impl PeerPerformance {
     }
 }
 
-/// Scores and static-ness copied off the worker before churn ranking.
+/// Scores and static-ness of one churn candidate.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChurnInput {
     pub peer: Peer,

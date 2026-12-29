@@ -28,7 +28,6 @@ use amaru_pure_stage::Instant;
 
 use super::{
     block_delay::{BlockDelayObservation, BlockDelayWindow},
-    peers::row_peer,
     spans::HeaderSpanBook,
 };
 
@@ -515,7 +514,8 @@ impl HeaderPerformance {
     /// peer, or the precomputed slot-start interval (first wins).
     ///
     /// Returns `header.announced` telemetry for a peer that is among the first three
-    /// distinct announcers of this hash.
+    /// distinct announcers of this hash. The line names a socket, so a name is stored and the
+    /// line is omitted.
     ///
     /// When `already_stored` is true, the announcement is logged only if this hash is still
     /// collecting announcers. It does not open a rank-1 line or a new lifecycle: a slow peer
@@ -597,7 +597,7 @@ impl HeaderPerformance {
             .collect()
     }
 
-    /// The fetch stage requested the blocks for these headers: record their request time.
+    /// Record the request time of these headers' blocks.
     pub fn apply_blocks_requested(&mut self, hashes: &[HeaderHash], requested_at: Instant) {
         for hash in hashes {
             if let Some(lifecycle) = self.lifecycles.get_mut(hash) {
@@ -606,9 +606,10 @@ impl HeaderPerformance {
         }
     }
 
-    /// The fetch stage received a block for this header: record the first reception time and,
-    /// for each distinct delivering peer, return `block.received` telemetry with arrival rank.
-    /// The first reception also returns the block's delay.
+    /// Record the first reception time of this header's block and, for each distinct delivering
+    /// peer, return `block.received` telemetry with arrival rank. The first reception also
+    /// returns the block's delay. The line names a socket, so a name is stored and the line is
+    /// omitted.
     pub fn apply_block_downloaded(
         &mut self,
         peer: &PeerCandidate,
@@ -669,7 +670,7 @@ impl HeaderPerformance {
                 audience.adopted = true;
                 audience.slot.get_or_insert(slot);
                 (
-                    audience.delivered.first().map(row_peer),
+                    audience.delivered.first().and_then(PeerCandidate::as_peer),
                     audience.slot_onset.map(|onset| latency_since_onset(onset, now)),
                 )
             }
@@ -715,9 +716,9 @@ impl HeaderPerformance {
         self.lifecycles.len()
     }
 
-    /// First peer that announced `hash`, if tracked (tests / diagnostics).
+    /// First peer that announced `hash`, if tracked. A stored name yields `None`.
     pub fn first_announcer(&self, hash: &HeaderHash) -> Option<Peer> {
-        self.lifecycles.get(hash).map(|lifecycle| row_peer(&lifecycle.peer))
+        self.lifecycles.get(hash).and_then(|lifecycle| lifecycle.peer.as_peer())
     }
 
     /// Stage-computed slot-start interval for `hash`, if tracked (tests / diagnostics).
@@ -785,7 +786,7 @@ impl HeaderPerformance {
         let slot_latency_ms = audience.slot_onset.map(|onset| latency_since_onset(onset, at));
         Some(HeaderTelemetry::Announced {
             hash,
-            peer: row_peer(peer),
+            peer: peer.as_peer()?,
             rank,
             slot,
             block_height: height.as_u64(),
@@ -813,7 +814,7 @@ impl HeaderPerformance {
         let fetch_latency_ms = audience.asked_at.get(peer).map(|asked| since_ms(*asked, at));
         Some(HeaderTelemetry::Received {
             hash,
-            peer: row_peer(peer),
+            peer: peer.as_peer()?,
             rank,
             slot,
             block_height: height.as_u64(),
@@ -891,7 +892,7 @@ impl HeaderPerformance {
 
         vec![HeaderTelemetry::Lifecycle {
             hash: Some(*hash),
-            peer: Some(row_peer(&lifecycle.peer)),
+            peer: lifecycle.peer.as_peer(),
             outcome,
             error: None,
             slot_start_to_header_micros,

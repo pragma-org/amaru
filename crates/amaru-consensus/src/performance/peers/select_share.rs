@@ -14,8 +14,8 @@
 
 //! Addresses returned in one peer-sharing reply.
 //!
-//! The worker copies [`ShareCandidate`] rows. Sorting, shuffling, and the sample run on the
-//! caller, using the requester seed from [`share_reply_seed`].
+//! [`PeerPerformance::share_reply_candidates`] copies the pool. [`sample_share_peers`] sorts,
+//! shuffles, and samples with the requester seed from [`share_reply_seed`].
 
 use std::{
     hash::{Hash, Hasher},
@@ -29,10 +29,10 @@ use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 
 use super::PeerPerformance;
 
-/// One pool member copied off the worker for a share reply.
+/// One share-pool socket.
 ///
-/// `shareable` is false when the peer has a performance row and fails the share checks.
-/// A pool member with no row is shareable.
+/// `shareable` is false when the last handshake refused sharing, or when the attributed
+/// candidate's row fails the share checks. With no handshake facts, a missing row is shareable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShareCandidate {
     pub peer: Peer,
@@ -40,8 +40,7 @@ pub struct ShareCandidate {
     pub shareable: bool,
 }
 
-/// Seed used for a share reply. It depends only on the requester, so the sample does not
-/// move when other simulation effects draw randomness.
+/// Seed used for a share reply. It depends only on the requester.
 pub fn share_reply_seed(requester: &Peer) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     requester.hash(&mut hasher);
@@ -77,15 +76,16 @@ impl PeerPerformance {
             .into_iter()
             .map(|peer| {
                 let key = PeerCandidate::from(peer);
-                let shareable = !self.peers.contains_key(&key) || self.ok_for_sharing(&key, now);
+                let handshake_allows = self.share_facts.get(&peer).is_none_or(|facts| facts.advertisable);
+                let scored = self.share_facts.get(&peer).map(|facts| facts.candidate.clone()).unwrap_or(key);
+                let shareable =
+                    handshake_allows && (!self.peers.contains_key(&scored) || self.ok_for_sharing(&scored, now));
                 ShareCandidate { peer, address: SocketAddr::from(peer), shareable }
             })
             .collect()
     }
 
-    /// In-memory share reply for tests that already hold the map.
-    ///
-    /// Stage effects copy the candidate rows on the worker and sample after that copy returns.
+    /// Sample a share reply from this map.
     pub fn select_share_peers(&self, requester: &Peer, amount: u8, now: Instant) -> Vec<SocketAddr> {
         sample_share_peers(requester, amount, &self.share_reply_candidates(now), share_reply_seed(requester))
     }
