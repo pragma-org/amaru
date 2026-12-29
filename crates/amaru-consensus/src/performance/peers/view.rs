@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use amaru_kernel::Peer;
 use amaru_ouroboros::{CloseReason, ConnectionDirection, ConnectionId, MiniProtocolUse, ObservedAt, RemoteInitiators};
 
-use super::{PeerPerformance, row_peer};
+use super::PeerPerformance;
 
 /// One live bearer, with the local use the connection task has applied.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -97,7 +97,7 @@ impl PeerPerformance {
             .iter()
             .map(|(peer, close)| {
                 (
-                    row_peer(peer),
+                    *peer,
                     DialOutcome::Closed {
                         at: close.at,
                         reason: close.reason,
@@ -110,16 +110,16 @@ impl PeerPerformance {
         let mut uninteresting = Vec::new();
         for (peer, mark) in &self.uninteresting {
             if mark.generation > since_generation {
-                uninteresting.push(UninterestingMark { peer: row_peer(peer), conn_id: mark.conn_id });
+                uninteresting.push(UninterestingMark { peer: *peer, conn_id: mark.conn_id });
             }
         }
         let mut idle_closes = Vec::new();
         for (peer, generation) in &self.idle_closes {
             if *generation > since_generation {
-                idle_closes.push(row_peer(peer));
+                idle_closes.push(*peer);
             }
         }
-        let connect_failures = self.last_connect_failure.iter().map(|(peer, at)| (row_peer(peer), *at)).collect();
+        let connect_failures = self.last_connect_failure.iter().map(|(peer, at)| (*peer, *at)).collect();
         Some(PeerView {
             generation: self.generation,
             connections,

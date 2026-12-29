@@ -119,9 +119,10 @@ impl PeerPerformance {
         }
         // Captured before the mark is dropped with the bearer. The next view would otherwise
         // look like an ordinary close, and selection would dial the peer again immediately.
-        let uninteresting = self.uninteresting.get(peer).is_some_and(|mark| mark.conn_id == conn_id);
+        let socket = super::row_peer(peer);
+        let uninteresting = self.uninteresting.get(&socket).is_some_and(|mark| mark.conn_id == conn_id);
         self.connections.remove(&conn_id);
-        self.last_close.insert(peer.clone(), CloseRecord { conn_id, reason, at, uninteresting });
+        self.last_close.insert(socket, CloseRecord { conn_id, reason, at, uninteresting });
         self.note_activity(peer, instant_of(at));
         let still_live = self.connections.values().any(|live| &PeerCandidate::from(live.record.peer) == peer);
         if !still_live {
@@ -132,7 +133,7 @@ impl PeerPerformance {
     }
 
     pub fn record_connect_failed(&mut self, peer: &PeerCandidate, at: ObservedAt) {
-        self.last_connect_failure.insert(peer.clone(), at);
+        self.last_connect_failure.insert(super::row_peer(peer), at);
         // `record_connection_failure` bumps the generation.
         self.record_connection_failure(peer, instant_of(at));
     }
@@ -228,7 +229,7 @@ impl PeerPerformance {
             return;
         }
         self.bump_generation();
-        self.uninteresting.insert(peer.clone(), UninterestingRecord { conn_id, generation: self.generation });
+        self.uninteresting.insert(super::row_peer(peer), UninterestingRecord { conn_id, generation: self.generation });
         self.note_activity(peer, instant_of(at));
         self.charge_uninteresting(peer, instant_of(at));
     }
@@ -239,12 +240,13 @@ impl PeerPerformance {
     /// selection reads it once and holds the peer out of the next outbound picks.
     pub fn record_idle_close(&mut self, peer: &PeerCandidate, at: ObservedAt) {
         self.bump_generation();
-        self.idle_closes.insert(peer.clone(), self.generation);
+        self.idle_closes.insert(super::row_peer(peer), self.generation);
         self.note_activity(peer, instant_of(at));
     }
 
     fn drop_uninteresting_if_bearer_gone(&mut self, peer: &PeerCandidate) {
-        let Some(mark) = self.uninteresting.get(peer) else {
+        let socket = super::row_peer(peer);
+        let Some(mark) = self.uninteresting.get(&socket) else {
             return;
         };
         let conn_id = mark.conn_id;
@@ -253,7 +255,7 @@ impl PeerPerformance {
             .values()
             .any(|live| &PeerCandidate::from(live.record.peer) == peer && live.record.conn_id == conn_id);
         if !live {
-            self.uninteresting.remove(peer);
+            self.uninteresting.remove(&socket);
         }
     }
 
@@ -284,11 +286,11 @@ impl PeerPerformance {
         self.connections.get(&conn_id).and_then(|live| live.use_applied_at)
     }
 
-    pub fn last_close(&self, peer: &PeerCandidate) -> Option<(ConnectionId, CloseReason, ObservedAt)> {
+    pub fn last_close(&self, peer: &Peer) -> Option<(ConnectionId, CloseReason, ObservedAt)> {
         self.last_close.get(peer).map(|close| (close.conn_id, close.reason, close.at))
     }
 
-    pub fn last_connect_failure(&self, peer: &PeerCandidate) -> Option<ObservedAt> {
+    pub fn last_connect_failure(&self, peer: &Peer) -> Option<ObservedAt> {
         self.last_connect_failure.get(peer).copied()
     }
 

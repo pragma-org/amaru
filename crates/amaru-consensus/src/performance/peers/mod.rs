@@ -84,18 +84,18 @@ pub struct PeerPerformance {
     last_peer: BTreeMap<PeerCandidate, Peer>,
     /// Established bearers. Absent after close.
     connections: BTreeMap<ConnectionId, connections::LiveConnection>,
-    /// Only the latest close for each peer is kept; an earlier close is replaced.
-    last_close: BTreeMap<PeerCandidate, connections::CloseRecord>,
+    /// Only the latest close for each socket is kept; an earlier close is replaced.
+    last_close: BTreeMap<Peer, connections::CloseRecord>,
     /// Latest outbound dial that failed before handshake.
-    last_connect_failure: BTreeMap<PeerCandidate, amaru_ouroboros::ObservedAt>,
+    last_connect_failure: BTreeMap<Peer, amaru_ouroboros::ObservedAt>,
     /// Latest share-reply ingest, including a repeat that added nothing.
     last_shared_at: BTreeMap<PeerCandidate, amaru_ouroboros::ObservedAt>,
     /// Share requests this node has answered. One bounded row per peer.
     share_requests: BTreeMap<PeerCandidate, connections::ShareRequests>,
-    /// Latest intersection-not-found mark per peer. Dropped when that bearer is gone.
-    uninteresting: BTreeMap<PeerCandidate, connections::UninterestingRecord>,
+    /// Latest intersection-not-found mark per socket. Dropped when that bearer is gone.
+    uninteresting: BTreeMap<Peer, connections::UninterestingRecord>,
     /// Inbound idle closes. Kept after the bearer is gone so selection can hold the next dial.
-    idle_closes: BTreeMap<PeerCandidate, u64>,
+    idle_closes: BTreeMap<Peer, u64>,
     /// Latest observation instant. It only moves forward. See `retention`.
     activity: BTreeMap<PeerCandidate, Instant>,
     /// Oldest activity first. Eviction reads a bounded prefix.
