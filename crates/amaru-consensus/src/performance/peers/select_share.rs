@@ -31,8 +31,9 @@ use super::PeerPerformance;
 
 /// One share-pool socket.
 ///
-/// `shareable` is false unless this socket has a successful handshake that allowed sharing
-/// and the handshake candidate passes the share checks.
+/// `shareable` is false unless this socket has connected successfully, that connection allowed
+/// sharing, the attributed candidate passes the share checks, and either a bearer is still live
+/// or the last bearer ended less than [`super::PEER_SOCKET_RETENTION`] ago.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShareCandidate {
     pub peer: Peer,
@@ -75,10 +76,11 @@ impl PeerPerformance {
         self.share_candidate_pool()
             .into_iter()
             .map(|peer| {
-                let shareable = self
-                    .share_facts
-                    .get(&peer)
-                    .is_some_and(|facts| facts.advertisable && self.ok_for_sharing(&facts.candidate, now));
+                let shareable = self.share_facts.get(&peer).is_some_and(|facts| {
+                    facts.advertisable
+                        && self.ok_for_sharing(&facts.candidate, now)
+                        && self.socket_share_window_open(peer, now)
+                });
                 ShareCandidate { peer, address: SocketAddr::from(peer), shareable }
             })
             .collect()

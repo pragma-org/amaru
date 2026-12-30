@@ -46,7 +46,8 @@ pub use reputation::{
     UNINTERESTING_IMPULSE, malus_at,
 };
 pub use retention::{
-    BAN_STUB_GRACE, EVICTION_BATCH, EvictBatch, PEER_RECORD_CAP, PEER_RECORD_RETENTION, SHARED_PEERS_CAP,
+    BAN_STUB_GRACE, EVICTION_BATCH, EvictBatch, PEER_RECORD_CAP, PEER_RECORD_RETENTION, PEER_SOCKET_RETENTION,
+    SHARED_PEERS_CAP,
 };
 pub use select_outbound::{
     NEVER_CONNECTED_BONUS, OutboundInputs, OutboundPick, SelectOutboundParams, SelectUsing, select_outbound_from,
@@ -103,6 +104,8 @@ pub struct PeerPerformance {
     uninteresting: BTreeMap<Peer, connections::UninterestingRecord>,
     /// Inbound idle closes. Kept after the bearer is gone.
     idle_closes: BTreeMap<Peer, u64>,
+    /// Sockets with no live bearer, and the instant that idle period began.
+    retiring: BTreeMap<Peer, Instant>,
     /// Latest observation instant. It only moves forward. See `retention`.
     activity: BTreeMap<PeerCandidate, Instant>,
     /// Oldest activity first. Eviction reads a bounded prefix.
@@ -191,14 +194,24 @@ impl PeerPerformance {
         })
     }
 
-    /// Drop the dial entry once no outbound bearer to `peer` remains.
-    pub(super) fn forget_dial_if_idle(&mut self, peer: Peer) {
-        let outbound_live = self
-            .connections
-            .values()
-            .any(|live| live.record.peer == peer && live.record.direction == ConnectionDirection::Outbound);
-        if !outbound_live {
-            self.dial_sources.remove(&peer);
+    pub(super) fn socket_is_live(&self, peer: Peer) -> bool {
+        self.connections.values().any(|live| live.record.peer == peer)
+    }
+
+    /// Remember that `peer` has no live bearer. A later idle sweep uses this instant.
+    pub(super) fn note_socket_idle(&mut self, peer: Peer, at: Instant) {
+        if !self.socket_is_live(peer) {
+            self.retiring.insert(peer, at);
         }
+    }
+
+    /// A live bearer or a new dial cancels retirement of `peer`.
+    pub(super) fn clear_socket_retirement(&mut self, peer: Peer) {
+        self.retiring.remove(&peer);
+    }
+
+    /// True while `peer` is live, or its last connection ended less than [`PEER_SOCKET_RETENTION`] ago.
+    pub(super) fn socket_share_window_open(&self, peer: Peer, now: Instant) -> bool {
+        self.retiring.get(&peer).is_none_or(|at| now.saturating_since(*at) < PEER_SOCKET_RETENTION)
     }
 }

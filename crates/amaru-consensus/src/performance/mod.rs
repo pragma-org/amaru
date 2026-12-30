@@ -121,9 +121,9 @@ pub use peers::{
     ADVERSARIAL_IMPULSE, BAN_STUB_GRACE, BlockClaim, CONNECT_FAIL_IMPULSE, ChurnInput, ChurnRank, ClaimKind,
     DEFAULT_MALUS_HALF_LIFE, DEFAULT_PEER_MALUS_HALF_LIFE, DEFAULT_PEERS_MIX, DialOutcome, EVICTION_BATCH, EvictBatch,
     FetchPeerSet, MixEntry, NEVER_CONNECTED_BONUS, OutboundInputs, OutboundPick, PEER_RECORD_CAP,
-    PEER_RECORD_RETENTION, PeerMix, PeerMixParseError, PeerPerformance, PeerScores, PeerShareFlags, PeerSnapshot,
-    PeerSource, PeerView, SHARE_MALUS_THRESHOLD, SHARE_POLICY_MAX, SHARE_REQUEST_WINDOW, SHARED_PEERS_CAP,
-    STATIC_MALUS_HALF_LIFE, SelectOutboundParams, SelectPeersParams, SelectUsing, ShareRequestRecord,
+    PEER_RECORD_RETENTION, PEER_SOCKET_RETENTION, PeerMix, PeerMixParseError, PeerPerformance, PeerScores,
+    PeerShareFlags, PeerSnapshot, PeerSource, PeerView, SHARE_MALUS_THRESHOLD, SHARE_POLICY_MAX, SHARE_REQUEST_WINDOW,
+    SHARED_PEERS_CAP, STATIC_MALUS_HALF_LIFE, SelectOutboundParams, SelectPeersParams, SelectUsing, ShareRequestRecord,
     SharedIngestResult, SourceCounts, UNINTERESTING_IMPULSE, UninterestingMark, ViewConnection, malus_at,
 };
 pub use resolve::{

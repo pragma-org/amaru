@@ -22,14 +22,17 @@
 //! A shared address is as fresh as the later of when it was first learned and that activity.
 //! Repeating a share reply does not move the learned instant. An in-flight dial is protected by
 //! the set passed to eviction, and the dial note records activity at the dial instant.
+//!
+//! `Peer`-keyed connection records are retired from one map of idle sockets. The idle instant is
+//! stored only there. A new connection or a new dial clears that entry. An hour after the last
+//! connection to that socket has ended, share replies omit the address, and the sweep drops those
+//! records, including the share facts and the dial source.
 
 #[cfg(test)]
 use std::net::SocketAddr;
 use std::{collections::BTreeSet, time::Duration};
 
-#[cfg(test)]
-use amaru_kernel::Peer;
-use amaru_kernel::PeerCandidate;
+use amaru_kernel::{Peer, PeerCandidate};
 use amaru_pure_stage::Instant;
 
 use super::{PeerPerformance, record::PeerState};
@@ -51,6 +54,10 @@ pub const PEER_RECORD_CAP: usize = 8192;
 
 /// Most entries one eviction inspects. The work stays on one worker operation.
 pub const EVICTION_BATCH: usize = 256;
+
+/// How long a socket stays shareable, and how long its connection records are kept, after the
+/// last connection to it ends.
+pub const PEER_SOCKET_RETENTION: Duration = Duration::from_secs(60 * 60);
 
 /// What one eviction examined and removed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +99,35 @@ impl PeerPerformance {
             self.evict_peer_records(now, record_budget, &live, protected_peers, protected_candidates);
         let (shared_examined, removed_shared) =
             self.evict_shared_candidates(now, shared_budget, &live, protected_peers, protected_candidates);
+        self.retire_idle_sockets(now);
         EvictBatch { examined: record_examined + shared_examined, removed_records, removed_shared }
+    }
+
+    /// Drop `Peer`-keyed records for sockets idle for [`PEER_SOCKET_RETENTION`].
+    ///
+    /// The idle instant lives only in the retirement map. At most [`EVICTION_BATCH`] sockets
+    /// are removed in one call.
+    fn retire_idle_sockets(&mut self, now: Instant) {
+        let due: Vec<_> = self
+            .retiring
+            .iter()
+            .filter(|(_, at)| now.saturating_since(**at) >= PEER_SOCKET_RETENTION)
+            .map(|(peer, _)| *peer)
+            .take(EVICTION_BATCH)
+            .collect();
+        for peer in due {
+            self.retire_socket(peer);
+        }
+    }
+
+    fn retire_socket(&mut self, peer: Peer) {
+        self.last_close.remove(&peer);
+        self.last_connect_failure.remove(&peer);
+        self.uninteresting.remove(&peer);
+        self.idle_closes.remove(&peer);
+        self.share_facts.remove(&peer);
+        self.dial_sources.remove(&peer);
+        self.retiring.remove(&peer);
     }
 
     pub(super) fn note_activity(&mut self, peer: &PeerCandidate, at: Instant) {
@@ -323,6 +358,7 @@ impl PeerPerformance {
             self.idle_closes.remove(&socket);
             self.share_facts.remove(&socket);
             self.dial_sources.remove(&socket);
+            self.retiring.remove(&socket);
         }
         self.last_shared_at.remove(peer);
         // The resolutions table is not owned here, so a name keeps its latest address.
@@ -432,12 +468,14 @@ mod tests {
 
     use amaru_kernel::{BlockHeight, HeaderHash, Peer, PeerCandidate, Point, Slot};
     use amaru_ouroboros::{
-        ConnectionDirection, ConnectionId, ConnectionRecord, MiniProtocolUse, ObservedAt, PeerResolutions,
+        CloseReason, ConnectionDirection, ConnectionId, ConnectionRecord, MiniProtocolUse, ObservedAt, PeerResolutions,
         RemoteInitiators,
     };
     use amaru_pure_stage::Instant;
 
-    use super::{BAN_STUB_GRACE, EVICTION_BATCH, PEER_RECORD_CAP, PEER_RECORD_RETENTION, SHARED_PEERS_CAP};
+    use super::{
+        BAN_STUB_GRACE, EVICTION_BATCH, PEER_RECORD_CAP, PEER_RECORD_RETENTION, PEER_SOCKET_RETENTION, SHARED_PEERS_CAP,
+    };
     use crate::performance::{PeerMix, PeerPerformance};
 
     fn t(secs: u64) -> Instant {
@@ -812,5 +850,136 @@ mod tests {
             &protected_candidates,
         );
         assert_eq!(peers.peer_record_count(), 1);
+    }
+
+    fn handshake(peers: &mut PeerPerformance, peer: Peer, id: ConnectionId, at: ObservedAt) {
+        peers.record_connection_established(
+            ConnectionRecord {
+                peer,
+                conn_id: id,
+                direction: ConnectionDirection::Outbound,
+                full_duplex: false,
+                advertisable: true,
+                local_use: MiniProtocolUse::None,
+                remote_initiators: RemoteInitiators::default(),
+                established_at: at,
+            },
+            at,
+        );
+    }
+
+    #[test]
+    fn idle_socket_records_are_retired_after_the_socket_retention() {
+        let mut peers = PeerPerformance::with_sources(
+            BTreeSet::from([PeerCandidate::from(Peer::for_test(8_001))]),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            Default::default(),
+        );
+        let host = PeerCandidate::host("relay.example".parse().unwrap(), 3001);
+        let socket = Peer::for_test(8_001);
+        let socket_key = PeerCandidate::from(socket);
+        let asker = Peer::for_test(8_002);
+        peers.note_dial(crate::performance::PeerSource::Static, &host, socket, t(1));
+        handshake(&mut peers, socket, ConnectionId::initial(), observed(1));
+        peers.record_connection_closed(&socket_key, ConnectionId::initial(), CloseReason::BearerEnded, observed(2));
+
+        assert!(peers.last_close(&socket).is_some());
+        assert!(peers.select_share_peers(&asker, 10, t(2)).contains(&SocketAddr::from(socket)));
+        peers.record_header_announcement(&socket_key, tip(1, 1), None, t(3));
+        assert!(peers.peer_covers_fragment(&host, &[hash(1)]));
+        assert!(!peers.peer_covers_fragment(&socket_key, &[hash(1)]));
+
+        let (protected_peers, protected_candidates) = empty();
+        let almost = t(2) + PEER_SOCKET_RETENTION - Duration::from_secs(1);
+        peers.evict_batch(almost, &protected_peers, &protected_candidates);
+        assert!(peers.last_close(&socket).is_some());
+        assert!(peers.select_share_peers(&asker, 10, almost).contains(&SocketAddr::from(socket)));
+
+        let due = t(2) + PEER_SOCKET_RETENTION;
+        assert!(peers.select_share_peers(&asker, 10, due).is_empty());
+        assert!(peers.last_close(&socket).is_some());
+        peers.evict_batch(due, &protected_peers, &protected_candidates);
+        assert!(peers.last_close(&socket).is_none());
+        assert!(peers.select_share_peers(&asker, 10, due).is_empty());
+        peers.record_header_announcement(&socket_key, tip(2, 2), Some(hash(1)), t(4));
+        assert!(!peers.peer_covers_fragment(&host, &[hash(2)]));
+        assert!(peers.peer_covers_fragment(&socket_key, &[hash(2)]));
+    }
+
+    #[test]
+    fn a_live_connection_stays_shareable_after_the_socket_retention() {
+        let socket = Peer::for_test(8_040);
+        let asker = Peer::for_test(8_041);
+        let mut peers = PeerPerformance::with_sources(
+            BTreeSet::from([PeerCandidate::from(socket)]),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            Default::default(),
+        );
+        handshake(&mut peers, socket, ConnectionId::initial(), observed(1));
+
+        let later = t(1) + PEER_SOCKET_RETENTION + Duration::from_secs(1);
+        let (protected_peers, protected_candidates) = empty();
+        peers.evict_batch(later, &protected_peers, &protected_candidates);
+        assert!(peers.connection(ConnectionId::initial()).is_some());
+        assert!(peers.select_share_peers(&asker, 10, later).contains(&SocketAddr::from(socket)));
+    }
+
+    #[test]
+    fn a_handshake_cancels_socket_retirement() {
+        let mut peers = PeerPerformance::new();
+        let socket = Peer::for_test(8_010);
+        let socket_key = PeerCandidate::from(socket);
+        handshake(&mut peers, socket, ConnectionId::initial(), observed(1));
+        peers.record_connection_closed(&socket_key, ConnectionId::initial(), CloseReason::BearerEnded, observed(2));
+        handshake(&mut peers, socket, ConnectionId::initial(), observed(3));
+
+        let (protected_peers, protected_candidates) = empty();
+        peers.evict_batch(t(2) + PEER_SOCKET_RETENTION, &protected_peers, &protected_candidates);
+        assert!(peers.last_close(&socket).is_some());
+        assert!(peers.connection(ConnectionId::initial()).is_some());
+    }
+
+    #[test]
+    fn a_connect_failure_retires_socket_records_after_the_socket_retention() {
+        let mut peers = PeerPerformance::new();
+        let host = PeerCandidate::host("failed.example".parse().unwrap(), 3001);
+        let socket = Peer::for_test(8_020);
+        let socket_key = PeerCandidate::from(socket);
+        peers.note_dial(crate::performance::PeerSource::Snapshot, &host, socket, t(1));
+        peers.record_connect_failed(&socket_key, observed(2));
+        assert_eq!(peers.last_connect_failure(&socket), Some(observed(2)));
+
+        let (protected_peers, protected_candidates) = empty();
+        peers.evict_batch(
+            t(2) + PEER_SOCKET_RETENTION - Duration::from_secs(1),
+            &protected_peers,
+            &protected_candidates,
+        );
+        assert_eq!(peers.last_connect_failure(&socket), Some(observed(2)));
+
+        peers.evict_batch(t(2) + PEER_SOCKET_RETENTION, &protected_peers, &protected_candidates);
+        assert!(peers.last_connect_failure(&socket).is_none());
+        peers.record_header_announcement(&socket_key, tip(1, 1), None, t(3));
+        assert!(!peers.peer_covers_fragment(&host, &[hash(1)]));
+        assert!(peers.peer_covers_fragment(&socket_key, &[hash(1)]));
+    }
+
+    #[test]
+    fn a_new_dial_cancels_socket_retirement() {
+        let mut peers = PeerPerformance::new();
+        let host = PeerCandidate::host("again.example".parse().unwrap(), 3001);
+        let socket = Peer::for_test(8_030);
+        let socket_key = PeerCandidate::from(socket);
+        peers.note_dial(crate::performance::PeerSource::Static, &host, socket, t(1));
+        peers.record_connect_failed(&socket_key, observed(2));
+        peers.note_dial(crate::performance::PeerSource::Static, &host, socket, t(3));
+
+        let (protected_peers, protected_candidates) = empty();
+        peers.evict_batch(t(2) + PEER_SOCKET_RETENTION, &protected_peers, &protected_candidates);
+        assert_eq!(peers.last_connect_failure(&socket), Some(observed(2)));
+        peers.record_header_announcement(&socket_key, tip(1, 1), None, t(4));
+        assert!(peers.peer_covers_fragment(&host, &[hash(1)]));
     }
 }

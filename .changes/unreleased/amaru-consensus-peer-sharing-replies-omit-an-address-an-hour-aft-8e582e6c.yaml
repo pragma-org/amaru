@@ -1,0 +1,5 @@
+kind: Changed
+body: Peer-sharing replies omit an address an hour after the last connection to that address has terminated.
+time: 2026-12-30T10:01:15.623452+01:00
+custom:
+    Area: amaru-consensus

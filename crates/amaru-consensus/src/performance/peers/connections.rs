@@ -96,6 +96,7 @@ impl PeerPerformance {
         let conn_id = conn.conn_id;
         let advertisable = conn.advertisable;
         self.connections.insert(conn_id, LiveConnection { record: conn, use_applied_at: None });
+        self.clear_socket_retirement(socket);
         let peer = self.attribute_peer(socket, Some(conn_id));
         self.share_facts.insert(socket, super::SocketShare { advertisable, candidate: peer.clone() });
         self.record_advertisability(&peer, advertisable, instant_of(at));
@@ -138,7 +139,7 @@ impl PeerPerformance {
             self.clear_availability(&candidate);
         }
         self.drop_uninteresting_if_bearer_gone(socket);
-        self.forget_dial_if_idle(socket);
+        self.note_socket_idle(socket, instant_of(at));
         self.bump_generation();
     }
 
@@ -151,7 +152,7 @@ impl PeerPerformance {
         self.last_connect_failure.insert(socket, at);
         // `record_connection_failure` bumps the generation.
         self.record_connection_failure(&candidate, instant_of(at));
-        self.dial_sources.remove(&socket);
+        self.note_socket_idle(socket, instant_of(at));
     }
 
     /// Record the local use applied on `conn_id`. A name, an unknown id, or a mismatched peer

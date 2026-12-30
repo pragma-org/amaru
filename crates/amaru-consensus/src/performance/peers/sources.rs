@@ -118,8 +118,9 @@ impl PeerPerformance {
 
     /// Record that `peer` was dialled for `candidate`, and note activity on `candidate`.
     ///
-    /// `origin` is ignored. Pool membership is unchanged.
+    /// `origin` is ignored. Pool membership is unchanged. A new dial cancels retirement of `peer`.
     pub fn note_dial(&mut self, _origin: PeerSource, candidate: &PeerCandidate, peer: Peer, at: Instant) {
+        self.clear_socket_retirement(peer);
         self.dial_sources.insert(peer, candidate.clone());
         self.note_activity(candidate, at);
     }
