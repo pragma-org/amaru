@@ -1,0 +1,6 @@
+kind: Fixed
+body: A peer that rolls back a header still waiting for the local clock is no longer marked adversarial when it sends a replacement header.
+time: 2026-12-30T11:14:15.337564+01:00
+custom:
+    Area: amaru-consensus
+    Issues: "1860"
