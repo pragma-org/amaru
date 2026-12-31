@@ -1,0 +1,26 @@
+{
+  "title": "plutus v3 reference script whose machine version major is 2^64",
+  "description": "Single vkey-locked input, single vkey-locked output carrying an unexecuted Plutus V3 reference script whose Flat program declares machine version 18446744073709551616.0.0",
+  "category": "scripts",
+  "network": "preprod",
+  "era_history": {
+    "$ref": "common/era-history/preprod-conway.json"
+  },
+  "protocol_parameters": {
+    "$ref": "common/protocol-parameters/preprod-conway-v10.json"
+  },
+  "initial_state": {
+    "utxo": [
+      {
+        "input": "82582094980a76d561719455bb40aa176e5d4d7d80a7a05c69d15523ad4a53a35ff5f700",
+        "output": "a200581d6093c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8011a004c4b40"
+      }
+    ]
+  },
+  "point": {
+    "slot": 0,
+    "transaction_index": 0
+  },
+  "transaction": "84a400d901028182582094980a76d561719455bb40aa176e5d4d7d80a7a05c69d15523ad4a53a35ff5f7000181a300581d6093c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8011a00493e0003d8185282034f4e8080808080808080800200004981021a00030d400f00a100d90102818258202152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db1258400eb0eb951f188a8795c4fdd55593d2a2a0f3e5ffae6fa0b747e695679854051dd8388e6d58631c5e0a8177c7f70d45fd60aedafdd2c22d8a1f7fd16d850be304f5f6",
+  "expected": "Pass"
+}

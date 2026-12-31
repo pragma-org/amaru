@@ -130,6 +130,10 @@ pub fn register_guards() -> DeserializerGuards {
         amaru_pure_stage::register_effect_deserializer::<crate::performance::NoteDialEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<crate::effects::ResolvePeerCandidate>().boxed(),
         amaru_pure_stage::register_data_deserializer::<crate::effects::ResolvePeerCandidateResult>().boxed(),
+        amaru_pure_stage::register_effect_deserializer::<crate::performance::QueryAlternativesEffect>().boxed(),
+        amaru_pure_stage::register_data_deserializer::<crate::performance::AlternativesSnapshot>().boxed(),
+        amaru_pure_stage::register_effect_deserializer::<crate::performance::QueryCandidateNamesEffect>().boxed(),
+        amaru_pure_stage::register_data_deserializer::<crate::performance::CandidateNamesSnapshot>().boxed(),
         amaru_pure_stage::register_data_deserializer::<PeerCandidate>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<crate::performance::SourceCountsEffect>().boxed(),
         amaru_pure_stage::register_effect_deserializer::<crate::performance::EvictRecordsEffect>().boxed(),
@@ -229,6 +233,7 @@ fn setup_preload_with_mode(
                 })
                 .collect();
             resources.put::<ResolverResource>(Arc::new(FakeResolver::new(alternatives)));
+            crate::performance::install_peer_resolutions(resources);
         },
         |running| {
             running.use_virtual_child_stages(true);

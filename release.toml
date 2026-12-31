@@ -7,7 +7,6 @@
 #
 # Crates excluded from publishing have `publish = false` in their Cargo.toml:
 #   - amaru             (binary)
-#   - amaru-sim         (simulation harness, not a library)
 #   - amaru-uplc        (local UPLC evaluator)
 #
 # Vendor crates (crates/vendor/) are workspace members and are published

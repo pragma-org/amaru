@@ -265,7 +265,7 @@ fn scan_want_next(effects: &[EffectAst], mux: RoleName, in_star: bool, scan: &mu
                 scan.sends += 1;
                 scan.in_star |= in_star;
             }
-            EffectAst::Call { role, payload } if *role == mux && *payload == want => {
+            EffectAst::Call { role, payload, .. } if *role == mux && *payload == want => {
                 scan.calls += 1;
                 scan.in_star |= in_star;
             }
@@ -384,7 +384,7 @@ mod tests {
     use super::{WantNextError, check_want_next};
 
     fn call(role: RoleName, payload: PayloadName) -> EffectAst {
-        EffectAst::Call { role, payload }
+        EffectAst::Call { role, payload, response: "()" }
     }
 
     fn send(role: RoleName, payload: PayloadName) -> EffectAst {

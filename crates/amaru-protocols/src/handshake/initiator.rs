@@ -29,7 +29,7 @@ use super::{
     },
 };
 use crate::{
-    mux::MuxMessage,
+    mux::{MuxMessage, Sent},
     protocol::{MuxClient, PROTO_HANDSHAKE, ToMux, WantNext},
     protocol_messages::{handshake::HandshakeResult, version_data::VersionData, version_table::VersionTable},
 };
@@ -37,7 +37,7 @@ use crate::{
 make_states!(pub Proto { StPropose; Confirm, Done });
 
 on_receive!(StPropose as StProposeIn {
-    Start => { Call<ToPeer, Propose>, Send<ToMux, WantNext>, SetTimeout => Confirm }
+    Start => { Call<ToPeer, Propose, Sent>, Send<ToMux, WantNext>, SetTimeout => Confirm }
 });
 on_receive!(Confirm as ConfirmIn {
     Accept => { ClearTimeout, Send<ToConnection, HandshakeResult> => Done }

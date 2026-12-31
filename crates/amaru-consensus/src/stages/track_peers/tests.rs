@@ -15,7 +15,8 @@
 use std::{self, slice, time::Duration};
 
 use amaru_kernel::{
-    BlockHeight, Epoch, EraHistory, EraName, Header, HeaderHash, IsHeader, Peer, Point, Slot, num::CheckedSub,
+    BlockHeight, Epoch, EraHistory, EraName, Header, HeaderHash, IsHeader, Peer, Point, Slot,
+    make_header_with_op_cert_seq, num::CheckedSub,
 };
 use amaru_observability::tracing::Level;
 use amaru_ouroboros::ConnectionId;
@@ -1392,6 +1393,141 @@ fn test_roll_backward_unknown_point_is_adversarial() {
         .assert_no_remaining_at([Level::DEBUG, Level::INFO, Level::WARN, Level::ERROR]);
 }
 
+/// Issue 1860: a clock-skew deferred header is abandoned by a rollback to its parent, then the
+/// peer sends a replacement header on that parent. The deferred header must be dropped so the
+/// replacement is not judged against the abandoned chain.
+#[test]
+fn test_roll_backward_drops_deferred_header_after_rollback_point() {
+    let prep = test_prep();
+    let peer = Peer::for_test(3001);
+    let elapsed = prep.start_times.relative_time + Duration::from_secs(10);
+    let curr_slot = EraHistory::default().relative_time_to_slot(elapsed).expect("slot from start time").as_u64();
+    let parent = make_block_header(1, curr_slot, None);
+    let h1 = make_block_header(2, curr_slot + 1, Some(parent.hash()));
+    let h2 = make_header_with_op_cert_seq(2, curr_slot + 1, Some(parent.hash()), 1);
+
+    let msg1 = prep.roll_forward_from_upstream(&peer, &h1);
+    let rollback = prep.roll_backward_from_upstream(&peer, parent.point(), h2.point());
+    let msg2 = prep.roll_forward_from_upstream(&peer, &h2);
+
+    let mut state = prep.state.clone();
+    state.insert_peer(peer, prep.conn_id, parent.point(), h1.point());
+
+    let (running, _guards, mut logs) = setup_base(
+        &prep.rt_handle(),
+        state.clone(),
+        [msg1.clone(), rollback.clone(), msg2.clone()],
+        build_store(slice::from_ref(&parent)),
+        |running| {
+            running.override_external_effect::<ValidateHeaderEffect>(usize::MAX, |_| {
+                OverrideResult::handled(Ok(Nonces::for_tests()))
+            });
+        },
+    );
+
+    let (h1_hash, h2_hash) = (h1.hash().to_string(), h2.hash().to_string());
+    // H2 shares H1's near-future slot, so after the rollback it is clock-skew deferred on its own
+    // and stored once the recheck runs.
+    logs.assert_and_remove(Level::DEBUG, &["chainsync.header_deferred", r#"reason="clock_skew""#, &h1_hash])
+        .assert_and_remove(Level::INFO, &["chainsync.roll_backward"])
+        .assert_and_remove(Level::DEBUG, &["chainsync.header_deferred", r#"reason="clock_skew""#, &h2_hash])
+        .assert_and_remove(Level::DEBUG, &["chainsync.roll_forward_done", r#"outcome="stored""#, &h2_hash])
+        .assert_and_remove(Level::DEBUG, &["roll_forward.process", r#"peer="127.0.0.1:3001""#])
+        .assert_and_remove(Level::DEBUG, &["roll_forward.process", r#"peer="127.0.0.1:3001""#])
+        .assert_and_remove(Level::DEBUG, &["header.announced", &format!(r#"header_hash="{h2_hash}""#), "rank=1"])
+        .assert_no_remaining_at([Level::DEBUG, Level::INFO, Level::WARN, Level::ERROR]);
+    assert_trace_contains(
+        &running,
+        &[
+            te_input("tp-1", &msg1).into(),
+            tm_state::<TrackPeers>("tp-1", |s| s.deferred.len() == 1, "H1 clock-skew deferred"),
+            te_input("tp-1", &rollback).into(),
+            tm_state::<TrackPeers>("tp-1", |s| s.deferred.is_empty(), "rollback dropped deferred H1"),
+            te_input("tp-1", &msg2).into(),
+            te_store_validated_header("tp-1", h2.clone()).into(),
+            tm_state::<TrackPeers>("tp-1", |s| s.deferred.is_empty(), "replacement header stored"),
+        ],
+    );
+    assert_trace_does_not_contain(&running, &[tm_send("tp-1", "peer_selection", PeerSelectionMsg::adversarial(peer))]);
+}
+
+/// Rollback to a header that is itself still deferred must keep that header and its ancestors,
+/// and drop only the deferred headers after the rollback point.
+#[test]
+fn test_roll_backward_keeps_deferred_rollback_point_and_ancestors() {
+    let prep = test_prep();
+    let peer = Peer::for_test(3001);
+    let elapsed = prep.start_times.relative_time + Duration::from_secs(10);
+    let curr_slot = EraHistory::default().relative_time_to_slot(elapsed).expect("slot from start time").as_u64();
+    let parent = make_block_header(1, curr_slot, None);
+    let ancestor = make_block_header(2, curr_slot + 1, Some(parent.hash()));
+    let h0 = make_block_header(3, curr_slot + 2, Some(ancestor.hash()));
+    let h1 = make_block_header(4, curr_slot + 3, Some(h0.hash()));
+    let h2 = make_header_with_op_cert_seq(4, curr_slot + 3, Some(h0.hash()), 1);
+
+    let msg_anc = prep.roll_forward_from_upstream(&peer, &ancestor);
+    let msg_h0 = prep.roll_forward_from_upstream(&peer, &h0);
+    let msg_h1 = prep.roll_forward_from_upstream(&peer, &h1);
+    let rollback = prep.roll_backward_from_upstream(&peer, h0.point(), h2.point());
+    let msg_h2 = prep.roll_forward_from_upstream(&peer, &h2);
+
+    let mut state = prep.state.clone();
+    state.insert_peer(peer, prep.conn_id, parent.point(), h1.point());
+
+    let ancestor_hash = ancestor.hash();
+    let h0_hash = h0.hash();
+    let (running, _guards, mut logs) = setup_base(
+        &prep.rt_handle(),
+        state.clone(),
+        [msg_anc.clone(), msg_h0.clone(), msg_h1.clone(), rollback.clone(), msg_h2.clone()],
+        build_store(&[]),
+        |running| {
+            running.override_external_effect::<ValidateHeaderEffect>(usize::MAX, |_| {
+                OverrideResult::handled(Ok(Nonces::for_tests()))
+            });
+        },
+    );
+
+    logs.assert_and_remove(
+        Level::DEBUG,
+        &["chainsync.header_deferred", r#"reason="clock_skew""#, &ancestor.hash().to_string()],
+    )
+    .assert_and_remove(Level::DEBUG, &["chainsync.header_deferred", r#"reason="follow_up""#, &h0.hash().to_string()])
+    .assert_and_remove(Level::DEBUG, &["chainsync.header_deferred", r#"reason="follow_up""#, &h1.hash().to_string()])
+    .assert_and_remove(Level::INFO, &["chainsync.roll_backward"])
+    .assert_and_remove(
+        Level::DEBUG,
+        &["chainsync.roll_forward_done", r#"outcome="stored""#, &ancestor.hash().to_string()],
+    )
+    .assert_and_remove(Level::DEBUG, &["chainsync.roll_forward_done", r#"outcome="stored""#, &h0.hash().to_string()])
+    .assert_and_remove(Level::DEBUG, &["chainsync.roll_forward_done", r#"outcome="stored""#, &h2.hash().to_string()]);
+    assert_trace_contains(
+        &running,
+        &[
+            te_input("tp-1", &msg_anc).into(),
+            tm_state::<TrackPeers>("tp-1", |s| s.deferred.len() == 1, "ancestor clock-skew deferred"),
+            te_input("tp-1", &msg_h0).into(),
+            te_input("tp-1", &msg_h1).into(),
+            tm_state::<TrackPeers>("tp-1", |s| s.deferred.len() == 3, "H0 and H1 queued behind the ancestor"),
+            te_input("tp-1", &rollback).into(),
+            tm_state::<TrackPeers>(
+                "tp-1",
+                move |s| {
+                    s.deferred.len() == 2
+                        && s.deferred[0].reason.header().hash() == ancestor_hash
+                        && s.deferred[1].reason.header().hash() == h0_hash
+                },
+                "rollback kept the deferred ancestor and H0, dropped H1",
+            ),
+            te_input("tp-1", &msg_h2).into(),
+            te_store_validated_header("tp-1", ancestor.clone()).into(),
+            te_store_validated_header("tp-1", h0.clone()).into(),
+            te_store_validated_header("tp-1", h2.clone()).into(),
+        ],
+    );
+    assert_trace_does_not_contain(&running, &[tm_send("tp-1", "peer_selection", PeerSelectionMsg::adversarial(peer))]);
+}
+
 /// Tests that a RollForward whose header height requires a ledger height beyond what is currently
 /// applied defers RequestNext and arms a single coalesced height-recheck schedule.
 #[test]
@@ -1854,6 +1990,15 @@ impl TestPrep {
             conn_id: self.conn_id,
             handler: self.handler.clone(),
             msg: chainsync::InitiatorResult::RollForward(HeaderContent::new(header, EraName::Conway), header.point()),
+        })
+    }
+
+    fn roll_backward_from_upstream(&self, peer: &Peer, current: Point, tip: Point) -> TrackPeersMsg {
+        TrackPeersMsg::FromUpstream(ChainSyncInitiatorMsg {
+            peer: *peer,
+            conn_id: self.conn_id,
+            handler: self.handler.clone(),
+            msg: chainsync::InitiatorResult::RollBackward(current, tip),
         })
     }
 }

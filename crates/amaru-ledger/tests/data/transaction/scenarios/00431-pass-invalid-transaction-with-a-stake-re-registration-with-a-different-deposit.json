@@ -1,0 +1,36 @@
+{
+  "title": "invalid transaction with a stake re-registration with a different deposit",
+  "description": "An is_valid=false transaction spending a Plutus V3 input whose script fails, unregistering a stake credential registered with a 1.5 ADA deposit with a 1 ADA refund declared in the certificate, and re-registering it with a 2 ADA deposit.",
+  "network": "preprod",
+  "era_history": {
+    "$ref": "common/era-history/preprod-conway.json"
+  },
+  "protocol_parameters": {
+    "$ref": "common/protocol-parameters/preprod-conway-v10.json"
+  },
+  "initial_state": {
+    "utxo": [
+      {
+        "input": "825820d6d61cbe4eb08fc33a1d15b2832ea26a1f377105cfbb74472891b211f9155f3d00",
+        "output": "a200581d70994b345acef955ada938b01e9f0405ab57743d41f0b398de604d0969011a004c4b40"
+      },
+      {
+        "input": "82582011155594106129b5941d77fb575870f5f5f8cb06e5336d2be220a7649be59cae00",
+        "output": "a200581d6093c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8011a002dc6c0"
+      }
+    ],
+    "accounts": [
+      {
+        "credential": "8200581c93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8",
+        "deposit": 1500000,
+        "rewards": 0
+      }
+    ]
+  },
+  "point": {
+    "slot": 0,
+    "transaction_index": 0
+  },
+  "transaction": "84a700d9010281825820d6d61cbe4eb08fc33a1d15b2832ea26a1f377105cfbb74472891b211f9155f3d000181a200581d6093c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8011a0040d990021a0003d09004d901028283088200581c93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd81a000f424083078200581c93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd81a001e84800b58200ddcceb08dbb394c29ef7fa4c16f8e738daf1333cafe4d28ba9e0f67aeaf97bb0dd901028182582011155594106129b5941d77fb575870f5f5f8cb06e5336d2be220a7649be59cae000f00a300d90102818258202152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db1258407b65040741ce42ec9c839d57a1ed62a416ea1187f5c42f35875c14557a4aa88e7925013620dd01cdfd3cbf4eb3ede0d8fe289f5cd8e5ce42c2ddd117643e9f0d05a18200008200821907d01a000f424007d9010281454401010061f4f6",
+  "expected": "Pass"
+}

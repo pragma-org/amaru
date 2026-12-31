@@ -30,7 +30,7 @@ This file provides instructions for agentic coding tools (e.g. opencode, Cursor 
 - Run specific test file: `cargo test --test tests -p amaru-consensus`
 - Run ignored tests: `cargo test -- --ignored`
 - Property tests: Use proptest (enabled via test-utils feature)
-- Simulation tests: See amaru-sim (cargo test -p amaru-sim)
+- Simulation tests: pure-stage tests in crates such as `amaru-consensus` and `amaru-node`
 - Bench: `cargo bench --bench stage_msgs --features="test-utils"`
 - Single bench: `cargo bench --bench stage_msgs --features test-utils <bench_name>`
 
@@ -126,7 +126,7 @@ Run `make help` for all targets.
 - `public` schemas always emit and join the documented trace contract; private ones (the default) only emit
   under `AMARU_TRACE_EMIT_PRIVATE`. Every `warn!`/`error!` site needs a public schema so operators still see it.
 - `tracing` remains for structural code only: subscribers, `Layer`/`FormatEvent` impls, `Span`/`Instrument`
-  plumbing, and `tracing::enabled!` guards. Test code and `amaru-pure-stage`/`amaru-sim` keep using it directly.
+  plumbing, and `tracing::enabled!` guards. Test code and `amaru-pure-stage` keep using it directly.
 
 ### Headers and Licensing
 
@@ -178,7 +178,6 @@ The reader of `CHANGELOG.md` is a professional operator (a sysadmin), not a deve
 - Prefer simulation tests for complex logic
 - Tests in tests/ or mod tests
 - Use test_setup.rs patterns in stages
-- For single test in sim: cargo test -p amaru-sim <name>
 - When an `assert_trace_match()` simulation test fails, or expected traces need updating, follow `.agents/skills/stage-trace-test/SKILL.md`
 
 ### Agent skills
@@ -210,7 +209,6 @@ Reusable procedures for coding agents live under `.agents/skills/` (the standard
 - Single test in crate: `cargo test <fn_name> -p <crate_name>`
 - Test with filter: `cargo test <filter>`
 - Bench specific: `cargo bench --bench <name> <filter> --features test-utils`
-- Run simulation test: `cargo test -p amaru-sim`
 - Update snapshots: make targets
 
 Follow all EDRs. Read relevant ones before implementing features (e.g. observability, time, errors).

@@ -20,13 +20,14 @@
 use std::{
     collections::BTreeSet,
     fs,
-    net::Ipv6Addr,
+    net::{IpAddr, Ipv6Addr, SocketAddr},
     num::NonZeroU16,
     path::{Path, PathBuf},
 };
 
 use amaru_kernel::{
-    NetworkMagic, NetworkName, NetworkPoint, PEER_SNAPSHOT_NETWORKS, Peer, PeerCandidate, Slot, size::HEADER,
+    DnsName, NetworkMagic, NetworkName, NetworkPoint, PEER_SNAPSHOT_NETWORKS, Peer, PeerCandidate,
+    PeerCandidateParseError, Slot, size::HEADER,
 };
 use serde::Deserialize;
 use thiserror::Error;
@@ -163,13 +164,10 @@ pub fn parse_peer_snapshot_bytes(
     let mut unresolved = BTreeSet::new();
     for pool in &file.big_ledger_pools {
         for relay in &pool.relays {
-            let spec = match relay.port {
-                Some(port) => format_relay_addr_port(&relay.address, port.get()),
-                None => relay.address.clone(),
-            };
-            let candidate: PeerCandidate = spec.parse().map_err(|source| PeerSnapshotError::Candidate {
+            let port = relay.port.map(NonZeroU16::get);
+            let candidate = relay_candidate(&relay.address, port).map_err(|source| PeerSnapshotError::Candidate {
                 path: path.to_path_buf(),
-                spec,
+                spec: relay_spec(&relay.address, port),
                 source,
             })?;
             if let Some(peer) = candidate.as_peer() {
@@ -202,11 +200,28 @@ impl TryFrom<SnapshotPoint> for NetworkPoint {
     }
 }
 
-/// Combine a snapshot relay address with an explicit port.
+/// Text used when a relay cannot be parsed. IPv6 is bracketed here so the
+/// message matches the socket form; parsing itself does not use this string.
+fn relay_spec(address: &str, port: Option<u16>) -> String {
+    match port {
+        Some(port) if address.parse::<Ipv6Addr>().is_ok() => format!("[{address}]:{port}"),
+        Some(port) => format!("{address}:{port}"),
+        None => address.to_string(),
+    }
+}
+
+/// A snapshot relay is a literal address or a DNS name, plus an optional port.
 ///
-/// IPv6 literals are bracketed so [`PeerCandidate`] parsing sees a socket, not an SRV name.
-fn format_relay_addr_port(address: &str, port: u16) -> String {
-    if address.parse::<Ipv6Addr>().is_ok() { format!("[{address}]:{port}") } else { format!("{address}:{port}") }
+/// No port means CIP-0155 SRV. A literal address is a socket; it is not passed
+/// through a bracketed string.
+fn relay_candidate(address: &str, port: Option<u16>) -> Result<PeerCandidate, PeerCandidateParseError> {
+    if let Ok(ip) = address.parse::<IpAddr>() {
+        let Some(port) = port else {
+            return Err(PeerCandidateParseError::LiteralIpMissingPort(address.to_string()));
+        };
+        return Ok(PeerCandidate::from(Peer::try_from(SocketAddr::new(ip, port))?));
+    }
+    Ok(PeerCandidate::named(DnsName::new(address)?, port))
 }
 
 #[cfg(test)]
@@ -324,6 +339,52 @@ mod tests {
         let err = parse_peer_snapshot_bytes(json.as_bytes(), Path::new("zero-port.json"), NetworkMagic::MAINNET)
             .expect_err("port");
         assert!(matches!(err, PeerSnapshotError::Json { .. }));
+    }
+
+    #[test]
+    fn relay_candidate_matches_the_bracketed_string() {
+        for (address, port) in [
+            ("relay-a.example", Some(3001u16)),
+            ("relay-b.example", None),
+            ("10.0.0.1", Some(6000)),
+            ("2606:4700::1111", Some(3001)),
+        ] {
+            assert_same_candidate(address, port);
+        }
+
+        let missing = relay_candidate("10.0.0.1", None).unwrap_err();
+        assert!(matches!(missing, PeerCandidateParseError::LiteralIpMissingPort(_)));
+        assert_same_candidate("::ffff:127.0.0.1", Some(3001));
+    }
+
+    #[test]
+    fn embedded_snapshot_relays_match_the_bracketed_string() {
+        for network in PEER_SNAPSHOT_NETWORKS {
+            let Some(bytes) = embedded::embedded_peer_snapshot(network.as_str()) else {
+                continue;
+            };
+            let file: SnapshotFile = serde_json::from_slice(bytes).unwrap();
+            for pool in &file.big_ledger_pools {
+                for relay in &pool.relays {
+                    assert_same_candidate(&relay.address, relay.port.map(NonZeroU16::get));
+                }
+            }
+        }
+    }
+
+    fn assert_same_candidate(address: &str, port: Option<u16>) {
+        use std::net::Ipv6Addr;
+
+        let spec = match port {
+            Some(port) if address.parse::<Ipv6Addr>().is_ok() => format!("[{address}]:{port}"),
+            Some(port) => format!("{address}:{port}"),
+            None => address.to_string(),
+        };
+        match (relay_candidate(address, port), spec.parse::<PeerCandidate>()) {
+            (Ok(direct), Ok(parsed)) => assert_eq!(direct, parsed, "{spec}"),
+            (Err(direct), Err(parsed)) => assert_eq!(direct, parsed, "{spec}"),
+            (direct, parsed) => panic!("{spec}: direct {direct:?}, parsed {parsed:?}"),
+        }
     }
 
     #[test]

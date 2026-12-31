@@ -235,23 +235,15 @@ impl ConstitutionalCommittee {
     pub fn tally(&self, epoch: Epoch, votes: BTreeMap<Credential, &Vote>) -> SafeRatio {
         let active_members = self.active_members(epoch);
 
-        let hot_credentials = active_members.values().collect::<BTreeSet<_>>();
-
-        // NOTE: do not use 'hot_credential'.len(), as there could be multiple cold credentials
-        // delegated to the same hot credential. But we count cold credentials, not hot ones.
         let total_active_members = active_members.len() as u64;
 
-        let (yes, no, abstain) = votes.iter().fold((0, 0, 0), |(yes, no, abstain), (hot_cred, vote)| {
-            if hot_credentials.contains(hot_cred) {
-                match vote {
-                    Vote::Yes => (yes + 1, no, abstain),
-                    Vote::No => (yes, no + 1, abstain),
-                    Vote::Abstain => (yes, no, abstain + 1),
-                }
-            } else {
-                (yes, no, abstain)
-            }
-        });
+        let (yes, no, abstain) =
+            active_members.values().fold((0, 0, 0), |(yes, no, abstain), hot_cred| match votes.get(hot_cred) {
+                Some(Vote::Yes) => (yes + 1, no, abstain),
+                Some(Vote::No) => (yes, no + 1, abstain),
+                Some(Vote::Abstain) => (yes, no, abstain + 1),
+                None => (yes, no, abstain),
+            });
 
         let span = tracing::Span::current();
         span.record("votes.committee.yes", yes);
@@ -277,11 +269,14 @@ mod tests {
     };
 
     use amaru_kernel::{
-        Credential, Epoch, NULL_HASH28, RationalNumber, SafeRatio, VOTE_NO, VOTE_YES, Vote, any_vote_ref,
-        into_safe_ratio, utils::tests::assert_strategy_sometimes_fails,
+        Credential, Epoch, NULL_HASH28, RationalNumber, SafeRatio, VOTE_ABSTAIN, VOTE_NO, VOTE_YES, Vote, any_vote_ref,
+        into_safe_ratio,
+        rational_number::safe_ratio,
+        utils::tests::{assert_strategy_sometimes_fails, run_strategy_with_seed},
     };
     use num::{One, Zero};
     use proptest::{collection, prelude::*, sample, test_runner::RngSeed};
+    use test_case::test_case;
 
     use super::ConstitutionalCommittee;
 
@@ -529,6 +524,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test_case(
+        7, &[(0, &VOTE_YES), (2, &VOTE_YES), (3, &VOTE_YES), (4, &VOTE_YES)]
+        => safe_ratio(5, 7);
+        "yes counts for every member sharing the hot credential"
+    )]
+    #[test_case(
+        4, &[(0, &VOTE_ABSTAIN), (2, &VOTE_YES), (3, &VOTE_NO)]
+        => safe_ratio(1, 2);
+        "abstain excludes every member sharing the hot credential"
+    )]
+    #[test_case(
+        4, &[(0, &VOTE_NO), (2, &VOTE_YES), (3, &VOTE_YES)]
+        => safe_ratio(1, 2);
+        "no counts for every member sharing the hot credential"
+    )]
+    fn tally_when_the_first_two_members_share_a_hot_credential(
+        size: usize,
+        ballots: &[(usize, &'static Vote)],
+    ) -> SafeRatio {
+        let credentials = run_strategy_with_seed(0, collection::vec(any::<(Credential, Credential)>(), size));
+        let hot = |member: usize| credentials[member.max(1)].1;
+
+        let members = credentials
+            .iter()
+            .enumerate()
+            .map(|(member, (cold, _))| (*cold, (Some(hot(member)), Epoch::from(99))))
+            .collect::<BTreeMap<_, _>>();
+
+        let votes = ballots.iter().map(|(member, vote)| (hot(*member), *vote)).collect();
+
+        ConstitutionalCommittee::new(safe_ratio(2, 3), members).tally(Epoch::from(10), votes)
     }
 
     proptest! {

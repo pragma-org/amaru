@@ -953,9 +953,14 @@ mod tests {
     fn slot_to_time_fails_after_time_horizon() {
         let eras = two_eras();
         assert_eq!(
+            eras.slot_to_relative_time(Slot::new(172799), Slot::new(100000)),
+            Ok(Duration::from_secs(172799)),
+            "point is the last slot of the epoch, tip is somewhere"
+        );
+        assert_eq!(
             eras.slot_to_relative_time(Slot::new(172800), Slot::new(100000)),
-            Ok(Duration::from_secs(172800)),
-            "point is right at the end of the epoch, tip is somewhere"
+            Err(EraHistoryError::PastTimeHorizon),
+            "point is exactly at the horizon, tip is somewhere"
         );
         assert_eq!(
             eras.slot_to_relative_time(Slot::new(172801), Slot::new(86400)),

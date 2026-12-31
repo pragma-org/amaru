@@ -18,7 +18,7 @@
 
 use std::time::Duration;
 
-use amaru_kernel::Peer;
+use amaru_kernel::PeerCandidate;
 use amaru_pure_stage::{BoxFuture, DurationDist, ExternalEffectAPI, Instant, Resources, SendData};
 
 use super::{enqueue, require_perf};
@@ -31,36 +31,36 @@ use crate::{
 };
 
 impl Performance {
-    pub fn record_keepalive_rtt(peer: Peer, rtt: Duration, at: Instant) -> RecordKeepaliveRttEffect {
+    pub fn record_keepalive_rtt(peer: PeerCandidate, rtt: Duration, at: Instant) -> RecordKeepaliveRttEffect {
         RecordKeepaliveRttEffect { peer, rtt, at }
     }
 
     /// Record latest handshake peer-sharing willingness (`peer_sharing == 1` ⇒ advertisable).
-    pub fn record_advertisability(peer: Peer, advertisable: bool, at: Instant) -> RecordAdvertisabilityEffect {
+    pub fn record_advertisability(peer: PeerCandidate, advertisable: bool, at: Instant) -> RecordAdvertisabilityEffect {
         RecordAdvertisabilityEffect { peer, advertisable, at }
     }
 
     /// Record a connection/protocol failure (increments `failure_count`).
     ///
     /// The worker bumps the peer-view generation.
-    pub fn record_connection_failure(peer: Peer, at: Instant) -> RecordConnectionFailureEffect {
+    pub fn record_connection_failure(peer: PeerCandidate, at: Instant) -> RecordConnectionFailureEffect {
         RecordConnectionFailureEffect { peer, at }
     }
 
-    pub fn clear_peer_availability(peer: Peer) -> ClearPeerAvailabilityEffect {
+    pub fn clear_peer_availability(peer: PeerCandidate) -> ClearPeerAvailabilityEffect {
         ClearPeerAvailabilityEffect { peer }
     }
 
     /// Mark a peer as adversarial: clear claims/scores, keep a reputation stub with `adversarial = true`,
     /// and apply an adversarial malus impulse at `at`.
-    pub fn peer_adversarial(peer: Peer, at: Instant) -> PeerAdversarialEffect {
+    pub fn peer_adversarial(peer: PeerCandidate, at: Instant) -> PeerAdversarialEffect {
         PeerAdversarialEffect { peer, at }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RecordKeepaliveRttEffect {
-    pub(crate) peer: Peer,
+    pub(crate) peer: PeerCandidate,
     pub(crate) rtt: Duration,
     pub(crate) at: Instant,
 }
@@ -78,7 +78,7 @@ impl ExternalEffectAPI for RecordKeepaliveRttEffect {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RecordAdvertisabilityEffect {
-    pub(crate) peer: Peer,
+    pub(crate) peer: PeerCandidate,
     pub(crate) advertisable: bool,
     pub(crate) at: Instant,
 }
@@ -97,7 +97,7 @@ impl ExternalEffectAPI for RecordAdvertisabilityEffect {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RecordConnectionFailureEffect {
-    pub(crate) peer: Peer,
+    pub(crate) peer: PeerCandidate,
     pub(crate) at: Instant,
 }
 
@@ -115,7 +115,7 @@ impl ExternalEffectAPI for RecordConnectionFailureEffect {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ClearPeerAvailabilityEffect {
-    pub(crate) peer: Peer,
+    pub(crate) peer: PeerCandidate,
 }
 
 impl ExternalEffectAPI for ClearPeerAvailabilityEffect {
@@ -132,7 +132,7 @@ impl ExternalEffectAPI for ClearPeerAvailabilityEffect {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PeerAdversarialEffect {
-    pub(crate) peer: Peer,
+    pub(crate) peer: PeerCandidate,
     pub(crate) at: Instant,
 }
 

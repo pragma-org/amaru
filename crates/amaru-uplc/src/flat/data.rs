@@ -41,9 +41,7 @@ impl<'a, 'b> minicbor::decode::Decode<'b, SimpleCtx<'a>> for &'a PlutusData<'a> 
                                 fields.push(x?);
                             }
 
-                            let fields = ctx.arena.alloc(fields);
-
-                            let data = PlutusData::constr(ctx.arena, x - 121, fields);
+                            let data = PlutusData::constr(ctx.arena, x - 121, fields.into_bump_slice());
 
                             Ok(data)
                         }
@@ -54,9 +52,7 @@ impl<'a, 'b> minicbor::decode::Decode<'b, SimpleCtx<'a>> for &'a PlutusData<'a> 
                                 fields.push(x?);
                             }
 
-                            let fields = ctx.arena.alloc(fields);
-
-                            let data = PlutusData::constr(ctx.arena, (x - 1280) + 7, fields);
+                            let data = PlutusData::constr(ctx.arena, (x - 1280) + 7, fields.into_bump_slice());
 
                             Ok(data)
                         }
@@ -78,9 +74,7 @@ impl<'a, 'b> minicbor::decode::Decode<'b, SimpleCtx<'a>> for &'a PlutusData<'a> 
                                 fields.push(x?);
                             }
 
-                            let fields = ctx.arena.alloc(fields);
-
-                            Ok(PlutusData::constr(ctx.arena, discriminator, fields))
+                            Ok(PlutusData::constr(ctx.arena, discriminator, fields.into_bump_slice()))
                         }),
                         _ => {
                             let e =
@@ -114,9 +108,7 @@ impl<'a, 'b> minicbor::decode::Decode<'b, SimpleCtx<'a>> for &'a PlutusData<'a> 
                     fields.push(x);
                 }
 
-                let fields = ctx.arena.alloc(fields);
-
-                Ok(PlutusData::map(ctx.arena, fields))
+                Ok(PlutusData::map(ctx.arena, fields.into_bump_slice()))
             }
             minicbor::data::Type::Bytes | minicbor::data::Type::BytesIndef => {
                 let mut bs = BumpVec::new_in(ctx.arena.as_bump());
@@ -128,9 +120,7 @@ impl<'a, 'b> minicbor::decode::Decode<'b, SimpleCtx<'a>> for &'a PlutusData<'a> 
                     bs.extend_from_slice(chunk);
                 }
 
-                let bs = ctx.arena.alloc(bs);
-
-                Ok(PlutusData::byte_string(ctx.arena, bs))
+                Ok(PlutusData::byte_string(ctx.arena, bs.into_bump_slice()))
             }
             minicbor::data::Type::Array | minicbor::data::Type::ArrayIndef => {
                 let mut fields = BumpVec::new_in(ctx.arena.as_bump());
@@ -139,9 +129,7 @@ impl<'a, 'b> minicbor::decode::Decode<'b, SimpleCtx<'a>> for &'a PlutusData<'a> 
                     fields.push(x?);
                 }
 
-                let fields = ctx.arena.alloc(fields);
-
-                Ok(PlutusData::list(ctx.arena, fields))
+                Ok(PlutusData::list(ctx.arena, fields.into_bump_slice()))
             }
             minicbor::data::Type::U8
             | minicbor::data::Type::U16
@@ -257,51 +245,70 @@ mod tests {
     use super::*;
     use crate::{arena::Arena, constant::Integer, integer::Natural};
 
-    #[test]
-    fn encode_empty_record() {
-        let d = PlutusData::Constr { tag: 0, fields: &[] };
-        let mut v = vec![];
-        minicbor::encode(d, &mut v).expect("invalid PlutusData");
-        assert_eq!(hex::encode(v), "d87980");
-    }
-
-    #[test]
-    fn encode_record() {
-        let b1 = PlutusData::ByteString(&[0x00]);
-        let b2 = PlutusData::ByteString(&[0x00, 0x01]);
-        let d = PlutusData::Constr { tag: 1, fields: &[&b1, &b2] };
-        let mut v = vec![];
-        minicbor::encode(d, &mut v).expect("invalid PlutusData");
-        assert_eq!(hex::encode(v), "d87a9f4100420001ff");
-    }
-
-    #[test]
-    fn encode_record_integer() {
-        let zero = Integer::from(0);
-        let one = Integer::from(1);
-        let d = PlutusData::Constr { tag: 128, fields: &[&PlutusData::Integer(&zero), &PlutusData::Integer(&one)] };
-        let mut v = vec![];
-        minicbor::encode(d, &mut v).expect("invalid PlutusData");
-        assert_eq!(hex::encode(v), "d8668218809f0001ff");
-    }
-
-    #[test]
-    fn encode_cbor_data_bigint() {
-        let big: Integer = Natural::from_be_bytes(&hex::decode("033b2e3c9fd0803ce7ffffff").unwrap()).into();
-        let d = PlutusData::Constr { tag: 0, fields: &[&PlutusData::Integer(&big)] };
-        let mut v = vec![];
-        minicbor::encode(d, &mut v).expect("invalid PlutusData");
-        assert_eq!(hex::encode(v), "d8799fc24c033b2e3c9fd0803ce7ffffffff");
-    }
-
-    #[test]
-    fn encode_cbor_data_negative_bigint() {
-        let n =
-            -Integer::from(Natural::from_be_bytes(&hex::decode("033b2e3c9fd0803ce7ffffff").unwrap())) - Integer::ONE;
-        let d = PlutusData::Constr { tag: 0, fields: &[&PlutusData::Integer(&n)] };
-        let mut v = vec![];
-        minicbor::encode(d, &mut v).expect("invalid PlutusData");
-        assert_eq!(hex::encode(v), "d8799fc34c033b2e3c9fd0803ce7ffffffff");
+    #[test_case(
+        |a| PlutusData::constr(a, 0, &[])
+        => "d87980"; "empty record"
+    )]
+    #[test_case(
+        |a| {
+            let fields = a.alloc([PlutusData::byte_string(a, &[0x00]), PlutusData::byte_string(a, &[0x00, 0x01])]);
+            PlutusData::constr(a, 1, fields)
+        }
+        => "d87a9f4100420001ff"; "record with byte strings"
+    )]
+    #[test_case(
+        |a| {
+            let fields = a.alloc([PlutusData::integer_from(a, 0), PlutusData::integer_from(a, 1)]);
+            PlutusData::constr(a, 128, fields)
+        }
+        => "d8668218809f0001ff"; "record with tag 128 and integers"
+    )]
+    #[test_case(
+        |a| {
+            let fields = a.alloc([PlutusData::integer(a, a.alloc_integer(bigint_hex("033b2e3c9fd0803ce7ffffff")))]);
+            PlutusData::constr(a, 0, fields)
+        }
+        => "d8799fc24c033b2e3c9fd0803ce7ffffffff"; "record with positive bigint"
+    )]
+    #[test_case(
+        |a| {
+            let n = -bigint_hex("033b2e3c9fd0803ce7ffffff") - Integer::ONE;
+            let fields = a.alloc([PlutusData::integer(a, a.alloc_integer(n))]);
+            PlutusData::constr(a, 0, fields)
+        }
+        => "d8799fc34c033b2e3c9fd0803ce7ffffffff"; "record with negative bigint"
+    )]
+    #[test_case(
+        |a| {
+            let items = a.alloc([PlutusData::integer_from(a, 0), PlutusData::integer_from(a, 1)]);
+            let fields = a.alloc([PlutusData::list(a, items)]);
+            PlutusData::constr(a, 0, fields)
+        }
+        => "d8799f9f0001ffff"; "record with list"
+    )]
+    #[test_case(
+        |a| PlutusData::integer(a, a.alloc_integer((Integer::ONE << 64) - Integer::ONE))
+        => "1bffffffffffffffff"; "max native positive integer 2^64-1"
+    )]
+    #[test_case(
+        |a| PlutusData::integer(a, a.alloc_integer(-((Integer::ONE << 64) - Integer::ONE)))
+        => "3bfffffffffffffffe"; "negative 2^64-1"
+    )]
+    #[test_case(
+        |a| PlutusData::integer(a, a.alloc_integer(-(Integer::ONE << 64)))
+        => "3bffffffffffffffff"; "min native negative integer -2^64"
+    )]
+    #[test_case(
+        |a| PlutusData::integer(a, a.alloc_integer(Integer::ONE << 64))
+        => "c249010000000000000000"; "min positive bignum 2^64"
+    )]
+    #[test_case(
+        |a| PlutusData::integer(a, a.alloc_integer(-(Integer::ONE << 64) - Integer::ONE))
+        => "c349010000000000000000"; "max negative bignum -2^64-1"
+    )]
+    fn encode_cbor(build: for<'a> fn(&'a Arena) -> &'a PlutusData<'a>) -> String {
+        let arena = Arena::new();
+        hex::encode(minicbor::to_vec(build(&arena)).expect("invalid PlutusData"))
     }
 
     #[test]
@@ -309,72 +316,17 @@ mod tests {
         let cbor = hex::decode("c34c033b2e3c9fd0803ce7ffffff").unwrap();
         let arena = Arena::new();
         let decoded = PlutusData::from_cbor(&arena, &cbor).expect("failed to decode negative bigint");
-        let expected =
-            -Integer::from(Natural::from_be_bytes(&hex::decode("033b2e3c9fd0803ce7ffffff").unwrap())) - Integer::ONE;
+        let expected = -bigint_hex("033b2e3c9fd0803ce7ffffff") - Integer::ONE;
         assert_eq!(decoded, &PlutusData::Integer(&expected));
     }
 
-    #[test]
-    fn roundtrip_cbor_data_negative_bigint() {
-        let n =
-            -Integer::from(Natural::from_be_bytes(&hex::decode("033b2e3c9fd0803ce7ffffff").unwrap())) - Integer::ONE;
+    #[test_case(-bigint_hex("033b2e3c9fd0803ce7ffffff") - Integer::ONE ; "negative bigint")]
+    #[test_case(-(Integer::ONE << 64) ; "min native integer -2^64")]
+    fn roundtrip_cbor_integer(n: Integer) {
         let encoded = minicbor::to_vec(PlutusData::Integer(&n)).expect("encode failed");
         let arena = Arena::new();
         let decoded = PlutusData::from_cbor(&arena, &encoded).expect("decode failed");
         assert_eq!(decoded, &PlutusData::Integer(&n));
-    }
-
-    /// Test that the encoding is correct at both 2^64 - 1 and -2^64
-    #[test]
-    fn encode_integer_word_boundaries() {
-        let two_64: Integer = Integer::ONE << 64;
-        let two_64_minus_one: Integer = &two_64 - &Integer::ONE;
-
-        // Largest values still encoded as native CBOR integers.
-        assert_eq!(encode_integer_hex(&two_64_minus_one), "1bffffffffffffffff");
-        assert_eq!(encode_integer_hex(&-two_64_minus_one.clone()), "3bfffffffffffffffe");
-
-        // -2^64 is the smallest native negative integer (arg = 2^64 - 1 fits a word).
-        assert_eq!(encode_integer_hex(&-two_64.clone()), "3bffffffffffffffff");
-
-        // Just past the boundary, both directions switch to a bignum.
-        assert_eq!(encode_integer_hex(&two_64), "c249010000000000000000");
-        assert_eq!(encode_integer_hex(&(-two_64.clone() - &Integer::ONE)), "c349010000000000000000");
-    }
-
-    #[test]
-    fn roundtrip_integer_min_native() {
-        let two_64: Integer = Integer::from(1) << 64;
-        let n = -two_64;
-        let encoded = minicbor::to_vec(PlutusData::Integer(&n)).expect("encode failed");
-        let arena = Arena::new();
-        let decoded = PlutusData::from_cbor(&arena, &encoded).expect("decode failed");
-        assert_eq!(decoded, &PlutusData::Integer(&n));
-    }
-
-    #[test]
-    fn encode_cbor_data_list() {
-        let zero = Integer::from(0);
-        let one = Integer::from(1);
-        let list = [&PlutusData::Integer(&zero), &PlutusData::Integer(&one)];
-        let d = PlutusData::Constr { tag: 0, fields: &[&PlutusData::List(&list)] };
-        let mut v = vec![];
-        minicbor::encode(d, &mut v).expect("invalid PlutusData");
-        assert_eq!(hex::encode(v), "d8799f9f0001ffff");
-    }
-
-    // HELPERS
-
-    /// Encode an Integer as hex-encoded CBOR.
-    fn encode_integer_hex(n: &Integer) -> String {
-        let mut v = vec![];
-        minicbor::encode(PlutusData::Integer(n), &mut v).expect("invalid PlutusData");
-        hex::encode(v)
-    }
-
-    /// A definite-length byte string header for `len` bytes, followed by `len` zeroes.
-    fn bytes(len: usize) -> Vec<u8> {
-        [vec![0x58, len as u8], vec![0x00; len]].concat()
     }
 
     /// Plutus bounds each leaf byte string of a `Data` to 64 bytes on the wire, per chunk: a
@@ -402,5 +354,16 @@ mod tests {
     fn decode_tag_102_accepts_both_array_forms(cbor: &[u8]) -> Result<(), String> {
         let arena = Arena::new();
         PlutusData::from_cbor(&arena, cbor).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    // HELPERS
+
+    fn bigint_hex(s: &str) -> Integer {
+        Natural::from_be_bytes(&hex::decode(s).unwrap()).into()
+    }
+
+    /// A definite-length byte string header for `len` bytes, followed by `len` zeroes.
+    fn bytes(len: usize) -> Vec<u8> {
+        [vec![0x58, len as u8], vec![0x00; len]].concat()
     }
 }

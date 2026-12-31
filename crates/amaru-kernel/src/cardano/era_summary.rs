@@ -45,7 +45,7 @@ impl EraSummary {
         }
 
         &self.end.as_ref().map(|end| end.slot).unwrap_or_else(|| self.calculate_end_bound(tip, stability_window).slot)
-            >= slot
+            > slot
     }
 
     /// Like contains_slot, but doesn't enforce anything about the upper bound. So when there's no
@@ -55,7 +55,7 @@ impl EraSummary {
             return false;
         }
 
-        self.end.as_ref().map(|end| &end.slot >= slot).unwrap_or(true)
+        self.end.as_ref().map(|end| &end.slot > slot).unwrap_or(true)
     }
 
     pub fn contains_epoch(&self, epoch: &Epoch, tip: &Slot, stability_window: &Slot) -> bool {

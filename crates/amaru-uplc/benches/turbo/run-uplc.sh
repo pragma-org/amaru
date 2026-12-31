@@ -45,7 +45,7 @@ sample_id() {
 protocol_version_for_epoch() {
     local epoch="$1"
 
-    if (( epoch >= 644 )); then
+    if (( epoch == 0 || epoch >= 644 )); then
         echo 11
     elif (( epoch >= 537 )); then
         echo 10

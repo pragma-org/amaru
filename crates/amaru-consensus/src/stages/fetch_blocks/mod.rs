@@ -14,7 +14,9 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use amaru_kernel::{BlockHeight, HeaderHash, IsHeader, ORIGIN_HASH, Peer, Point, cardano::network_block::NetworkBlock};
+use amaru_kernel::{
+    BlockHeight, HeaderHash, IsHeader, ORIGIN_HASH, Peer, PeerCandidate, Point, cardano::network_block::NetworkBlock,
+};
 use amaru_observability::{
     CarriedHeader, ChainChoice, FetchResume, Instrument, TraceContext, amaru::consensus::node::INITIALIZE, debug,
     debug_span, error, info, warn,
@@ -527,7 +529,8 @@ impl FetchBlocks {
         if need.is_empty() {
             return;
         }
-        let exclude: Vec<Peer> = self.asked.union(&self.fetch_peers).copied().collect();
+        let exclude: Vec<PeerCandidate> =
+            self.asked.union(&self.fetch_peers).copied().map(PeerCandidate::from).collect();
         let now = eff.clock().await;
         let selected = eff
             .external(Performance::select_peers_for_fetch(SelectPeersParams { need, max_peers: room, exclude, now }))
@@ -596,7 +599,7 @@ impl FetchBlocks {
         let response = self.fetch_started_at.map(|started| now.saturating_since(started)).unwrap_or(Duration::ZERO);
         let bytes = network_block.raw_block().len() as u64;
         eff.external(Performance::record_block_delivery(
-            peer,
+            PeerCandidate::from(peer),
             point.hash(),
             block.header.block_height(),
             block.header.slot(),
@@ -694,7 +697,12 @@ impl FetchBlocks {
         } else {
             eff.clock().await
         };
-        eff.external(Performance::record_peers_asked(hashes, fresh, at)).await;
+        eff.external(Performance::record_peers_asked(
+            hashes,
+            fresh.iter().copied().map(PeerCandidate::from).collect(),
+            at,
+        ))
+        .await;
     }
 
     pub async fn no_blocks(&mut self, req_id: u64, peer: Peer, eff: Effects<FetchBlocksMsg>) {
@@ -707,7 +715,7 @@ impl FetchBlocks {
         }
         self.fetch_peers.remove(&peer);
         let now = eff.clock().await;
-        eff.external(Performance::record_fetch_failure(vec![peer], now)).await;
+        eff.external(Performance::record_fetch_failure(vec![PeerCandidate::from(peer)], now)).await;
     }
 
     pub async fn no_peers_available(&mut self, req_id: u64, _eff: Effects<FetchBlocksMsg>) {
@@ -740,7 +748,11 @@ impl FetchBlocks {
             let failed: Vec<Peer> = asked.into_iter().filter(|p| !contributors.contains(p)).collect();
             if !failed.is_empty() {
                 let now = eff.clock().await;
-                eff.external(Performance::record_fetch_failure(failed, now)).await;
+                eff.external(Performance::record_fetch_failure(
+                    failed.into_iter().map(PeerCandidate::from).collect(),
+                    now,
+                ))
+                .await;
             }
         }
         match self.missing.as_ref().map(|m| m.boundary()) {

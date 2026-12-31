@@ -35,6 +35,44 @@ Other guiding principles:
   ```
 -->
 
+## [v10.11.20261224](https://github.com/pragma-org/amaru/releases/tag/v10.11.20261224)
+
+### Added
+
+- **amaru**: Use the global `--rocksdb-stats` flag or set `AMARU_ROCKSDB_STATS=true` to write RocksDB counters to the chain and ledger `LOG` files every five seconds. Statistics are disabled by default.
+
+### Fixed
+
+- **amaru-kernel**: Transaction witnesses keep their original encoding more faithfully when re-serialised.
+- **amaru-ledger / amaru-consensus**: Forecast horizon checks now exclude the horizon slot itself.
+- **amaru-ledger**: Constitutional committee votes are now counted once per member when several members authorize the same hot credential.
+- **amaru-ledger**: Corrected deposit and refund accounting for some transactions.
+- **amaru-ledger**: The node now rejects blocks whose body exceeds the maximum size set by the current protocol parameters.
+
+### Security
+
+- **amaru-protocols**: Prevented bursts of transient inbound handshakes (above `--peers-max-downstream` within 1s) from overflowing the connection manager's priority mailbox and crashing the node.
+
+## [v10.11.20261217](https://github.com/pragma-org/amaru/releases/tag/v10.11.20261217)
+
+### Changed
+
+- **amaru-ledger**: From the Dijkstra era (protocol version 12), reward withdrawals no longer require the stake credential to have delegated to a DRep (CIP-181). Earlier protocol versions keep rejecting such withdrawals. ([#1774](https://github.com/pragma-org/amaru/issues/1774))
+
+### Fixed
+
+- **amaru-protocols**: Transactions that peers announce under a pre-Conway era tag are translated to the Conway format and relayed them as Conway transactions. ([#1665](https://github.com/pragma-org/amaru/issues/1665))
+- **amaru-protocols**: the node no longer stops syncing, repeating `blocks.paused`, when the best-ranked peers for a block range have just been demoted by churn. Promoting a demoted peer again no longer logs `chainsync.reinitialized`. ([#1799](https://github.com/pragma-org/amaru/issues/1799))
+- **amaru-uplc**: Memory used by an unusually large Plutus script evaluation is now freed once the script finishes.
+- **amaru-network / amaru-protocols**: outbound connections to a peer whose address family differs from the listen address (e.g. an IPv6 peer while listening on `0.0.0.0`, the default) now use an ephemeral port instead of failing with "Address family not supported by protocol". Peer-sharing replies only advertise a local IP of the listen address's family.
+- **amaru-network / amaru-protocols**: a dual-stack listener on `[::]` now accepts IPv4 clients; they arrive as IPv4-mapped IPv6 addresses, which were refused with "invalid input parameter". Share replies on such a bearer advertise the IPv4 address too, instead of the mapped form that receivers refuse.
+- **amaru-uplc / amaru-ledger**: the node no longer rejects a transaction when an output carries a Plutus reference script whose program version number does not fit in 64 bits.
+- **amaru-stores**: performance regression due to previous RocksDB tweaks that moved the SST block index into cache; causing the cache shard to overflow and resulting into increased lookup latency.
+- **amaru-uplc**: evaluating Plutus constructors with many fields no longer allocates quadratically or reserves storage for unevaluated fields, preventing large memory spikes on wide or recursive constructors.
+- **amaru-uplc**: repeatedly wrapping or unwrapping Plutus `Data` containers (`constrData`, `listData`, `mapData`, and their `un*` counterparts) now shares underlying list storage instead of copying elements on every call, reducing script evaluation memory usage.
+- **amaru-uplc**: cost accounting for `equalsData`, `serialiseData`, and `unValueData` now walks `Data` trees iteratively and aborts as soon as the remaining budget is exceeded, preventing unbounded CPU work and stack overflows on deeply nested inputs.
+- **amaru-uplc**: quadratic traversal in multi-scalar G1 and G2 multiplications.
+
 ## [v10.11.20261210](https://github.com/pragma-org/amaru/releases/tag/v10.11.20261210)
 
 ### Changed

@@ -282,7 +282,7 @@ impl IntoRoleCall<ToEcho, u32> for EchoDest {
 }
 
 on_receive!(Asking as AskingIn {
-    Ping => { Call<ToEcho, u32> => Answered }
+    Ping => { Call<ToEcho, u32, u32> => Answered }
 });
 on_receive!(Answered as AnsweredIn {});
 

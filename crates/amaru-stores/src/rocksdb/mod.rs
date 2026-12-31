@@ -16,7 +16,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt, fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, OnceLock},
 };
 
 use ::rocksdb::{self, BlockBasedOptions, Cache, OptimisticTransactionDB, Options, SliceTransform, checkpoint};
@@ -40,7 +40,7 @@ use anyhow::anyhow;
 use parking_lot::Mutex;
 use rocksdb::{
     DB, DBAccess, DBIteratorWithThreadMode, DBPinnableSlice, Direction, Env, IteratorMode, ReadOptions, Transaction,
-    WriteBatchWithTransaction,
+    WriteBatchWithTransaction, statistics::StatsLevel,
 };
 
 pub mod ledger;
@@ -164,6 +164,13 @@ pub struct RocksDbConfig {
 // That's fine to crash if we can't even initialize an Env for RocksDB
 static ROCKSDB_SHARED_ENV: LazyLock<Env> = LazyLock::new(|| Env::new().expect("failed to create RocksDB Env"));
 
+static STATISTICS_LEVEL: OnceLock<StatsLevel> = OnceLock::new();
+
+/// Enable counters for all RocksDB databases opened later in this process.
+pub fn enable_statistics() {
+    STATISTICS_LEVEL.get_or_init(|| StatsLevel::ExceptHistogramOrTimers);
+}
+
 impl RocksDbConfig {
     pub fn new(dir: PathBuf) -> Self {
         RocksDbConfig { env: None, dir }
@@ -179,6 +186,11 @@ impl From<&RocksDbConfig> for Options {
         let mut opts = Options::default();
         if let Some(env) = &config.env {
             opts.set_env(env);
+        }
+        if let Some(&level) = STATISTICS_LEVEL.get() {
+            opts.enable_statistics();
+            opts.set_statistics_level(level);
+            opts.set_stats_dump_period_sec(5);
         }
         opts
     }

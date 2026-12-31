@@ -83,8 +83,8 @@ define_role_tag!(pub ToCollector);
 define_role!(CollectorOut, ToCollector, Blocks);
 
 on_receive!(Idle as PipelineIdleIn {
-    Fetch => { Call<ToResponder, RequestRange> => Busy }
-    Close => { Call<ToResponder, ClientDone> | Repeat<SendAny<ToCollector>> | Terminate => Done }
+    Fetch => { Call<ToResponder, RequestRange, Sent> => Busy }
+    Close => { Call<ToResponder, ClientDone, Sent> | Repeat<SendAny<ToCollector>> | Terminate => Done }
 });
 on_receive!(Busy as ClientBusyIn {
     Pull => { Send<ToMux, WantNext>, SetTimeout => Busy }

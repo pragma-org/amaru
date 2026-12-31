@@ -20,7 +20,7 @@ where
     V: Eval<'a>,
 {
     Return(usize, &'a Value<'a, V>),
-    Compute(usize, &'a Env<'a, V>, &'a Term<'a, V>),
+    Compute(usize, Env<'a, V>, &'a Term<'a, V>),
     Done(&'a Value<'a, V>),
 }
 
@@ -28,7 +28,7 @@ impl<'a, V> MachineState<'a, V>
 where
     V: Eval<'a>,
 {
-    pub fn compute(context: usize, env: &'a Env<'a, V>, term: &'a Term<'a, V>) -> Self {
+    pub fn compute(context: usize, env: Env<'a, V>, term: &'a Term<'a, V>) -> Self {
         Self::Compute(context, env, term)
     }
 

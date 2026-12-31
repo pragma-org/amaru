@@ -22,7 +22,7 @@ use std::{
     net::SocketAddr,
 };
 
-use amaru_kernel::Peer;
+use amaru_kernel::{Peer, PeerCandidate};
 pub use amaru_protocols::peer_sharing::SHARE_POLICY_MAX;
 use amaru_pure_stage::Instant;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
@@ -76,7 +76,8 @@ impl PeerPerformance {
         self.share_candidate_pool()
             .into_iter()
             .map(|peer| {
-                let shareable = !self.peers.contains_key(&peer) || self.ok_for_sharing(&peer, now);
+                let key = PeerCandidate::from(peer);
+                let shareable = !self.peers.contains_key(&key) || self.ok_for_sharing(&key, now);
                 ShareCandidate { peer, address: SocketAddr::from(peer), shareable }
             })
             .collect()

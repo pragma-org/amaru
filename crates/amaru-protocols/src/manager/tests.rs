@@ -689,6 +689,97 @@ fn inbound_between_soft_and_hard_answers_briefly_then_closes() {
     assert!(sim.recorder.established().iter().any(|(record, _)| record.conn_id == renewed.1));
 }
 
+/// Regression test for the transient inbound timer storm DoS:
+/// More than `PRIORITY_MAILBOX_SIZE` (10) transient handshakes admitted within
+/// `TRANSIENT_INBOUND_TTL` must not overflow the manager stage's priority mailbox.
+#[test]
+fn eleven_transient_handshakes_within_ttl_do_not_panic() {
+    let soft = 37;
+    let extra = amaru_pure_stage::PRIORITY_MAILBOX_SIZE + 1;
+    assert!(super::inbound_hard_limit(soft) >= soft + extra);
+
+    let mut sim = harness_with(ManagerConfig::default().with_max_inbound(soft));
+    virtual_children(&mut sim);
+    let ids = id_n(soft + extra);
+    let durable: Vec<_> = (0..soft).map(|i| (Peer::for_test(7000 + i as u16), ids[i])).collect();
+    let transient: Vec<_> = (0..extra).map(|i| (Peer::for_test(7100 + i as u16), ids[soft + i])).collect();
+
+    for (peer, conn_id) in &durable {
+        sim.running.enqueue_msg(
+            &sim.manager,
+            [
+                ManagerMessage::Accepted(*peer, *conn_id),
+                handshake(*peer, StageRef::blackhole(), *conn_id, Role::Responder, false),
+            ],
+        );
+        sim.running.run(Run::skip_and_resolve()).assert_idle();
+    }
+    assert_eq!(sim.recorder.established().len(), soft);
+
+    // Admit all transient handshakes before the TTL elapses.
+    let mut overflow = Vec::with_capacity(extra * 2);
+    for (peer, conn_id) in &transient {
+        overflow.push(ManagerMessage::Accepted(*peer, *conn_id));
+    }
+    for (peer, conn_id) in &transient {
+        overflow.push(handshake(*peer, StageRef::blackhole(), *conn_id, Role::Responder, false));
+    }
+    sim.running.enqueue_msg(&sim.manager, overflow);
+
+    let started = sim.running.now();
+    let _ = sim.running.run(Run { time: TimeAdvance::StopAtWakeup, externals: Externals::Resolve });
+    assert_eq!(sim.recorder.established().len(), soft, "transient bearers are not downstream peers");
+
+    // Let the TTL elapse and confirm all transient connections are cleaned up.
+    let horizon = started + super::TRANSIENT_INBOUND_TTL + std::time::Duration::from_millis(1);
+    while sim.running.now() < horizon && sim.running.skip_to_next_wakeup(Some(horizon)) {}
+    sim.running.run(Run::skip_and_resolve()).assert_idle();
+}
+
+/// Regression test for the slot-recycling variant of the transient inbound timer storm DoS:
+/// Closing each transient bearer immediately frees its inbound slot, so repeated transient
+/// handshakes within `TRANSIENT_INBOUND_TTL` must not accumulate stale timers and panic.
+#[test]
+fn recycled_transient_handshakes_within_ttl_do_not_panic() {
+    let soft = 1;
+    let extra = amaru_pure_stage::PRIORITY_MAILBOX_SIZE + 1;
+
+    let mut sim = harness_with(ManagerConfig::default().with_max_inbound(soft));
+    virtual_children(&mut sim);
+    let ids = id_n(soft + extra);
+    let durable = (Peer::for_test(7200), ids[0]);
+
+    sim.running.enqueue_msg(
+        &sim.manager,
+        [
+            ManagerMessage::Accepted(durable.0, durable.1),
+            handshake(durable.0, StageRef::blackhole(), durable.1, Role::Responder, false),
+        ],
+    );
+    sim.running.run(Run::skip_and_resolve()).assert_idle();
+    assert_eq!(sim.recorder.established().len(), soft);
+
+    let started = sim.running.now();
+    for i in 0..extra {
+        let peer = Peer::for_test(7300 + i as u16);
+        let conn_id = ids[soft + i];
+        sim.running.enqueue_msg(
+            &sim.manager,
+            [
+                ManagerMessage::Accepted(peer, conn_id),
+                handshake(peer, StageRef::blackhole(), conn_id, Role::Responder, false),
+                ManagerMessage::ConnectionDied(peer, conn_id, Role::Responder),
+            ],
+        );
+        let _ = sim.running.run(Run { time: TimeAdvance::StopAtWakeup, externals: Externals::Resolve });
+    }
+    assert_eq!(sim.recorder.established().len(), soft, "transient bearers are not downstream peers");
+
+    let horizon = started + super::TRANSIENT_INBOUND_TTL + std::time::Duration::from_millis(1);
+    while sim.running.now() < horizon && sim.running.skip_to_next_wakeup(Some(horizon)) {}
+    sim.running.run(Run::skip_and_resolve()).assert_idle();
+}
+
 fn counts(inbound: u64, outbound: u64, unidirectional: u64, duplex: u64) -> ConnectionManagerMetrics {
     ConnectionManagerMetrics {
         inbound_connections: inbound,

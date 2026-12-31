@@ -1,0 +1,39 @@
+{
+  "title": "drep re-registration with a different deposit",
+  "description": "A DRep registered with a 400 ADA deposit unregistering with a 400 ADA refund and re-registering with a 500 ADA deposit in the same transaction.",
+  "network": "preprod",
+  "era_history": {
+    "$ref": "common/era-history/preprod-conway.json"
+  },
+  "protocol_parameters": {
+    "$ref": "common/protocol-parameters/preprod-conway-v10.json"
+  },
+  "initial_state": {
+    "utxo": [
+      {
+        "input": "825820cefb6ca91bff67e121af3ef36ba05fc44b5300c4afeb7380a2214e45bea45fd300",
+        "output": "a200581d6093c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8011a06422c40"
+      }
+    ],
+    "dreps": [
+      {
+        "credential": "8200581c93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8",
+        "deposit": 400000000,
+        "registered_at": {
+          "transaction": {
+            "slot": 0,
+            "transaction_index": 0
+          },
+          "certificate_index": 0
+        },
+        "valid_until": 1000
+      }
+    ]
+  },
+  "point": {
+    "slot": 0,
+    "transaction_index": 0
+  },
+  "transaction": "84a500d9010281825820cefb6ca91bff67e121af3ef36ba05fc44b5300c4afeb7380a2214e45bea45fd3000181a200581d6093c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8011a00493e00021a00030d4004d901028283118200581c93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd81a17d7840084108200581c93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd81a1dcd6500f60f00a100d90102818258202152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db125840704bff27e01113351d7a1d9e7ea40263cbdcd959ff0e44f2137657782d0f7d0b55c3138c205fd2cc9d0bb66301d5671f430c89ac42de755fde64d8901c9e5b04f5f6",
+  "expected": "Pass"
+}

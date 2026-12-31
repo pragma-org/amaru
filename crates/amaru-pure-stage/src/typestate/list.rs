@@ -164,7 +164,7 @@ impl<R, T> NotRepeat for super::effect::Send<R, T> {}
 impl<R> NotRepeat for SendAny<R> {}
 impl NotRepeat for super::effect::Wait {}
 impl NotRepeat for super::effect::Terminate {}
-impl<R, T> NotRepeat for super::effect::Call<R, T> {}
+impl<R, T, Reply> NotRepeat for super::effect::Call<R, T, Reply> {}
 impl NotRepeat for super::effect::Clock {}
 impl<T> NotRepeat for super::effect::Schedule<T> {}
 impl NotRepeat for super::effect::CancelSchedule {}
@@ -401,7 +401,7 @@ impl<Tail: Prefix<super::effect::Wait>> StripHead<Tail> for super::effect::Wait 
 impl<Tail: Prefix<super::effect::Terminate>> StripHead<Tail> for super::effect::Terminate {
     type Out = Tail::Out;
 }
-impl<R, T, Tail: Prefix<super::effect::Call<R, T>>> StripHead<Tail> for super::effect::Call<R, T> {
+impl<R, T, Reply, Tail: Prefix<super::effect::Call<R, T, Reply>>> StripHead<Tail> for super::effect::Call<R, T, Reply> {
     type Out = Tail::Out;
 }
 impl<Tail: Prefix<super::effect::Clock>> StripHead<Tail> for super::effect::Clock {
@@ -760,19 +760,36 @@ pub struct ThenAst {
 /// One effect in a remainder sequence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EffectAst {
-    Send { role: RoleName, payload: PayloadName },
-    Call { role: RoleName, payload: PayloadName },
-    SendAny { role: RoleName },
+    Send {
+        role: RoleName,
+        payload: PayloadName,
+    },
+    /// `response` is the callee's reply. A wire reply is a receive that does not
+    /// pass through the mailbox.
+    Call {
+        role: RoleName,
+        payload: PayloadName,
+        response: PayloadName,
+    },
+    SendAny {
+        role: RoleName,
+    },
     Repeat(Vec<EffectAst>),
     SetTimeout,
     ClearTimeout,
     Wait,
     Terminate,
     Clock,
-    Schedule { payload: PayloadName },
+    Schedule {
+        payload: PayloadName,
+    },
     CancelSchedule,
-    External { effect: PayloadName },
-    Detach { effect: PayloadName },
+    External {
+        effect: PayloadName,
+    },
+    Detach {
+        effect: PayloadName,
+    },
     AddStage,
 }
 
@@ -882,9 +899,13 @@ impl<R, T> DescribeEffect for super::effect::Send<R, T> {
     }
 }
 
-impl<R, T> DescribeEffect for super::effect::Call<R, T> {
+impl<R, T, Reply> DescribeEffect for super::effect::Call<R, T, Reply> {
     fn describe_effect() -> EffectAst {
-        EffectAst::Call { role: type_last_segment::<R>(), payload: type_last_segment::<T>() }
+        EffectAst::Call {
+            role: type_last_segment::<R>(),
+            payload: type_last_segment::<T>(),
+            response: type_last_segment::<Reply>(),
+        }
     }
 }
 

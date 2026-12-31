@@ -193,6 +193,7 @@ where
         context,
         mem::take(&mut transaction_body.withdrawals).map(|xs| xs.into_iter().collect()),
         network,
+        protocol_parameters.protocol_version,
     )?;
     span.record(PHASE_ONE::FIELD_WITHDRAWALS_MICROS, elapsed_and_reset(&mut meter));
 

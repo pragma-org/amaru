@@ -43,21 +43,14 @@ fn push_relay_candidates(relay: &Relay, set: &mut BTreeSet<PeerCandidate>) {
             push_socket(ipv4.as_ref().map(nullable_ipv4_to_ip), *port, set);
             push_socket(ipv6.as_ref().map(nullable_ipv6_to_ip), *port, set);
         }
-        Relay::SingleHostName(port, dns) => match port {
-            Some(port) => {
-                if let Ok(host) = DnsName::new(dns.as_ref()) {
-                    set.insert(PeerCandidate::host(host, *port));
-                }
-            }
-            None => push_srv(dns.as_ref(), set),
-        },
-        Relay::MultiHostName(dns) => push_srv(dns.as_ref(), set),
+        Relay::SingleHostName(port, dns) => insert_named(dns.as_ref(), *port, set),
+        Relay::MultiHostName(dns) => insert_named(dns.as_ref(), None, set),
     }
 }
 
-fn push_srv(name: &str, set: &mut BTreeSet<PeerCandidate>) {
+fn insert_named(name: &str, port: Option<u16>, set: &mut BTreeSet<PeerCandidate>) {
     if let Ok(name) = DnsName::new(name) {
-        set.insert(PeerCandidate::srv(name));
+        set.insert(PeerCandidate::named(name, port));
     }
 }
 

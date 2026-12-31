@@ -212,6 +212,7 @@ generate-debian-env: ## &dist Generate Debian and RPM environment configuration
 		--override AMARU_NETWORK=mainnet \
 		--override AMARU_PID_EXPORT=/run/amaru/amaru.pid \
 		--override AMARU_LOG_JSON=true \
+		--override AMARU_TUI=false \
 		> .github/debian/amaru.env
 
 cli-assets: clean-dist ## &dist Generate clap-derived man page and shell completions into $(DIST_DIR)

@@ -19,8 +19,8 @@ use std::{
 };
 
 use amaru_kernel::{
-    BlockHeight, Epoch, EraHistory, EraName, Header, IsHeader, ORIGIN_HASH, Peer, Point, Slot, from_cbor_no_leftovers,
-    num::CheckedSub,
+    BlockHeight, Epoch, EraHistory, EraName, Header, HeaderHash, IsHeader, ORIGIN_HASH, Peer, PeerCandidate, Point,
+    Slot, from_cbor_no_leftovers, num::CheckedSub,
 };
 use amaru_observability::{
     CarriedHeader, ChainChoice, ChainSyncProcess, Instrument, TraceContext,
@@ -64,7 +64,9 @@ pub const MAX_HEADER_CLOCK_SKEW: Duration = Duration::from_secs(2);
 /// incoming headers for protocol conformance and Praos rules, stores new headers, and notifies
 /// `downstream` of new tips. Misbehaving peers are reported to `peer_selection` as adversarial.
 /// An intersection miss stops that chainsync session and leaves the peer uninteresting. A
-/// rollback to a point that is not in the store is adversarial: the store holds every header
+/// rollback discards deferred headers after the rollback point and keeps a still-deferred
+/// rollback point and its ancestors. A rollback to a point that is neither in the store nor
+/// still deferred on that connection is adversarial: the store holds every validated header
 /// back to the snapshot it was seeded from, which is older than the longest honest rollback.
 /// Neither path sends a new tip or a fetch.
 ///
@@ -97,6 +99,14 @@ pub const MAX_HEADER_CLOCK_SKEW: Duration = Duration::from_secs(2);
 /// the peer tip, stores the header if new, and notifies `downstream` with [`NewTip`]. If
 /// `RequestNext` was not already sent (e.g. after a height defer is released), it is sent after
 /// success.
+///
+/// # Roll-backward path
+///
+/// A rollback resolves its point from the store, or from a header still deferred on that
+/// connection. Deferred headers after the rollback point are dropped; a still-deferred rollback
+/// point and its ancestors stay queued. The validated tip moves to the rollback point unless
+/// that point is still deferred on this connection. The recheck timer is then updated for
+/// whatever deferred work remains, and `RequestNext` is sent.
 ///
 /// # Deferral
 ///
@@ -558,6 +568,11 @@ impl TrackPeers {
         *highest = tip;
     }
 
+    /// Apply a peer rollback, keeping deferred headers at or before the rollback point.
+    ///
+    /// The rollback point may still be deferred on this connection, in which case it is not yet
+    /// in the store. `current` stays at the last validated header until those kept headers are
+    /// applied. Deferred headers after the rollback point are dropped.
     async fn roll_backward(
         &mut self,
         peer: &Peer,
@@ -566,16 +581,42 @@ impl TrackPeers {
         tip: Point,
         store: &Store<ROLL_BACKWARD_PROCESS>,
     ) -> Result<Point, ConsensusError> {
-        let Some(current_tip) = store.load_point(&current.hash()).await else {
-            return Err(ConsensusError::UnknownPoint(current.hash()));
+        let (current_tip, is_deferred) = match store.load_point(&current.hash()).await {
+            Some(point) => (point, false),
+            None => self
+                .deferred
+                .iter()
+                .find(|d| d.conn_id == conn_id && d.reason.header().hash() == current.hash())
+                .map(|d| (d.reason.header().point(), true))
+                .ok_or(ConsensusError::UnknownPoint(current.hash()))?,
         };
         let Some((current_ref, highest_ref)) = self.upstream.get_mut(&conn_id).and_then(PerPeer::established_mut)
         else {
             return Err(ConsensusError::UnknownPeer(*peer));
         };
-        *current_ref = current_tip;
+        if !is_deferred {
+            *current_ref = current_tip;
+        }
         *highest_ref = tip;
+        self.deferred.retain(|d| d.conn_id != conn_id || deferred_survives_rollback(d.reason.header(), current_tip));
         Ok(current_tip)
+    }
+
+    /// Parent of a rollback point, from the store when the header is stored, otherwise from a
+    /// deferred header still held for this connection.
+    async fn rollback_parent(
+        &self,
+        conn_id: ConnectionId,
+        current_tip: Point,
+        store: &Store<ROLL_BACKWARD_PROCESS>,
+    ) -> Option<HeaderHash> {
+        if let Some(h) = store.load_header(&current_tip.hash()).await {
+            return h.parent_hash();
+        }
+        self.deferred
+            .iter()
+            .find(|d| d.conn_id == conn_id && d.reason.header().hash() == current_tip.hash())
+            .and_then(|d| d.reason.header().parent_hash())
     }
 
     /// Remove all per-connection state for a chainsync session. Idempotent.
@@ -594,7 +635,7 @@ impl TrackPeers {
     /// Drop availability claims when the peer has no remaining sessions (scores kept).
     async fn clear_availability_if_gone(&self, peer: &Peer, eff: &Effects<TrackPeersMsg>) {
         if !self.peer_still_tracked(peer) {
-            eff.external(Performance::clear_peer_availability(*peer)).await;
+            eff.external(Performance::clear_peer_availability(PeerCandidate::from(*peer))).await;
         }
     }
 
@@ -816,7 +857,7 @@ impl TrackPeers {
                 let slot_onset = self.slot_onset(header_tip.slot());
                 let already_stored = true;
                 eff.external(Performance::record_header_announcement(
-                    peer,
+                    PeerCandidate::from(peer),
                     header_tip,
                     header_parent,
                     received_at,
@@ -850,7 +891,7 @@ impl TrackPeers {
                     .external(Performance::open_header_forward(header_tip.hash(), Some(trace_context.clone())))
                     .await;
                 eff.external(Performance::record_header_announcement(
-                    peer,
+                    PeerCandidate::from(peer),
                     header_tip,
                     header_parent,
                     received_at,
@@ -923,7 +964,7 @@ impl TrackPeers {
                     tip_height = u64::from(tip.block_height())
                 );
                 let now = eff.clock().await;
-                eff.external(Performance::record_intersection(peer, current_tip, None, now)).await;
+                eff.external(Performance::record_intersection(PeerCandidate::from(peer), current_tip, None, now)).await;
                 self.upstream.insert(conn_id, PerPeer::Established { peer, current: current_tip, highest: tip });
             }
             IntersectNotFound(tip) => {
@@ -1049,17 +1090,21 @@ impl TrackPeers {
                     let store = Store::new(eff.clone()).with_trace_context(&trace_context);
                     match self.roll_backward(&peer, conn_id, current, tip, &store).await {
                         Ok(current_tip) => {
+                            self.ensure_recheck_armed(&eff).await;
                             eff.send(&handler, chainsync::InitiatorMessage::RequestNext).await;
-                            let parent = store
-                                .load_header(&current_tip.hash())
-                                .await
-                                .and_then(|h| h.parent_hash())
-                                .filter(|p| *p != ORIGIN_HASH);
+                            let parent =
+                                self.rollback_parent(conn_id, current_tip, &store).await.filter(|p| *p != ORIGIN_HASH);
                             let now = eff.clock().await;
-                            eff.external(Performance::record_rollback(peer, current_tip, parent, now)).await;
+                            eff.external(Performance::record_rollback(
+                                PeerCandidate::from(peer),
+                                current_tip,
+                                parent,
+                                now,
+                            ))
+                            .await;
                         }
-                        // A missing hash is included. The store holds every header back to its
-                        // snapshot, so that point is not a chain this node can follow.
+                        // A missing hash is included. The point is neither stored nor still
+                        // deferred on this connection, so it is not a chain this node can follow.
                         Err(error) => {
                             error!(consensus::chainsync::ROLL_BACKWARD_FAILED, peer, error = error.to_string());
                             eff.send(&handler, chainsync::InitiatorMessage::RequestNext).await;
@@ -1127,6 +1172,13 @@ impl TrackPeers {
     }
 }
 
+/// True when a deferred header is the rollback point or an ancestor of it.
+fn deferred_survives_rollback(header: &Header, rollback: Point) -> bool {
+    let height = header.block_height();
+    let rollback_height = rollback.block_height();
+    height < rollback_height || (height == rollback_height && header.hash() == rollback.hash())
+}
+
 pub fn decode_header(raw_header: HeaderContent, peer: &Peer) -> Result<Header, ConsensusError> {
     let span = debug_span!(consensus::header::DECODE, peer);
     let _guard = span.enter();
@@ -1146,7 +1198,7 @@ async fn record_header_rejected<T: amaru_pure_stage::SendData + Sync>(
     hash: Option<amaru_kernel::HeaderHash>,
     error: Option<String>,
 ) {
-    eff.external(Performance::record_header_rejected_with(outcome, peer, hash, error)).await;
+    eff.external(Performance::record_header_rejected_with(outcome, peer.map(PeerCandidate::from), hash, error)).await;
 }
 
 #[cfg(test)]

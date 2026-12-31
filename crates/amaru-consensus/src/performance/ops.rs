@@ -250,12 +250,12 @@ pub(crate) fn dispatch(
 fn dispatch_peer(peers: &mut PeerPerformance, headers: &mut HeaderPerformance, op: PeerOp) {
     match op {
         PeerOp::RecordIntersection { effect } => {
-            peers.record_intersection(effect.peer, effect.current, effect.parent, effect.at);
+            peers.record_intersection(&effect.peer, effect.current, effect.parent, effect.at);
         }
         PeerOp::RecordHeaderAnnouncement { effect, reply } => {
-            peers.record_header_announcement(effect.peer, effect.header, effect.parent, effect.at);
+            peers.record_header_announcement(&effect.peer, effect.header, effect.parent, effect.at);
             let telemetry = headers.apply_header_received(
-                effect.peer,
+                &effect.peer,
                 effect.header,
                 effect.at,
                 effect.slot_start_to_header_micros,
@@ -266,7 +266,7 @@ fn dispatch_peer(peers: &mut PeerPerformance, headers: &mut HeaderPerformance, o
         }
         PeerOp::RecordBlockDelivery { effect, reply } => {
             peers.record_block_delivery(
-                effect.peer,
+                &effect.peer,
                 effect.hash,
                 effect.height,
                 effect.parent,
@@ -275,7 +275,7 @@ fn dispatch_peer(peers: &mut PeerPerformance, headers: &mut HeaderPerformance, o
                 effect.bytes,
             );
             let telemetry = headers.apply_block_downloaded(
-                effect.peer,
+                &effect.peer,
                 &effect.hash,
                 effect.height,
                 effect.slot,
@@ -288,13 +288,13 @@ fn dispatch_peer(peers: &mut PeerPerformance, headers: &mut HeaderPerformance, o
             peers.record_fetch_failure(&effect.peers, effect.at);
         }
         PeerOp::RecordKeepaliveRtt { effect } => {
-            peers.record_keepalive_rtt(effect.peer, effect.rtt, effect.at);
+            peers.record_keepalive_rtt(&effect.peer, effect.rtt, effect.at);
         }
         PeerOp::RecordAdvertisability { effect } => {
-            peers.record_advertisability(effect.peer, effect.advertisable, effect.at);
+            peers.record_advertisability(&effect.peer, effect.advertisable, effect.at);
         }
         PeerOp::RecordConnectionFailure { effect } => {
-            peers.record_connection_failure(effect.peer, effect.at);
+            peers.record_connection_failure(&effect.peer, effect.at);
         }
         PeerOp::ClearPeerAvailability { effect } => {
             peers.clear_availability(&effect.peer);
@@ -361,7 +361,7 @@ fn dispatch_peer(peers: &mut PeerPerformance, headers: &mut HeaderPerformance, o
             let _ = reply.send(result);
         }
         PeerOp::NoteDial { effect } => {
-            peers.note_dial(effect.origin, &effect.candidate, effect.peer, effect.at);
+            peers.note_dial(effect.origin, &effect.candidate, &effect.peer, effect.at);
         }
         PeerOp::SharedContains { effect, reply } => {
             let result = peers.shared_contains(&effect.peer);
@@ -372,20 +372,23 @@ fn dispatch_peer(peers: &mut PeerPerformance, headers: &mut HeaderPerformance, o
             let _ = reply.send(result);
         }
         PeerOp::RecordRollback { effect } => {
-            peers.record_rollback(effect.peer, effect.point, effect.parent, effect.at);
+            peers.record_rollback(&effect.peer, effect.point, effect.parent, effect.at);
         }
         PeerOp::RecordConnectionEstablished { conn, at, reply } => {
             peers.record_connection_established(conn, at);
             let _ = reply.send(());
         }
         PeerOp::RecordConnectionClosed { peer, conn_id, reason, at } => {
-            peers.record_connection_closed(peer, conn_id, reason, at);
+            let peer = PeerCandidate::from(peer);
+            peers.record_connection_closed(&peer, conn_id, reason, at);
         }
         PeerOp::RecordConnectFailed { peer, at } => {
-            peers.record_connect_failed(peer, at);
+            let peer = PeerCandidate::from(peer);
+            peers.record_connect_failed(&peer, at);
         }
         PeerOp::RecordLocalUseApplied { peer, conn_id, local_use, at } => {
-            peers.record_local_use_applied(peer, conn_id, local_use, at);
+            let peer = PeerCandidate::from(peer);
+            peers.record_local_use_applied(&peer, conn_id, local_use, at);
         }
         PeerOp::MayInitiate { reply } => {
             let _ = reply.send(peers.may_initiate());
@@ -394,24 +397,30 @@ fn dispatch_peer(peers: &mut PeerPerformance, headers: &mut HeaderPerformance, o
             let _ = reply.send(peers.remote_use(conn_id));
         }
         PeerOp::RecordRemoteUse { peer, conn_id, protocol, active, at, reply } => {
-            let changed = peers.record_remote_use(peer, conn_id, protocol, active, at);
+            let peer = PeerCandidate::from(peer);
+            let changed = peers.record_remote_use(&peer, conn_id, protocol, active, at);
             let _ = reply.send(changed);
         }
         PeerOp::RecordKeepaliveSample { peer, rtt, at } => {
-            peers.record_keepalive_sample(peer, rtt, at);
+            let peer = PeerCandidate::from(peer);
+            peers.record_keepalive_sample(&peer, rtt, at);
         }
         PeerOp::RecordSharedPeers { from, addrs, at, reply } => {
+            let from = PeerCandidate::from(from);
             let result = peers.record_shared_peers(&from, &addrs, at);
             let _ = reply.send(result);
         }
         PeerOp::RecordShareRequestServed { requester, amount, at } => {
-            peers.record_share_request_served(requester, amount, at);
+            let requester = PeerCandidate::from(requester);
+            peers.record_share_request_served(&requester, amount, at);
         }
         PeerOp::RecordUninteresting { peer, conn_id, at } => {
-            peers.record_uninteresting(peer, conn_id, at);
+            let peer = PeerCandidate::from(peer);
+            peers.record_uninteresting(&peer, conn_id, at);
         }
         PeerOp::RecordIdleClose { peer, at } => {
-            peers.record_idle_close(peer, at);
+            let peer = PeerCandidate::from(peer);
+            peers.record_idle_close(&peer, at);
         }
     }
 }

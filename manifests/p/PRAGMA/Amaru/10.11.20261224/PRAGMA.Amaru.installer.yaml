@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
+
+PackageIdentifier: PRAGMA.Amaru
+PackageVersion: 10.11.20261224
+InstallerType: wix
+ReleaseDate: 2026-12-24
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/pragma-org/amaru/releases/download/v10.11.20261224/amaru-10.11.20261224-windows-x86_64.msi
+    InstallerSha256: DC967D84CCF764BAD4F4781FAF22F223B2F501A9A3C2C2ADBF219B6A81ABCAAF
+ManifestType: installer
+ManifestVersion: 1.12.0

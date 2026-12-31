@@ -51,6 +51,7 @@ criterion = { workspace = true, features = ["html_reports"] }
 itertools.workspace = true
 ouroboros.workspace = true
 pretty_assertions.workspace = true
+proptest.workspace = true
 rayon.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true

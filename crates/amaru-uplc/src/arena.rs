@@ -19,18 +19,26 @@ use bumpalo::Bump;
 
 use crate::constant::Integer;
 
+/// Capacity an arena may keep across resets even when it was created with a smaller one, so that
+/// arenas starting empty do not give their first chunks back after every use.
+const MIN_RETAINED_CAPACITY: usize = 64 * 1024;
+
 pub struct Arena {
     bump: Bump,
+    initial_capacity: usize,
+    retained_capacity: usize,
     integers: AppendOnlyVec<Integer>,
 }
 
 impl Arena {
     pub fn new() -> Self {
-        Self { bump: Bump::new(), integers: AppendOnlyVec::new() }
+        Self::with_capacity(0)
     }
 
-    pub fn from_bump(bump: Bump) -> Self {
-        Self { bump, integers: AppendOnlyVec::new() }
+    pub fn with_capacity(initial_capacity: usize) -> Self {
+        let bump = Bump::with_capacity(initial_capacity);
+        let retained_capacity = bump.allocated_bytes().max(MIN_RETAINED_CAPACITY);
+        Self { bump, initial_capacity, retained_capacity, integers: AppendOnlyVec::new() }
     }
 
     pub fn alloc<T>(&self, value: T) -> &mut T {
@@ -65,10 +73,18 @@ impl Arena {
         unsafe { self.bump.iter_allocated_chunks_raw().map(|(_, length)| length).sum() }
     }
 
+    /// Deallocate everything in the arena.
+    ///
+    /// An arena that grew beyond the allowed capacity returns that memory
+    /// to the global allocator and goes back to its initial capacity.
+    /// Otherwise its memory is kept for reuse.
     pub fn reset(&mut self) {
-        // Drop all allocated integers
         self.integers = AppendOnlyVec::new();
-        self.bump.reset();
+        if self.bump.allocated_bytes() > self.retained_capacity {
+            self.bump = Bump::with_capacity(self.initial_capacity);
+        } else {
+            self.bump.reset();
+        }
     }
 }
 

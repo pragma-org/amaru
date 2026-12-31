@@ -14,8 +14,9 @@
 
 //! Phantom tags that appear in a remainder list. No runtime data; [`Effect::fmt`]
 //! is for diagnostics. [`Repeat<E>`] is Kleene star (use does not consume it).
-//! [`SendAny<R>`] is “any mailbox payload to role `R`.” [`Call<R, T>`] is a
-//! request/response to role `R`. [`Clock`], [`External`], [`Detach`],
+//! [`SendAny<R>`] is “any mailbox payload to role `R`.” [`Call<R, T, Reply>`] is a
+//! request/response to role `R`; `Reply` arrives as the call result, not as mailbox mail.
+//! [`Clock`], [`External`], [`Detach`],
 //! [`Schedule`], and [`CancelSchedule`] are selected by [`Session`](super::Session)
 //! the same way as [`Wait`] / [`SetTimeout`].
 
@@ -156,14 +157,16 @@ impl<T> Effect for Receive<T> {
     }
 }
 
-/// Call role `R` with payload `T` and wait for the reply (or timeout).
+/// Call role `R` with payload `T` and wait for `Reply` (or timeout).
 ///
-/// `R` wraps a [`StageRef`](crate::StageRef). The reply type is
-/// [`IntoRoleCall::Reply`](super::IntoRoleCall).
-pub struct Call<R, T>(PhantomData<(R, T)>);
-impl<R, T> Effect for Call<R, T> {
+/// `R` wraps a [`StageRef`](crate::StageRef). `Reply` is the callee's answer
+/// ([`IntoRoleCall::Reply`](super::IntoRoleCall::Reply)). It is a receive that
+/// does not arrive through the mailbox. A mux send's reply is the `Sent` ack;
+/// a reply that is itself a protocol message is a network receive.
+pub struct Call<R, T, Reply>(PhantomData<(R, T, Reply)>);
+impl<R, T, Reply> Effect for Call<R, T, Reply> {
     fn fmt(f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Call<{}, {}>", type_name::<R>(), type_name::<T>())
+        write!(f, "Call<{}, {}, {}>", type_name::<R>(), type_name::<T>(), type_name::<Reply>())
     }
 }
 

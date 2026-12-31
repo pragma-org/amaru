@@ -119,10 +119,11 @@ impl PeerPerformance {
                 idle_closes.push(*peer);
             }
         }
+        let connect_failures = self.last_connect_failure.iter().map(|(peer, at)| (*peer, *at)).collect();
         Some(PeerView {
             generation: self.generation,
             connections,
-            connect_failures: self.last_connect_failure.clone(),
+            connect_failures,
             closes,
             uninteresting,
             idle_closes,

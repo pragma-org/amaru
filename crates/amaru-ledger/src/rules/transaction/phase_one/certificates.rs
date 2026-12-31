@@ -124,13 +124,11 @@ pub(crate) fn when_invalid<C>(
     if let Some(certificates) = certificates {
         let mut pools = BTreeSet::new();
         let mut accounts = BTreeMap::new();
-        let mut dreps = BTreeMap::new();
 
         let mut delta: i64 = 0;
         for (certificate_index, certificate) in certificates.into_iter().enumerate() {
             require_witnesses_one(context, &certificate, certificate_index);
-            delta +=
-                count_lovelace_one(context, protocol_parameters, &mut pools, &mut accounts, &mut dreps, certificate);
+            delta += count_lovelace_one(context, protocol_parameters, &mut pools, &mut accounts, certificate);
         }
 
         if delta > 0 {
@@ -450,7 +448,6 @@ fn count_lovelace_one<C>(
     protocol_parameters: &ProtocolParameters,
     local_pools_slice: &mut BTreeSet<PoolId>,
     local_accounts_slice: &mut BTreeMap<Credential, Lovelace>,
-    local_dreps_slice: &mut BTreeMap<Credential, Lovelace>,
     certificate: Certificate,
 ) -> i64
 where
@@ -503,22 +500,9 @@ where
             -deposit
         }
 
-        RegDRepCert(credential, ..) => {
-            let deposit = protocol_parameters.drep_deposit;
-            local_dreps_slice.insert(credential, deposit);
-            deposit as i64
-        }
+        RegDRepCert(..) => protocol_parameters.drep_deposit as i64,
 
-        UnRegDRepCert(credential, ..) => {
-            // TODO: Have tests covering local stte changes in certificate accounting
-            //
-            // See note above.
-            let deposit = local_dreps_slice
-                .remove(&credential)
-                .or_else(|| DRepsSlice::lookup(context, &credential).map(|registration| registration.deposit))
-                .unwrap_or_default() as i64;
-            -deposit
-        }
+        UnRegDRepCert(_, refund) => -(refund as i64),
 
         PoolRetirement(..)
         | StakeDelegation(..)

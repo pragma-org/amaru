@@ -54,6 +54,10 @@ pub enum InvalidBlockDetails {
         supplied: u64,
         actual: u64,
     },
+    BodySizeTooBig {
+        supplied: u64,
+        max: u64,
+    },
     TooManyExUnits {
         provided: ExUnits,
         max: ExUnits,
@@ -98,6 +102,9 @@ impl Display for InvalidBlockDetails {
         match self {
             InvalidBlockDetails::BlockSizeMismatch { supplied, actual } => {
                 write!(f, "Block size mismatch: supplied {}, actual {}", supplied, actual)
+            }
+            InvalidBlockDetails::BodySizeTooBig { supplied, max } => {
+                write!(f, "Block body size too big: supplied {supplied}, max {max}")
             }
             InvalidBlockDetails::TooManyExUnits { provided, max } => {
                 write!(f, "Too many ExUnits: provided {}, max {}", display_ex_units(provided), display_ex_units(max))
@@ -222,7 +229,7 @@ where
 
     with_block_context(header_size::block_header_size_valid(block.header_len(), protocol_params))?;
 
-    with_block_context(body_size::block_body_size_valid(block))?;
+    with_block_context(body_size::block_body_size_valid(block, protocol_params))?;
 
     // NOTE: No protocol major version in block header
     //

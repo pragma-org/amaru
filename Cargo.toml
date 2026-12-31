@@ -84,7 +84,6 @@ proc-macro2 = "1.0.107"
 proptest = { version = "1.11.0", default-features = false, features = ["std"] }
 quote = "1.0.47"
 rand = "0.9.2"
-rand_distr = "0.5.1"
 ratatui = "0.29.0"
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
 ripemd = "0.2.0"
@@ -204,6 +203,7 @@ debug = true
 lto = true
 codegen-units = 1
 
+# Use `cargo build-profiling` to also enable jemalloc statistics for Amaru.
 [profile.profiling]
 inherits = "release"
 debug = true
