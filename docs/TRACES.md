@@ -161,21 +161,6 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 </details>
 
-## target: `amaru::bootstrap::fetch`
-
-| name | kind | levels | public | description | required fields | optional fields |
-| --- | --- | --- | --- | --- | --- | --- |
-| `rollback` | `event` | info | public | Received a rollback while fetching bootstrap headers | point, tip |  |
-
-<details><summary>event: `rollback`</summary>
-
-| field | type | required |
-| --- | --- | --- |
-| `point` | `string` | ✓ |
-| `tip` | `array` | ✓ |
-
-</details>
-
 ## target: `amaru::bootstrap::governance_activity`
 
 | name | kind | levels | public | description | required fields | optional fields |
@@ -201,32 +186,6 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | field | type | required |
 | --- | --- | --- |
 | `header` | `string` | ✓ |
-
-</details>
-
-## target: `amaru::bootstrap::headers`
-
-| name | kind | levels | public | description | required fields | optional fields |
-| --- | --- | --- | --- | --- | --- | --- |
-| `fetch` | `event` | info | public | Fetch bootstrap headers from a peer | requested_point, intersection, headers_per_point |  |
-| `next_failed` | `event` | error | public | The chain-sync client failed while requesting or awaiting the next header. Operation ∈ {request_next, await_next}. | operation, error |  |
-
-<details><summary>event: `fetch`</summary>
-
-| field | type | required |
-| --- | --- | --- |
-| `requested_point` | `string` | ✓ |
-| `intersection` | `string` | ✓ |
-| `headers_per_point` | `integer` | ✓ |
-
-</details>
-
-<details><summary>event: `next_failed`</summary>
-
-| field | type | required |
-| --- | --- | --- |
-| `operation` | `string` | ✓ |
-| `error` | `string` | ✓ |
 
 </details>
 
@@ -269,21 +228,6 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | field | type | required |
 | --- | --- | --- |
 | `point` | `array` | ✓ |
-
-</details>
-
-## target: `amaru::bootstrap::peer`
-
-| name | kind | levels | public | description | required fields | optional fields |
-| --- | --- | --- | --- | --- | --- | --- |
-| `failed_to_connect` | `event` | error | public | Failed to connect to a peer while bootstrapping | peer, reason |  |
-
-<details><summary>event: `failed_to_connect`</summary>
-
-| field | type | required |
-| --- | --- | --- |
-| `peer` | `string` | ✓ |
-| `reason` | `string` | ✓ |
 
 </details>
 
@@ -583,7 +527,6 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | `children` | `event` | info | public | Walk forward from a point and show its children. | db_chain, network, start |  |
 | `clear_invalid` | `event` | info | public | Clear the validation status for selected blocks. | blocks, db_chain, network |  |
 | `dump` | `event` | info | public | Dump selected chain database tables. | db_chain, network |  |
-| `fetch` | `event` | info | public | Fetch chain headers from a peer. | headers, network, parent, peer |  |
 | `migrate` | `event` | info | public | Migrate the chain database to the current format. | db_chain, network |  |
 | `migration_not_needed` | `event` | info | public | The chain database is already at the current version |  |  |
 | `moving_best_chain` | `event` | warn | public | The best chain hash is being moved back before removing points |  |  |
@@ -649,17 +592,6 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | --- | --- | --- |
 | `db_chain` | `string` | ✓ |
 | `network` | `string` | ✓ |
-
-</details>
-
-<details><summary>event: `fetch`</summary>
-
-| field | type | required |
-| --- | --- | --- |
-| `headers` | `string` | ✓ |
-| `network` | `string` | ✓ |
-| `parent` | `string` | ✓ |
-| `peer` | `string` | ✓ |
 
 </details>
 
@@ -1237,7 +1169,6 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | `fallback_to_origin` | `event` | warn | public | No valid candidate remains; the best chain falls back to origin |  |  |
 | `fetch_next` | `span` |  | public | Some blocks have been fetched for the current chain, decide what to do next | point, header_hash |  |
 | `find_best_candidate_failed` | `event` | error | public | Failed to select a new best candidate after an invalidation | error |  |
-| `find_intersection` | `span` |  | public | Find chain intersection point with peer | peer, intersection_slot |  |
 | `forks_removed` | `event` | warn | public | Chain forks were removed because they depend on an invalid block | removed |  |
 | `header_not_found` | `event` | warn, error | public | A header needed for chain selection could not be loaded from the store. Role ∈ {tip, best_candidate, best_candidate_parent, parent, validation_target}. | role, header_hash | tip |
 | `resume_fetch` | `event` | debug | public | Where block fetching resumes from, once per request. Outcome ∈ {resume_from_best_tip, already_at_best_tip, no_best_tip}; only \`resume_from_best_tip\` sends a tip downstream and carries its \`parent\`. | outcome, point, best_tip | parent |
@@ -1279,15 +1210,6 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | field | type | required |
 | --- | --- | --- |
 | `error` | `string` | ✓ |
-
-</details>
-
-<details><summary>span: `find_intersection`</summary>
-
-| field | type | required |
-| --- | --- | --- |
-| `peer` | `string` | ✓ |
-| `intersection_slot` | `integer` | ✓ |
 
 </details>
 

@@ -123,7 +123,6 @@ dependencies = [
  "hex",
  "http-body-util",
  "minicbor",
- "pallas-network",
  "reqwest",
  "serde_json",
  "tar",
@@ -198,7 +197,6 @@ dependencies = [
  "bitflags 2.13.2",
  "blst",
  "bumpalo",
- "byteorder",
  "bytes",
  "cc",
  "clap",
@@ -256,7 +254,6 @@ dependencies = [
  "quote",
  "rand 0.10.3",
  "rand 0.9.5",
- "rand_chacha 0.3.1",
  "rand_chacha 0.9.0",
  "rand_core 0.6.4",
  "regex",
@@ -2143,12 +2140,6 @@ dependencies = [
  "generic-array",
  "subtle",
 ]
-
-[[package]]
-name = "cryptoxide"
-version = "0.4.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "382ce8820a5bb815055d3553a610e8cb542b2d767bbacea99038afda96cd760d"
 
 [[package]]
 name = "ctor"
@@ -4506,52 +4497,6 @@ checksum = "30d5b2194ed13191c1999ae0704b7839fb18384fa22e49b57eeaa97d79ce40da"
 dependencies = [
  "libc",
  "winapi",
-]
-
-[[package]]
-name = "pallas-codec"
-version = "0.34.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a73eb2a9b424239230a45e66f61a60b123e1cf50ca6da9bd1049e17b2b579ca"
-dependencies = [
- "hex",
- "minicbor",
- "serde",
- "thiserror 1.0.69",
-]
-
-[[package]]
-name = "pallas-crypto"
-version = "0.34.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f4c3dfc9286db9f1e54f35b2d8e7924dfdb17f480139ed2c113db6759578e48"
-dependencies = [
- "cryptoxide",
- "hex",
- "pallas-codec",
- "rand_core 0.6.4",
- "serde",
- "thiserror 1.0.69",
- "zeroize",
-]
-
-[[package]]
-name = "pallas-network"
-version = "0.34.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a3d8dfd8fd88bd2ce4a9404460eea3f1aab527cc135546f2d2e90204ec0fe147"
-dependencies = [
- "byteorder",
- "hex",
- "itertools 0.13.0",
- "pallas-codec",
- "pallas-crypto",
- "rand 0.8.8",
- "serde",
- "socket2 0.5.10",
- "thiserror 1.0.69",
- "tokio",
- "tracing",
 ]
 
 [[package]]

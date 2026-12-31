@@ -1,0 +1,5 @@
+kind: Removed
+body: Removed `amaru dev chain fetch`, which downloaded block headers from a peer.
+time: 2026-12-31T15:04:40.924433+01:00
+custom:
+    Area: amaru

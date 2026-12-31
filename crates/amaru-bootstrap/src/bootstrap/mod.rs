@@ -27,14 +27,10 @@ use amaru_kernel::{
     utils::string::display_collection,
 };
 use amaru_ledger::store::{EpochTransitionProgress, ReadStore, Store, TransactionalContext};
-use amaru_observability::{Instrument, debug_span, error, info};
+use amaru_observability::info;
 use amaru_ouroboros::{BaseReadChainStore, ChainStore, Nonces, OpcertSequenceNumbers, WriteChainStore};
 use amaru_stores::rocksdb::{ReadOnlyRocksDB, RocksDB, RocksDbConfig, consensus::RocksDBStore};
 use anyhow::anyhow;
-use pallas_network::{
-    facades::PeerClient,
-    miniprotocols::{Point as PallasPoint, chainsync::NextResponse},
-};
 use tar::Archive;
 use tokio::{
     fs as async_fs,
@@ -121,7 +117,6 @@ pub(crate) fn checkpoint(cancellation: &BootstrapCancellation) -> Result<(), Boo
     if cancellation.is_cancelled() { Err(BootstrapError::Cancelled) } else { Ok(()) }
 }
 
-pub const BOOTSTRAP_HEADERS_PER_POINT: usize = 2;
 const PACKAGED_BLOCKS_FILE_NAME: &str = "bootstrap.blocks.json";
 const SNAPSHOT_STATE_FILE_NAME: &str = "state";
 const SNAPSHOT_UTXO_FILE_NAME: &str = "tables/tvar";
@@ -265,101 +260,6 @@ fn select_bootstrap_snapshots(
             }
         }
     }
-}
-
-pub async fn fetch_headers_from_points(
-    peer_address: &str,
-    network: NetworkName,
-    points: &[NetworkPoint],
-    headers_per_point: usize,
-) -> anyhow::Result<Vec<Vec<u8>>> {
-    if points.is_empty() || headers_per_point == 0 {
-        return Ok(Vec::new());
-    }
-
-    let mut headers = Vec::with_capacity(points.len().saturating_mul(headers_per_point));
-    for point in points {
-        headers.extend(fetch_headers_from_point(peer_address, network, *point, headers_per_point).await?);
-    }
-
-    Ok(headers)
-}
-
-async fn fetch_headers_from_point(
-    peer_address: &str,
-    network: NetworkName,
-    point: NetworkPoint,
-    headers_per_point: usize,
-) -> anyhow::Result<Vec<Vec<u8>>> {
-    let peer_client =
-        PeerClient::connect(peer_address, network.to_network_magic().as_u64()).await.inspect_err(|err| {
-            error!(bootstrap::peer::FAILED_TO_CONNECT, peer = peer_address, reason = err.to_string());
-        })?;
-    let mut client = peer_client.chainsync;
-    let wire_point = match point {
-        NetworkPoint::Origin => PallasPoint::Origin,
-        NetworkPoint::Specific(slot, hash) => PallasPoint::Specific(slot.as_u64(), hash.to_vec()),
-    };
-    let (intersection, _) = client
-        .find_intersect(vec![wire_point])
-        .instrument(
-            debug_span!(
-                consensus::chain::FIND_INTERSECTION,
-                peer = peer_address,
-                intersection_slot = point.slot_or_default()
-            )
-            .into(),
-        )
-        .await?;
-    let intersection =
-        from_pallas_point(&intersection.ok_or_else(|| anyhow!("No intersection found for points: [{point:?}]"))?)?;
-
-    info!(bootstrap::headers::FETCH, requested_point = point, intersection, headers_per_point);
-
-    let mut headers = Vec::with_capacity(headers_per_point);
-    while headers.len() < headers_per_point {
-        let (operation, next) = if client.has_agency() {
-            ("request_next", client.request_next().await)
-        } else {
-            match timeout(Duration::from_secs(1), client.recv_while_must_reply()).await {
-                Ok(next) => ("await_next", next),
-                Err(_) => continue,
-            }
-        };
-        let next = next.inspect_err(|error| {
-            error!(bootstrap::headers::NEXT_FAILED, operation, error = error.to_string());
-        })?;
-
-        match next {
-            NextResponse::RollForward(content, tip) => {
-                let block_header: Header =
-                    from_cbor(&content.cbor).ok_or_else(|| anyhow!("failed to decode fetched block header"))?;
-                let slot = u64::from(block_header.slot());
-                headers.push(content.cbor);
-
-                if headers.len() >= headers_per_point || slot == tip.0.slot_or_default() {
-                    break;
-                }
-            }
-            NextResponse::RollBackward(point, tip) => {
-                let point = from_pallas_point(&point)?;
-                let tip = from_pallas_point(&tip.0)?.with_height(tip.1.into());
-                info!(bootstrap::fetch::ROLLBACK, point, tip);
-            }
-            NextResponse::Await => continue,
-        }
-    }
-
-    Ok(headers)
-}
-
-fn from_pallas_point(point: &PallasPoint) -> anyhow::Result<NetworkPoint> {
-    Ok(match point {
-        PallasPoint::Origin => NetworkPoint::Origin,
-        PallasPoint::Specific(slot, hash) => {
-            NetworkPoint::Specific((*slot).into(), HeaderHash::try_from(hash.as_slice())?)
-        }
-    })
 }
 
 async fn download_snapshots(

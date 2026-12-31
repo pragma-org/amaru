@@ -20,7 +20,6 @@ pub(crate) mod best_chain;
 pub(crate) mod children;
 pub(crate) mod clear_invalid;
 pub(crate) mod dump;
-pub(crate) mod fetch;
 pub(crate) mod migrate;
 pub(crate) mod prune;
 pub(crate) mod remove;
@@ -49,9 +48,6 @@ pub(crate) enum ChainCommand {
     ///  - Best chain anchor, tip and length
     Dump(dump::Args),
 
-    /// Fetch specified chain headers.
-    Fetch(fetch::Args),
-
     /// Migrate the chain database to the current version.
     ///
     /// This command is only relevant when one upgrades Amaru to a newer version that
@@ -73,7 +69,6 @@ impl ChainCommand {
             Self::Children(args) => children::runnable(args),
             Self::ClearInvalid(args) => clear_invalid::runnable(args),
             Self::Dump(args) => dump::runnable(args),
-            Self::Fetch(args) => fetch::runnable(args),
             Self::Migrate(args) => migrate::runnable(args),
             Self::Prune(args) => prune::runnable(args),
             Self::Remove(args) => remove::runnable(args),

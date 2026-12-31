@@ -103,8 +103,6 @@
 //!
 //! - **[`validate_publishable_snapshot_archive`]** — check an archive before
 //!   upload (`amaru snapshot create` / `publish`).
-//! - **[`fetch_headers_from_points`]** — pull headers from a live peer
-//!   (`amaru dev chain fetch`).
 //! - **Authenticated upload** — [`S3Client`] with credentials for
 //!   `amaru snapshot publish` / reindex; cold-start download uses
 //!   [`AnonymousS3Client`] only.
@@ -130,8 +128,8 @@ pub use aws::{
     S3Client, S3Config,
 };
 pub use bootstrap::{
-    BOOTSTRAP_HEADERS_PER_POINT, BootstrapCancellation, BootstrapError, BootstrapReport, bootstrap, bootstrap_epochs,
-    bootstrap_with_observer, fetch_headers_from_points, validate_publishable_snapshot_archive,
+    BootstrapCancellation, BootstrapError, BootstrapReport, bootstrap, bootstrap_epochs, bootstrap_with_observer,
+    validate_publishable_snapshot_archive,
 };
 pub use progress::{BootstrapObserver, BootstrapProgress, BootstrapStage};
 

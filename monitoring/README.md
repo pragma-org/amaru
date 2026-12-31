@@ -63,8 +63,8 @@ It is also possible to filter events by severity: `error`, `warn`, `info`, `debu
 
 ### By span
 
-A `span` name can be used as a filter too. The name in brackets matches the current span. Events and spans created inside that span are included, including those with a different target (e.g. `pallas` events could match).
-For example `amaru[find_intersection]=trace` enables the `find_intersection` span and everything recorded while it is entered.
+A span name in brackets matches the current span. The filter includes events and spans created inside it, even when they have a different target.
+For example, `amaru[select_from_tip]=trace` enables the `select_from_tip` span and everything recorded while it is entered.
 
 ### Block propagation
 
@@ -135,8 +135,8 @@ The Docker volumes retain all three signals across restarts. To stop the stack, 
 ### Span Format
 
 Each span consists of:
-- **target**: The module hierarchy (e.g., `consensus::chain_sync`)
-- **name**: The lowercase span identifier (e.g., `find_intersection`)
+- **target**: The module hierarchy (e.g., `amaru::consensus::chain`)
+- **name**: The lowercase span identifier (e.g., `select_from_tip`)
 - **level**: The trace level (e.g., `TRACE`, `DEBUG`, `INFO`)
 - **required_fields**: Fields that must be present in the span
 - **optional_fields**: Fields that may optionally be present in the span
@@ -146,7 +146,7 @@ Each span consists of:
 You can filter by span name using square brackets:
 
 ```bash
-AMARU_TRACE="[find_intersection]=trace"
+AMARU_TRACE="[select_from_tip]=trace"
 ```
 
 For a comprehensive list of all available spans, see [TRACES.md](../docs/TRACES.md).

@@ -219,7 +219,7 @@ fn dev_chain_help_shows_subcommands() -> anyhow::Result<()> {
     let help = amaru_help(&["dev", "chain"])?;
     assert!(help.contains("dump"), "dev chain help should show 'dump'");
     assert!(help.contains("clear-invalid"), "dev chain help should show 'clear-invalid'");
-    assert!(help.contains("fetch"), "dev chain help should show 'fetch'");
+    assert!(!help.contains("fetch"), "dev chain help should NOT show removed 'fetch'");
     assert!(help.contains("migrate"), "dev chain help should show 'migrate'");
     assert!(help.contains("remove"), "dev chain help should show 'remove'");
     Ok(())

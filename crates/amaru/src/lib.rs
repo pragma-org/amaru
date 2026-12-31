@@ -257,7 +257,6 @@ pub mod env_vars {
     pub const DIST: &str = "AMARU_DIST";
     pub const EPOCH: &str = "AMARU_EPOCH";
     pub const ERA_HISTORY: &str = "AMARU_ERA_HISTORY";
-    pub const HEADERS: &str = "AMARU_HEADERS";
     pub const MITHRIL_MAX_BLOCKS: &str = "AMARU_MITHRIL_MAX_BLOCKS";
     pub const MITHRIL_SNAPSHOTS: &str = "AMARU_MITHRIL_SNAPSHOTS";
     pub const MITHRIL_UNTIL_SLOT: &str = "AMARU_MITHRIL_UNTIL_SLOT";
@@ -265,7 +264,6 @@ pub mod env_vars {
     pub const OPERATOR_CERT: &str = "AMARU_OPERATOR_CERT";
     pub const OPERATOR_KES: &str = "AMARU_OPERATOR_KES";
     pub const OPERATOR_VRF: &str = "AMARU_OPERATOR_VRF";
-    pub const PARENT: &str = "AMARU_PARENT";
     pub const PEER: &str = "AMARU_PEER";
     pub const PEERS_EPHEMERAL_OUTBOUND_PORT: &str = "AMARU_PEERS_EPHEMERAL_OUTBOUND_PORT";
     pub const PEERS_LISTEN_ON: &str = "AMARU_PEERS_LISTEN_ON";

@@ -36,7 +36,6 @@ const LEGACY_ENVIRONMENT_VARIABLES: &[(&str, &str)] = &[
     ("AMARU_DIST_DIR", amaru::env_vars::DIST),
     ("AMARU_DOWNSTREAM_PEERS", amaru::env_vars::PEERS_MAX_DOWNSTREAM),
     ("AMARU_DUMP_TRACE_BUFFER", amaru::env_vars::TRACE_BUFFER_DUMP),
-    ("AMARU_HEADERS_DIR", amaru::env_vars::HEADERS),
     ("AMARU_INGEST_MAXIMUM_BLOCKS", amaru::env_vars::MITHRIL_MAX_BLOCKS),
     ("AMARU_INGEST_UNTIL_SLOT", amaru::env_vars::MITHRIL_UNTIL_SLOT),
     ("AMARU_KES_SIGNING_KEY_FILE", amaru::env_vars::OPERATOR_KES),
