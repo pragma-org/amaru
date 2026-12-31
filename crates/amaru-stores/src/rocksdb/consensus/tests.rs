@@ -24,7 +24,7 @@ use amaru_kernel::{
     BlockHeight, EraHistory, EraName, Hash, Header, HeaderContent, HeaderHash, HeaderParams, IsHeader, NetworkPoint,
     NonEmptyVec, Nonce, ORIGIN_HASH, Point, PoolId, RawBlock, Slot, any_headers_chain,
     cardano::{
-        network_block::{EncodedTestBlock, make_encoded_chain},
+        network_block::{EncodedTestBlock, NetworkBlock, make_encoded_chain},
         raw_block::hash_header,
     },
     make_header, make_header_with_op_cert_seq,
@@ -73,6 +73,8 @@ fn rocksdb_chain_store_can_get_block_it_puts() {
         let block = encoded(&make_header(1, 0, None));
 
         db.store_block(&block.header.hash(), &block.raw).unwrap();
+        let decoded = db.load_decoded_block(&block.header.hash()).unwrap().unwrap();
+        assert_eq!(decoded.header_hash(), block.header.hash());
         let block2 = db.load_block(&block.header.hash()).unwrap();
         assert_eq!(Some(block.raw), block2);
     })
@@ -109,6 +111,7 @@ fn rocksdb_chain_store_returns_not_found_for_nonexistent_block() {
         let result = db.load_block(&nonexistent_hash).unwrap();
 
         assert_eq!(result, None);
+        assert!(db.load_decoded_block(&nonexistent_hash).unwrap().is_none());
     });
 }
 
@@ -134,6 +137,7 @@ fn block_reads_reject_corruption_but_diagnostic_scans_return_stored_bytes() {
         let other_hash = make_header(2, 1, None).hash();
         store.store_block(&other_hash, &block.raw).unwrap();
         assert!(catch_unwind(AssertUnwindSafe(|| store.load_block(&other_hash))).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| store.load_decoded_block(&other_hash))).is_err());
         assert!(catch_unwind(AssertUnwindSafe(|| store.snapshot().load_block(&other_hash))).is_err());
         assert_eq!(store.load_blocks().collect::<Vec<_>>(), [(other_hash, block.raw.clone())]);
 
@@ -142,7 +146,26 @@ fn block_reads_reject_corruption_but_diagnostic_scans_return_stored_bytes() {
         let raw = RawBlock::from(bytes.as_slice());
         store.store_block(&block.header.hash(), &raw).unwrap();
         assert!(catch_unwind(AssertUnwindSafe(|| store.load_block(&block.header.hash()))).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| store.load_decoded_block(&block.header.hash()))).is_err());
     })
+}
+
+#[test]
+fn ledger_reads_check_archive_bodies_even_when_raw_reads_only_check_the_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = initialise_test_rw_store(dir.path());
+    let block = encoded(&make_header(1, 0, None));
+    let hash = block.header.hash();
+    store.store_historical_blocks(&[archive_entry(&block)]).unwrap();
+    let mut decoded = store.load_decoded_block(&hash).unwrap().unwrap();
+    assert_eq!(decoded.header_hash(), hash);
+
+    decoded.invalid_transactions.insert(0);
+    let raw = NetworkBlock::new(&EraHistory::default(), &decoded).unwrap().raw_block();
+    assert_ne!(raw.decode().unwrap().body_hash(), block.header.body().block_body_hash);
+    store.store_block(&hash, &raw).unwrap();
+    assert_eq!(store.load_block(&hash).unwrap(), Some(raw));
+    assert!(matches!(store.load_decoded_block(&hash), Err(StoreError::ReadError { .. })));
 }
 
 #[test]
@@ -766,6 +789,11 @@ fn chainsync_traverses_byron_blocks_and_the_live_chain() {
     assert_eq!(range(boundary, tip.header.point()), points);
     assert_eq!(range(boundary, regular), [boundary, regular]);
     assert!(range(regular, boundary).is_empty());
+
+    drop(store);
+    let store = RocksDBStore::open(&RocksDbConfig::new(init_dir(dir.path()))).unwrap();
+    store.remove_block(&boundary.hash()).unwrap();
+    assert!(matches!(store.next_best_chain_header(&Point::Origin), Err(StoreError::ReadError { .. })));
 }
 
 #[test]

@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use amaru_kernel::{Header, HeaderContent, HeaderHash, NetworkPoint, Point, PoolId, RawBlock};
+use amaru_kernel::{Block, Header, HeaderContent, HeaderHash, NetworkPoint, Point, PoolId, RawBlock};
 use parking_lot::Mutex;
 
 use crate::{
@@ -157,6 +157,10 @@ impl BaseReadChainStore for OverridingChainStore {
 }
 
 impl ReadChainStore for OverridingChainStore {
+    fn load_decoded_block(&self, hash: &HeaderHash) -> Result<Option<Block>, StoreError> {
+        self.inner.load_decoded_block(hash)
+    }
+
     fn snapshot(&self) -> Box<dyn BaseReadChainStore + '_> {
         Box::new(OverridingChainStoreSnapshot { parent: self, inner: self.inner.snapshot() })
     }

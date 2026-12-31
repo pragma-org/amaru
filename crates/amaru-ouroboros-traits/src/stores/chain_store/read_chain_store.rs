@@ -15,8 +15,8 @@
 use std::{cmp::Reverse, collections::VecDeque, iter::successors, sync::Arc};
 
 use amaru_kernel::{
-    BlockHeight, EraName, Header, HeaderContent, HeaderHash, IsHeader, NetworkPoint, NonEmptyVec, ORIGIN_HASH, Point,
-    PoolId, RawBlock,
+    Block, BlockHeight, EraName, Header, HeaderContent, HeaderHash, IsHeader, NetworkPoint, NonEmptyVec, ORIGIN_HASH,
+    Point, PoolId, RawBlock,
 };
 
 use crate::{
@@ -31,6 +31,9 @@ pub trait ReadChainStore: BaseReadChainStore {
     /// Return a consistent point-in-time view of the ChainStore which can be used to safely iterate
     /// over chain data.
     fn snapshot(&self) -> Box<dyn BaseReadChainStore + '_>;
+
+    /// Decode a block for the ledger, checking both header and body hashes even for archive-only blocks.
+    fn load_decoded_block(&self, hash: &HeaderHash) -> Result<Option<Block>, StoreError>;
 
     /// Return the next header in the imported history or best chain using a single snapshot.
     fn next_best_chain_header(&self, pointer: &Point) -> Result<NextBestChainHeader, StoreError> {
@@ -634,6 +637,10 @@ impl<T: BaseReadChainStore + ?Sized> BaseReadChainStore for Arc<T> {
 }
 
 impl<T: ReadChainStore + ?Sized> ReadChainStore for Arc<T> {
+    fn load_decoded_block(&self, hash: &HeaderHash) -> Result<Option<Block>, StoreError> {
+        self.as_ref().load_decoded_block(hash)
+    }
+
     fn snapshot(&self) -> Box<dyn BaseReadChainStore + '_> {
         self.as_ref().snapshot()
     }

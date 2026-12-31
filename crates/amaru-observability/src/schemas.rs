@@ -1892,6 +1892,7 @@ define_schemas! {
                     levels: info
                     required db_chain: String
                     required db_ledger: String
+                    required historical_blocks: bool
                     required network: %amaru_kernel::NetworkName
                     optional epoch: amaru_kernel::Epoch
                 }

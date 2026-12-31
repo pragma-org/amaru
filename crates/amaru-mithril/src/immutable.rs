@@ -88,26 +88,36 @@ pub(crate) struct IndexedBlock {
     bytes: Vec<u8>,
 }
 
+struct ImmutableHeader<'a> {
+    cbor: &'a [u8],
+    byron_tag: Option<u8>,
+    hash: HeaderHash,
+}
+
 impl IndexedBlock {
+    fn header(&self) -> ImmutableResult<ImmutableHeader<'_>> {
+        let (tag, cbor) = extract_block_tag_and_header(&self.bytes)?;
+        let era = EraName::from_header_variant(tag.saturating_sub(1)).context("unsupported historical block era")?;
+        let byron_tag = (era == EraName::Byron).then_some(tag);
+        Ok(ImmutableHeader { cbor, byron_tag, hash: hash_header(cbor, byron_tag) })
+    }
+
     fn verified_point(
         &self,
         chunk_size: ImmutableChunkSize,
         previous: Option<HeaderHash>,
     ) -> ImmutableResult<NetworkPoint> {
-        let (tag, header) = extract_block_tag_and_header(&self.bytes)?;
-        let era = EraName::from_header_variant(tag.saturating_sub(1)).context("unsupported historical block era")?;
-        let byron_tag = (era == EraName::Byron).then_some(tag);
+        let ImmutableHeader { cbor, byron_tag, hash: actual_hash } = self.header()?;
         let SecondaryEntry { hash, slot_or_epoch, .. } = self.index;
-        let actual_hash = hash_header(header, byron_tag);
         ensure!(actual_hash == hash, "historical header hash mismatch: indexed {hash}, actual {actual_hash}");
 
         let chunk = self.chunk;
-        let boundary = tag == BYRON_EBB_TAG;
+        let boundary = byron_tag == Some(BYRON_EBB_TAG);
         let slot = if boundary { chunk_size.first_slot(slot_or_epoch)? } else { slot_or_epoch.into() };
         ensure!(chunk_size.chunk_for_slot(slot) == chunk, "indexed slot {slot} does not belong to chunk {chunk}");
 
-        let mut decoder = cbor::Decoder::new(header);
-        let parent: Option<HeaderHash> = if era == EraName::Byron {
+        let mut decoder = cbor::Decoder::new(cbor);
+        let parent: Option<HeaderHash> = if byron_tag.is_some() {
             decoder.array()?;
             decoder.u32()?; // Protocol magic.
             let parent = decoder.decode()?;
@@ -180,11 +190,11 @@ pub fn iter_immutable_blocks(
     immutable_dir: &Path,
 ) -> io::Result<impl Iterator<Item = ImmutableResult<ImmutableBlock>> + use<>> {
     Ok(immutable_raw_blocks_iter(immutable_dir, 0)?.map(|block| {
-        let IndexedBlock { chunk, index, bytes } = block?;
-        let header_cbor = extract_block_header_cbor(&bytes)
-            .with_context(|| format!("failed to decode immutable block in chunk {chunk} at offset {}", index.offset))?
-            .to_vec();
-        Ok(ImmutableBlock { hash: hash_header(&header_cbor, None), header_cbor, raw_block: bytes })
+        let block = block?;
+        let header = block.header().with_context(|| {
+            format!("failed to decode immutable block in chunk {} at offset {}", block.chunk, block.index.offset)
+        })?;
+        Ok(ImmutableBlock { hash: header.hash, header_cbor: header.cbor.to_vec(), raw_block: block.bytes })
     }))
 }
 
@@ -418,18 +428,20 @@ fn parse_block_point(input: &[u8]) -> Result<Point, cbor::decode::Error> {
 pub(crate) mod tests {
     use std::{fs, mem::size_of, path::Path};
 
-    use amaru_kernel::{Hasher, NetworkName, Point, cbor};
+    use amaru_kernel::{EraName, Hasher, HeaderHash, NetworkName, Point, cbor, to_cbor};
     use tempfile::TempDir;
 
     use super::{
-        SECONDARY_ENTRY_SIZE, first_missing_immutable_chunk, immutable_file_path, iter_immutable_blocks,
-        last_immutable_point, read_blocks_after_point, validate_immutable_resume_point, validated_download_boundary,
+        ImmutableChunkSize, SECONDARY_ENTRY_SIZE, SECONDARY_HASH_OFFSET, SECONDARY_SLOT_OFFSET,
+        first_missing_immutable_chunk, immutable_file_path, iter_immutable_blocks, last_immutable_point,
+        read_blocks_after_point, read_chunk, validate_immutable_resume_point, validated_download_boundary,
+        verify_indexed_blocks,
     };
 
     fn block(slot: u64) -> (Point, Vec<u8>) {
         let mut encoder = cbor::Encoder::new(Vec::new());
         encoder.array(2).unwrap();
-        encoder.u8(1).unwrap();
+        encoder.u8(EraName::Shelley as u8).unwrap();
         encoder.array(1).unwrap();
         let header_start = encoder.writer().len();
         encoder.array(1).unwrap();
@@ -463,6 +475,30 @@ pub(crate) mod tests {
         write_chunk(dir.path(), 2, &[blocks[2].1.clone(), blocks[3].1.clone()]);
         write_chunk(dir.path(), 3, &[blocks[4].1.clone()]);
         (dir, blocks)
+    }
+
+    #[test]
+    fn both_readers_hash_byron_headers_with_the_block_tag() {
+        let dir = TempDir::new().unwrap();
+        let boundary = (2_u8, None::<HeaderHash>, (), (0_u8, [0_u8]));
+        let boundary_hash = Hasher::<256>::hash(&to_cbor(&(0_u8, boundary)));
+        let regular = (2_u8, boundary_hash, (), ((0_u8, 0_u8), (), [1_u8], ()));
+        let regular_hash = Hasher::<256>::hash(&to_cbor(&(1_u8, regular)));
+        let expected = [boundary_hash, regular_hash];
+        write_chunk(dir.path(), 0, &[to_cbor(&(0_u8, (boundary,))), to_cbor(&(1_u8, (regular,)))]);
+        let path = immutable_file_path(dir.path(), 0, "secondary");
+        let mut secondary = fs::read(&path).unwrap();
+        let (entries, _) = secondary.as_chunks_mut::<SECONDARY_ENTRY_SIZE>();
+        for (entry, hash) in entries.iter_mut().zip(expected) {
+            entry[SECONDARY_HASH_OFFSET..SECONDARY_SLOT_OFFSET].copy_from_slice(hash.as_ref());
+        }
+        fs::write(path, secondary).unwrap();
+
+        let blocks = iter_immutable_blocks(dir.path()).unwrap();
+        assert_eq!(blocks.map(|block| block.unwrap().hash).collect::<Vec<_>>(), expected);
+        let chunk_size = ImmutableChunkSize::for_network(NetworkName::Preprod).unwrap();
+        let verified = verify_indexed_blocks(read_chunk(dir.path(), 0).unwrap(), chunk_size);
+        assert_eq!(verified.map(|block| block.unwrap().0.hash()).collect::<Vec<_>>(), expected);
     }
 
     #[test]

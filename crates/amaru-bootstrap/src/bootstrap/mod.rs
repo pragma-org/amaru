@@ -15,8 +15,9 @@
 use std::{
     collections::BTreeSet,
     fs,
-    io::{self, Read},
+    io::{self, IsTerminal, Read},
     path::{Component, Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -27,10 +28,11 @@ use amaru_kernel::{
     utils::string::display_collection,
 };
 use amaru_ledger::store::{EpochTransitionProgress, ReadStore, Store, TransactionalContext};
+use amaru_mithril::{HistoricalSnapshot, MithrilDownloadError};
 use amaru_observability::{Instrument, debug_span, error, info};
-use amaru_ouroboros::{BaseReadChainStore, ChainStore, Nonces, OpcertSequenceNumbers, WriteChainStore};
+use amaru_ouroboros::{BaseReadChainStore, ChainStore, Nonces, OpcertSequenceNumbers, StoreError, WriteChainStore};
 use amaru_stores::rocksdb::{ReadOnlyRocksDB, RocksDB, RocksDbConfig, consensus::RocksDBStore};
-use anyhow::{Context, anyhow, ensure};
+use anyhow::{Context, anyhow};
 use pallas_network::{
     facades::PeerClient,
     miniprotocols::{Point as PallasPoint, chainsync::NextResponse},
@@ -106,6 +108,21 @@ pub enum BootstrapError {
     )]
     SnapshotSelectionLatestEpoch { latest_epoch: Epoch, required_epochs: [Epoch; 3], available_epochs: Vec<Epoch> },
 
+    #[error(transparent)]
+    Store(#[from] StoreError),
+
+    #[error(transparent)]
+    Mithril(#[from] MithrilDownloadError),
+
+    #[error("requested epoch {requested} conflicts with bootstrap epoch {original}")]
+    ConflictingEpoch { requested: Epoch, original: Epoch },
+
+    #[error("cannot resume historical import at {point}: {reason}")]
+    InvalidHistory { point: NetworkPoint, reason: &'static str },
+
+    #[error("historical archive does not contain {0}")]
+    MissingArchivePoint(NetworkPoint),
+
     #[error("bootstrap operation failed: {0}")]
     Operation(#[from] anyhow::Error),
 }
@@ -117,7 +134,7 @@ pub struct BootstrapReport {
     pub point: NetworkPoint,
 }
 
-/// Choose whether to prepare the chain database for a historical import.
+/// Choose whether to import historical blocks before bootstrap completes.
 pub struct BootstrapChain {
     pub path: PathBuf,
     pub with_history: bool,
@@ -541,7 +558,6 @@ pub async fn bootstrap(
     s3_config: S3Config,
     cancellation: BootstrapCancellation,
 ) -> Result<BootstrapReport, BootstrapError> {
-    let observer = DefaultBootstrapObserver::new();
     bootstrap_with_observer(
         network,
         global_parameters,
@@ -551,7 +567,7 @@ pub async fn bootstrap(
         target_epoch,
         s3_config,
         cancellation,
-        &observer,
+        Arc::new(DefaultBootstrapObserver::new(io::stderr().is_terminal())),
     )
     .await
 }
@@ -572,7 +588,7 @@ pub async fn bootstrap_with_observer(
     target_epoch: Option<Epoch>,
     s3_config: S3Config,
     cancellation: BootstrapCancellation,
-    observer: &dyn BootstrapObserver,
+    observer: Arc<dyn BootstrapObserver>,
 ) -> Result<BootstrapReport, BootstrapError> {
     let BootstrapChain { path: chain_dir, with_history } = chain_dir.into();
     let cancel_on_drop = cancellation.clone().drop_guard();
@@ -594,7 +610,7 @@ pub async fn bootstrap_with_observer(
 
         checkpoint(&cancellation)?;
         observer.on_progress(BootstrapProgress::StageChanged { stage: BootstrapStage::DownloadingSnapshots });
-        download_snapshots(&selected_snapshots, &snapshots_dir, &s3, &cancellation, observer).await?;
+        download_snapshots(&selected_snapshots, &snapshots_dir, &s3, &cancellation, observer.as_ref()).await?;
         checkpoint(&cancellation)?;
 
         observer.on_progress(BootstrapProgress::StageChanged { stage: BootstrapStage::ImportingSnapshots });
@@ -614,7 +630,7 @@ pub async fn bootstrap_with_observer(
         }
 
         observer.on_progress(BootstrapProgress::StageChanged { stage: BootstrapStage::InitializingChainStore });
-        let chain_db = RocksDBStore::create(RocksDbConfig::new(chain_dir)).map_err(anyhow::Error::from)?;
+        let chain_db = RocksDBStore::create(RocksDbConfig::new(chain_dir))?;
         let mut blocks = Vec::with_capacity(2);
         let mut epoch = first_snapshot.epoch;
         // Both packaged tips need nonces before their headers can be stored as validated.
@@ -625,19 +641,24 @@ pub async fn bootstrap_with_observer(
             store_chain_state(&chain_db, chain_state)?;
             blocks.push(load_packaged_block_from_snapshot(&path, &snapshot.point)?);
         }
-        if with_history && let Some((header, _)) = blocks.last() {
-            chain_db.prepare_historical_import(header).map_err(anyhow::Error::from)?;
+        let (tip, _) = blocks.last().context("missing packaged bootstrap tip")?;
+        if with_history {
+            chain_db.prepare_historical_import(tip)?;
         }
-        for (header, block) in blocks {
+        for (header, block) in &blocks {
             let hash = header.hash();
             info!(bootstrap::header::IMPORT, header = hash);
             let nonces = chain_db.get_nonces(&hash).ok_or_else(|| {
                 anyhow!("bootstrap packaged header {hash} is missing nonces; refuse to store incomplete tip")
             })?;
-            chain_db.store_validated_header(&header, &nonces).map_err(anyhow::Error::from)?;
-            chain_db.store_block(&hash, &block).map_err(anyhow::Error::from)?;
+            chain_db.store_validated_header(header, &nonces)?;
+            chain_db.store_block(&hash, block)?;
+        }
+        if with_history {
+            import_history(network, chain_db, tip.point(), &cancellation, observer.clone()).await?;
         }
         checkpoint(&cancellation)?;
+        let report = BootstrapReport { epoch, point: tip.point().into() };
 
         info!(
             bootstrap::COMPLETE,
@@ -645,7 +666,6 @@ pub async fn bootstrap_with_observer(
             epoch,
             point = third_snapshot.point.clone(),
         );
-        let report = BootstrapReport { epoch, point: parse_snapshot_point(&third_snapshot.point)? };
         observer.on_progress(BootstrapProgress::Completed { epoch, point: report.point });
         Ok(report)
     }
@@ -654,32 +674,105 @@ pub async fn bootstrap_with_observer(
     result
 }
 
+/// Complete an interrupted historical import using the original bootstrap point.
+pub async fn resume_history(
+    network: NetworkName,
+    chain_dir: PathBuf,
+    ledger_dir: PathBuf,
+    target_epoch: Option<Epoch>,
+    cancellation: BootstrapCancellation,
+    observer: Arc<dyn BootstrapObserver>,
+) -> Result<(), BootstrapError> {
+    let (store, through) =
+        tokio::task::spawn_blocking(move || open_history_store(network, chain_dir, ledger_dir, target_epoch))
+            .await
+            .map_err(anyhow::Error::from)??;
+    import_history(network, store, through, &cancellation, observer).await
+}
+
+async fn import_history(
+    network: NetworkName,
+    store: RocksDBStore,
+    through: Point,
+    cancellation: &BootstrapCancellation,
+    observer: Arc<dyn BootstrapObserver>,
+) -> Result<(), BootstrapError> {
+    let from = store.historical_import_progress()?.unwrap_or_default();
+    if from == through.to_network_point() {
+        return Ok(());
+    }
+    let snapshot = tokio::select! {
+        biased;
+        () = cancellation.cancelled() => return Err(BootstrapError::Cancelled),
+        snapshot = HistoricalSnapshot::fetch_from(network, from, through) => snapshot?,
+    };
+    let total_chunks = snapshot.chunk_count();
+    let report = move |downloaded_chunks, completed| {
+        observer.on_progress(BootstrapProgress::HistoricalBlocks { downloaded_chunks, total_chunks, completed });
+    };
+    report(0, false);
+    let progress = report.clone();
+    let token = cancellation.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let mut downloaded = 0;
+        let blocks = snapshot.into_blocks_with_progress(
+            || {
+                downloaded += 1;
+                progress(downloaded, false);
+            },
+            || token.is_cancelled(),
+        )?;
+        import_historical_blocks(&store, blocks, through, |_, _| {}).map(|()| downloaded)
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    checkpoint(cancellation)?;
+    report(result?, true);
+    Ok(())
+}
+
 /// Open a store for an initial import or a retry through its original bootstrap point.
-pub fn open_history_store(chain_dir: PathBuf, ledger_dir: PathBuf) -> anyhow::Result<(RocksDBStore, Point)> {
-    let store = RocksDBStore::open(&RocksDbConfig::new(chain_dir)).context("open bootstrapped chain database")?;
+pub fn open_history_store(
+    network: NetworkName,
+    chain_dir: PathBuf,
+    ledger_dir: PathBuf,
+    target_epoch: Option<Epoch>,
+) -> Result<(RocksDBStore, Point), BootstrapError> {
+    let store = RocksDBStore::open(&RocksDbConfig::new(chain_dir))?;
     let ledger = ReadOnlyRocksDB::new(&RocksDbConfig::new(ledger_dir)).context("open bootstrapped ledger database")?;
     let ledger_tip = ledger.tip().context("read the ledger tip")?;
     let progress = store.historical_import_progress()?;
+    let invalid = |reason| BootstrapError::InvalidHistory { point: ledger_tip.into(), reason };
     let target = if let Some(first) = store.next_best_chain(&Point::Origin) {
-        ensure!(progress.is_some(), "no historical import to resume");
-        ensure!(
-            ledger_tip != Point::Origin && store.is_on_best_chain(ledger_tip.into()),
-            "inconsistent ledger tip {ledger_tip}"
-        );
+        if progress.is_none() {
+            return Err(invalid("no historical import to resume"));
+        }
+        if ledger_tip == Point::Origin || !store.is_on_best_chain(ledger_tip.into()) {
+            return Err(invalid("inconsistent ledger tip"));
+        }
         first
     } else {
-        ensure!(
-            store.get_anchor_point() == Point::Origin && store.get_best_chain_tip() == Point::Origin,
-            "cannot determine the original bootstrap point"
-        );
+        if store.get_anchor_point() != Point::Origin || store.get_best_chain_tip() != Point::Origin {
+            return Err(invalid("cannot determine the original bootstrap point"));
+        }
         ledger_tip
     };
     let header = store
         .load_header(&target.hash())
         .filter(|header| header.slot() == target.slot())
-        .with_context(|| format!("the chain database is missing the bootstrap header at {target}"))?;
+        .ok_or(BootstrapError::InvalidHistory { point: target.into(), reason: "missing bootstrap header" })?;
     let through = header.point();
-    ensure!(store.has_block(&through.hash())?, "the chain database is missing the bootstrap block at {through}");
+    if !store.has_block(&through.hash())? {
+        return Err(BootstrapError::InvalidHistory { point: through.into(), reason: "missing bootstrap block" });
+    }
+    if let Some(requested) = target_epoch {
+        let history = network.as_era_history().with_context(|| format!("no era history for {network}"))?;
+        let snapshot = history.slot_to_epoch(through.slot(), ledger_tip.slot()).map_err(anyhow::Error::from)?;
+        let original = snapshot.checked_add(Epoch::ONE).context("bootstrap epoch overflow")?;
+        if requested != original {
+            return Err(BootstrapError::ConflictingEpoch { requested, original });
+        }
+    }
     if progress.is_none() {
         store.prepare_historical_import(&header)?;
     }
@@ -692,10 +785,10 @@ pub fn open_history_store(chain_dir: PathBuf, ledger_dir: PathBuf) -> anyhow::Re
 /// After each batch commits, `on_block` receives the newly imported blocks in archive order.
 pub fn import_historical_blocks(
     store: &RocksDBStore,
-    blocks: impl IntoIterator<Item = anyhow::Result<(NetworkPoint, Vec<u8>)>>,
+    blocks: impl IntoIterator<Item = Result<(NetworkPoint, Vec<u8>), MithrilDownloadError>>,
     through: Point,
     mut on_block: impl FnMut(HeaderHash, &RawBlock),
-) -> anyhow::Result<()> {
+) -> Result<(), BootstrapError> {
     const BATCH_BYTES: usize = 8 * 1024 * 1024;
 
     let resume = store.historical_import_progress()?.unwrap_or_default();
@@ -710,10 +803,19 @@ pub fn import_historical_blocks(
         if parent.is_none()
             && let NetworkPoint::Specific(slot, hash) = resume
         {
-            ensure!(point.slot_or_default() <= slot, "historical tip {resume} was not found in the archive");
+            if point.slot_or_default() > slot {
+                return Err(BootstrapError::MissingArchivePoint(resume));
+            }
             if point == resume {
-                let stored = store.load_block(&hash)?.with_context(|| format!("missing historical block {resume}"))?;
-                ensure!(stored.as_ref() == bytes.as_slice(), "historical block {resume} differs from the archive");
+                let stored = store
+                    .load_block(&hash)?
+                    .ok_or(BootstrapError::InvalidHistory { point, reason: "missing historical block" })?;
+                if stored.as_ref() != bytes.as_slice() {
+                    return Err(BootstrapError::InvalidHistory {
+                        point,
+                        reason: "stored block differs from the archive",
+                    });
+                }
                 parent = Some(hash);
             }
             continue;
@@ -732,7 +834,7 @@ pub fn import_historical_blocks(
             return Ok(());
         }
     }
-    anyhow::bail!("bootstrap point {through} was not found in the historical archive")
+    Err(BootstrapError::MissingArchivePoint(through.into()))
 }
 
 fn load_packaged_block_from_snapshot(snapshot_path: &Path, expected_point: &str) -> anyhow::Result<(Header, RawBlock)> {

@@ -18,11 +18,11 @@ use std::{
 };
 
 use amaru_kernel::{
-    Header, HeaderContent, HeaderHash, IsHeader, NetworkPoint, ORIGIN_HASH, Point, PoolId, RawBlock, Slot,
+    Block, Header, HeaderContent, HeaderHash, IsHeader, NetworkPoint, ORIGIN_HASH, Point, PoolId, RawBlock, Slot,
 };
 
 use crate::{
-    DiagnosticChainStore, FullChainStore, Nonces, OpcertSequenceNumbers, StoreError, block_addressed_by,
+    DiagnosticChainStore, FullChainStore, Nonces, OpcertSequenceNumbers, StoreError, decode_block_addressed_by,
     header_addressed_by,
     stores::chain_store::{BaseReadChainStore, ReadChainStore, WriteChainStore},
 };
@@ -42,6 +42,11 @@ impl Default for InMemoryChainStore {
 impl InMemoryChainStore {
     pub fn new() -> InMemoryChainStore {
         InMemoryChainStore { inner: Arc::new(Mutex::new(InMemoryChainStoreInner::new())) }
+    }
+
+    #[expect(clippy::unwrap_used)]
+    fn stored_block(&self, hash: &HeaderHash) -> Option<RawBlock> {
+        self.inner.lock().unwrap().blocks.get(hash).cloned()
     }
 }
 
@@ -99,9 +104,14 @@ impl InMemoryChainStoreInner {
     }
 }
 
-#[expect(clippy::panic)]
 fn checked_stored_block(block: RawBlock, hash: &HeaderHash) -> RawBlock {
-    block_addressed_by(block, hash).unwrap_or_else(|error| panic!("chain-store integrity failure: {error}"))
+    checked_decoded_block(&block, hash);
+    block
+}
+
+#[expect(clippy::panic)]
+fn checked_decoded_block(block: &RawBlock, hash: &HeaderHash) -> Block {
+    decode_block_addressed_by(block, hash).unwrap_or_else(|error| panic!("chain-store integrity failure: {error}"))
 }
 
 impl BaseReadChainStore for InMemoryChainStore {
@@ -137,10 +147,8 @@ impl BaseReadChainStore for InMemoryChainStore {
         inner.nonces.get(header).cloned()
     }
 
-    #[expect(clippy::unwrap_used)]
     fn load_block(&self, hash: &HeaderHash) -> Result<Option<RawBlock>, StoreError> {
-        let block = self.inner.lock().unwrap().blocks.get(hash).cloned();
-        Ok(block.map(|block| checked_stored_block(block, hash)))
+        Ok(self.stored_block(hash).map(|block| checked_stored_block(block, hash)))
     }
 
     #[expect(clippy::unwrap_used)]
@@ -200,6 +208,10 @@ impl BaseReadChainStore for InMemoryChainStore {
 }
 
 impl ReadChainStore for InMemoryChainStore {
+    fn load_decoded_block(&self, hash: &HeaderHash) -> Result<Option<Block>, StoreError> {
+        Ok(self.stored_block(hash).map(|block| checked_decoded_block(&block, hash)))
+    }
+
     #[expect(clippy::unwrap_used)]
     fn snapshot(&self) -> Box<dyn BaseReadChainStore + '_> {
         let inner = self.inner.lock().unwrap();

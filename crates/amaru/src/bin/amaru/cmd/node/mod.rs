@@ -64,10 +64,10 @@ impl NodeCommand {
         }
     }
 
-    pub(crate) fn into_runnable(self) -> Runnable {
+    pub(crate) fn into_runnable(self, color_enabled: bool) -> Runnable {
         match self {
             Self::Run(args) => run::runnable(args),
-            Self::Bootstrap(args) => bootstrap::runnable(args),
+            Self::Bootstrap(args) => bootstrap::runnable(args, color_enabled),
             Self::Rollback(args) => rollback::runnable(args),
             Self::Rm(args) => rm::runnable(args),
         }

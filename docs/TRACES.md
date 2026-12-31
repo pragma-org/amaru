@@ -821,7 +821,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 | name | kind | levels | public | description | required fields | optional fields |
 | --- | --- | --- | --- | --- | --- | --- |
-| `bootstrap` | `event` | info | public | Bootstrap a node from published snapshots | db_chain, db_ledger, network | epoch |
+| `bootstrap` | `event` | info | public | Bootstrap a node from published snapshots | db_chain, db_ledger, historical_blocks, network | epoch |
 | `rm` | `event` | info | public | Remove ledger and chain database from disk | db_chain, db_ledger, network |  |
 | `rollback` | `event` | info | public | Roll the node databases back after a failure | db_chain, db_ledger, mode, network | anchor, best_chain, epoch, ledger_tip |
 | `run` | `span` |  | public | The effective configuration a node run starts with | db_chain, db_chain_automatic_migration, db_ledger, db_ledger_max_extra_snapshots, mempool_max_bytes, network, peer, peers_listen_on, peers_max_downstream, peers_max_upstream, peers_mix, peers_removal_cooldown_ms, peers_snapshot, peers_snapshot_relays, pid_export, submit_api_listen_on, trace_buffer, trace_buffer_dump, tui_log_retention, tui_off, tx_submission_fetch_batch_bytes, tx_submission_inflight_timeout_ms, tx_submission_insert_timeout_ms, tx_submission_max_window | era_history, global_parameters |
@@ -833,6 +833,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 | --- | --- | --- |
 | `db_chain` | `string` | ✓ |
 | `db_ledger` | `string` | ✓ |
+| `historical_blocks` | `boolean` | ✓ |
 | `network` | `string` | ✓ |
 | `epoch` | `integer` |  |
 

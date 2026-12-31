@@ -161,7 +161,7 @@ where
             if let Some((point, _)) = points.find(|(_, previous)| *previous == parent) {
                 return self.read_historical_header(point).map(Some);
             }
-            if index == 1 && parent.is_some() {
+            if parent.is_none() || index == 1 {
                 return Err(StoreError::ReadError { error: format!("missing historical successor of {pointer}") });
             }
         }
@@ -171,10 +171,7 @@ where
     #[expect(clippy::panic)]
     fn load_block(&self, hash: &HeaderHash) -> Result<Option<RawBlock>, StoreError> {
         let Some(bytes) = self.pinned_block(hash)? else { return Ok(None) };
-        // The bootstrap block has both archive metadata and a consensus header.
-        if self.read_block_metadata(hash)?.is_some()
-            && self.db.get_pinned(&[&HEADER_PREFIX[..], &hash[..]].concat(), ReadOptions::default())?.is_none()
-        {
+        if self.is_archive_only(hash)? {
             historical_header_addressed_by(&bytes, hash)?;
             return Ok(Some(bytes.as_ref().into()));
         }
@@ -303,8 +300,14 @@ impl<T: DbOps + Send + Sync> RocksDBStore<T> {
         Ok(points.into_iter().flatten())
     }
 
-    fn pinned_block(&self, hash: &HeaderHash) -> Result<Option<DBPinnableSlice<'_>>, StoreError> {
+    pub(super) fn pinned_block(&self, hash: &HeaderHash) -> Result<Option<DBPinnableSlice<'_>>, StoreError> {
         self.db.get_pinned(&[&BLOCK_PREFIX[..], &hash[..]].concat(), ReadOptions::default())
+    }
+
+    pub(super) fn is_archive_only(&self, hash: &HeaderHash) -> Result<bool, StoreError> {
+        // The bootstrap block has both archive metadata and a consensus header.
+        Ok(self.read_block_metadata(hash)?.is_some()
+            && self.db.get_pinned(&[&HEADER_PREFIX[..], &hash[..]].concat(), ReadOptions::default())?.is_none())
     }
 
     /// Copy only the header out of the pinned block value, and read each block at most once.

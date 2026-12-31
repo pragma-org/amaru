@@ -97,6 +97,12 @@ pub struct MithrilDownloadReport {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum MithrilDownloadError {
+    #[error("Mithril download cancelled")]
+    Cancelled,
+    #[error("historical tip {from} conflicts with bootstrap point {through}")]
+    InvalidRange { from: NetworkPoint, through: Point },
+    #[error("bootstrap point {0} was not found in the Mithril snapshot")]
+    MissingBootstrapPoint(Point),
     #[error("no applicable Mithril snapshot is available")]
     Unavailable {
         #[source]
@@ -677,17 +683,20 @@ pub struct HistoricalSnapshot {
 
 impl HistoricalSnapshot {
     /// Fetch and authenticate the digest manifest once for the block import.
-    pub async fn fetch(network: NetworkName, through: Point) -> anyhow::Result<Self> {
+    pub async fn fetch(network: NetworkName, through: Point) -> Result<Self, MithrilDownloadError> {
         Self::fetch_from(network, NetworkPoint::Origin, through).await
     }
 
     /// Begin the verified stream at the start of the chunk containing the last committed block.
-    pub async fn fetch_from(network: NetworkName, from: NetworkPoint, through: Point) -> anyhow::Result<Self> {
+    pub async fn fetch_from(
+        network: NetworkName,
+        from: NetworkPoint,
+        through: Point,
+    ) -> Result<Self, MithrilDownloadError> {
         let chunk_size = ImmutableChunkSize::for_network(network)?;
-        ensure!(
-            from == NetworkPoint::Origin || from.slot_or_default() < through.slot_or_default(),
-            "historical tip {from} conflicts with bootstrap point {through}"
-        );
+        if from != NetworkPoint::Origin && from.slot_or_default() >= through.slot_or_default() {
+            return Err(MithrilDownloadError::InvalidRange { from, through });
+        }
         let first_chunk = chunk_size.chunk_for_slot(from.slot_or_default());
         let through_chunk = chunk_size.chunk_for_slot(through.slot_or_default());
         let client = build_client(network, None).await?;
@@ -697,11 +706,13 @@ impl HistoricalSnapshot {
         let digests = verify_snapshot_digests(&database_client, &certificate, &snapshot).await?.digests;
         // The signed Merkle root commits to the digest values in filename order.
         // Require the canonical filenames so each position identifies exactly one file.
-        ensure!(
-            digests.len() as u64 == snapshot_through.saturating_add(1).saturating_mul(3)
-                && (0..=snapshot_through).flat_map(immutable_trio_names).all(|name| digests.contains_key(&name)),
-            "Mithril digest manifest does not cover the canonical immutable file range"
-        );
+        if digests.len() as u64 != snapshot_through.saturating_add(1).saturating_mul(3)
+            || (0..=snapshot_through).flat_map(immutable_trio_names).any(|name| !digests.contains_key(&name))
+        {
+            return Err(MithrilDownloadError::Validation {
+                source: anyhow!("Mithril digest manifest does not cover the canonical immutable file range"),
+            });
+        }
         let locations = snapshot
             .immutables
             .locations
@@ -715,7 +726,11 @@ impl HistoricalSnapshot {
             })
             .sorted()
             .collect_vec();
-        ensure!(!locations.is_empty(), "Mithril snapshot has no Zstandard immutable download locations");
+        if locations.is_empty() {
+            return Err(MithrilDownloadError::Unavailable {
+                source: anyhow!("Mithril snapshot has no Zstandard immutable download locations"),
+            });
+        }
         Ok(Self { chunk_size, first_chunk, through, locations, digests })
     }
 
@@ -731,29 +746,43 @@ impl HistoricalSnapshot {
     pub fn into_blocks_with_progress(
         self,
         mut on_chunk_downloaded: impl FnMut(),
-    ) -> anyhow::Result<impl Iterator<Item = anyhow::Result<(NetworkPoint, Vec<u8>)>>> {
-        let http = HttpClient::builder().build()?;
+        is_cancelled: impl Fn() -> bool + Copy,
+    ) -> Result<impl Iterator<Item = Result<(NetworkPoint, Vec<u8>), MithrilDownloadError>>, MithrilDownloadError> {
+        let http = HttpClient::builder().build().context("create Mithril HTTP client")?;
+        let archive_error = |source: anyhow::Error| {
+            source
+                .downcast::<MithrilDownloadError>()
+                .unwrap_or_else(|source| MithrilDownloadError::Validation { source })
+        };
         let chunk_size = self.chunk_size;
         let through = self.through;
         let first_chunk = self.first_chunk;
         let last_chunk = chunk_size.chunk_for_slot(through.slot_or_default());
         let read_chunk = move |chunk| {
-            let (blocks, secondary) = self.download_chunk(&http, chunk)?;
+            let (blocks, secondary) = self.download_chunk(&http, chunk, is_cancelled)?;
             read_chunk_blocks(chunk, Cursor::new(blocks), &secondary)
                 .with_context(|| format!("invalid secondary index for Mithril chunk {chunk}"))
         };
-        verify_indexed_blocks(read_chunk(last_chunk)?, chunk_size)
+        verify_indexed_blocks(read_chunk(last_chunk).map_err(archive_error)?, chunk_size)
             .filter_ok(|(point, _)| *point == through.to_network_point())
             .next()
-            .transpose()?
-            .with_context(|| format!("bootstrap point {through} was not found in the Mithril snapshot"))?;
+            .transpose()
+            .map_err(archive_error)?
+            .ok_or(MithrilDownloadError::MissingBootstrapPoint(through))?;
         let chunks = iter_indexed_chunks(first_chunk..=last_chunk, move |chunk| {
             read_chunk(chunk).inspect(|_| on_chunk_downloaded())
         });
-        Ok(verify_indexed_blocks(chunks, chunk_size))
+        Ok(verify_indexed_blocks(chunks, chunk_size).map(move |block| {
+            if is_cancelled() { Err(MithrilDownloadError::Cancelled) } else { block.map_err(archive_error) }
+        }))
     }
 
-    fn download_chunk(&self, http: &HttpClient, chunk: u64) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
+    fn download_chunk(
+        &self,
+        http: &HttpClient,
+        chunk: u64,
+        is_cancelled: impl Fn() -> bool,
+    ) -> Result<(Vec<u8>, Vec<u8>), MithrilDownloadError> {
         let retry = FileDownloadRetryPolicy::default();
         let mut last_error = None;
         for uri in &self.locations {
@@ -764,17 +793,21 @@ impl HistoricalSnapshot {
                 read_verified_archive(zstd::Decoder::new(response)?, chunk, &self.digests)
             };
             for attempt in 1..=retry.attempts {
+                if is_cancelled() {
+                    return Err(MithrilDownloadError::Cancelled);
+                }
                 match download() {
                     Ok(files) => return Ok(files),
                     Err(error) => last_error = Some(error),
                 }
-                if attempt < retry.attempts {
+                if attempt < retry.attempts && !is_cancelled() {
                     thread::sleep(retry.delay_between_attempts);
                 }
             }
         }
         Err(last_error.unwrap_or_else(|| anyhow::anyhow!("no compatible immutable download location")))
             .with_context(|| format!("download and verify Mithril immutable chunk {chunk}"))
+            .map_err(MithrilDownloadError::Download)
     }
 }
 

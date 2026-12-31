@@ -114,7 +114,7 @@ impl StageState<ResponderState, Responder> for ChainSyncResponder {
                 ResponderResult::FindIntersect(points) => {
                     let action = intersect(points, &Store::new(eff.clone()), self.upstream)
                         .await
-                        .map_err(|error| anyhow!("failed to find intersection: {error:#}"))?;
+                        .context("failed to find intersection")?;
                     if let ResponderAction::IntersectFound(point, _tip) = &action {
                         self.pointer = *point;
                     }

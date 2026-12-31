@@ -1981,6 +1981,9 @@
         "db_ledger": {
           "type": "string"
         },
+        "historical_blocks": {
+          "type": "boolean"
+        },
         "network": {
           "type": "string"
         },
@@ -1994,6 +1997,7 @@
       "required": [
         "db_chain",
         "db_ledger",
+        "historical_blocks",
         "network"
       ],
       "optional": [

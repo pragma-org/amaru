@@ -112,6 +112,7 @@ version = "0.1.0"
 dependencies = [
  "amaru-kernel",
  "amaru-ledger",
+ "amaru-mithril",
  "amaru-observability",
  "amaru-ouroboros",
  "amaru-progress-bar",

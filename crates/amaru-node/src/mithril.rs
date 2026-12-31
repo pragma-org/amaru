@@ -1124,6 +1124,10 @@ fn store_error(operation: &'static str, source: impl Into<anyhow::Error>) -> Mit
 
 fn classify_download_error(source: MithrilDownloadError) -> MithrilSyncError {
     match source {
+        MithrilDownloadError::Cancelled => MithrilSyncError::Cancelled,
+        MithrilDownloadError::InvalidRange { .. } | MithrilDownloadError::MissingBootstrapPoint(_) => {
+            MithrilSyncError::SnapshotValidation { source: source.into() }
+        }
         MithrilDownloadError::Unavailable { source } => MithrilSyncError::SnapshotUnavailable { source },
         MithrilDownloadError::Inapplicable { through_chunk, required_chunk } => {
             MithrilSyncError::SnapshotInapplicable { through_chunk, required_chunk }

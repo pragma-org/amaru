@@ -624,7 +624,10 @@ async fn run(args: Args, meter: Meter, shutdown: ShutdownHandle) -> anyhow::Resu
         #[cfg(feature = "mithril")]
         (Err(amaru_node::NodeStartError::IncompleteHistoricalBackfill { .. }), StoreType::RocksDb(chain)) => {
             let ledger = config.ledger_config.ledger_store.dir.clone();
-            let result = super::bootstrap::import_history(network, chain.dir.clone(), ledger, shutdown.token()).await;
+            let observer = Arc::new(amaru_bootstrap::DefaultBootstrapObserver::new(false));
+            let result =
+                amaru_bootstrap::resume_history(network, chain.dir.clone(), ledger, None, shutdown.token(), observer)
+                    .await;
             if shutdown.is_cancelled() {
                 return Ok(());
             }

@@ -75,7 +75,7 @@ fn try_main() -> anyhow::Result<()> {
     // Resolve the subcommand into a Runnable so we know which Tokio runtime to build.
     // Work is not started yet: the future is only created inside `run_on` after observability
     // is set up on that same runtime.
-    let runnable = cli.command.into_runnable();
+    let runnable = cli.command.into_runnable(color_enabled);
     let rt = runnable.build_runtime().context("failed to build Tokio runtime")?;
 
     let with_tui = if !skip_logging

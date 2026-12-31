@@ -31,7 +31,7 @@ use amaru_observability::warn;
 use amaru_ouroboros_traits::{
     BlockBuilderConstraintsResponse, CanReadBlockBuilderConstraints, CanValidateBlocks, CanValidateTxs, ChainStore,
     ForkSwitchOutcome, HasStakePools, LedgerThreadTerminated, TransactionValidationError, ValidationMode,
-    can_validate_blocks::BlockValidationError, decode_block_addressed_by,
+    can_validate_blocks::BlockValidationError,
 };
 use amaru_uplc::arena_pool::ArenaPool;
 use anyhow::anyhow;
@@ -50,11 +50,10 @@ const JOIN_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const REQUEST_QUEUE_BOUND: usize = 16;
 
 pub(crate) fn load_ledger_block(store: &dyn ChainStore, hash: &HeaderHash) -> Result<Block, BlockValidationError> {
-    let block = store
-        .load_block(hash)
+    store
+        .load_decoded_block(hash)
         .map_err(|error| BlockValidationError::new(error.into()))?
-        .ok_or_else(|| BlockValidationError::new(anyhow!("block not found")))?;
-    decode_block_addressed_by(&block, hash).map_err(|error| BlockValidationError::new(error.into()))
+        .ok_or_else(|| BlockValidationError::new(anyhow!("block not found")))
 }
 
 /// Requests serviced by the ledger thread, each carrying the oneshot channel through which
