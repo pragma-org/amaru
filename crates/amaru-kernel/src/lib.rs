@@ -158,6 +158,7 @@ pub use cardano::{
     peer::{AddressScope, DnsName, DnsNameError, Peer, PeerCandidate, PeerCandidateParseError, PeerError},
     plutus_data::{self, MemoizedPlutusData, PlutusData, PlutusDataSet, PlutusDatums},
     plutus_script::PlutusScript,
+    plutus_scripts::{PlutusScripts, PlutusScriptsError},
     plutus_version::{IsKnownPlutusVersion, KnownPlutusVersion, PlutusVersion, reify_plutus_version},
     point::Point,
     pool_id::PoolId,
