@@ -349,58 +349,6 @@
         "info"
       ]
     },
-    "amaru::bootstrap::fetch::ROLLBACK": {
-      "type": "object",
-      "properties": {
-        "point": {
-          "type": "string"
-        },
-        "tip": {
-          "title": "Point",
-          "description": "Origin is an empty array. Specific points are [slot, header hash, block height]. The hash is a hex string in JSON; CBOR transport uses a byte string.",
-          "oneOf": [
-            {
-              "type": "array",
-              "maxItems": 0
-            },
-            {
-              "type": "array",
-              "items": [
-                {
-                  "description": "slot",
-                  "type": "integer"
-                },
-                {
-                  "description": "header hash",
-                  "type": "string",
-                  "pattern": "^[0-9a-f]{64}$"
-                },
-                {
-                  "description": "block height",
-                  "type": "integer"
-                }
-              ],
-              "maxItems": 3,
-              "minItems": 3
-            }
-          ]
-        }
-      },
-      "required": [
-        "point",
-        "tip"
-      ],
-      "optional": [],
-      "additionalProperties": false,
-      "name": "rollback",
-      "kind": "event",
-      "target": "amaru::bootstrap::fetch",
-      "description": "Received a rollback while fetching bootstrap headers",
-      "public": true,
-      "levels": [
-        "info"
-      ]
-    },
     "amaru::bootstrap::governance_activity::IMPORT": {
       "type": "object",
       "properties": {
@@ -444,60 +392,6 @@
       "public": true,
       "levels": [
         "info"
-      ]
-    },
-    "amaru::bootstrap::headers::FETCH": {
-      "type": "object",
-      "properties": {
-        "requested_point": {
-          "type": "string"
-        },
-        "intersection": {
-          "type": "string"
-        },
-        "headers_per_point": {
-          "type": "integer"
-        }
-      },
-      "required": [
-        "requested_point",
-        "intersection",
-        "headers_per_point"
-      ],
-      "optional": [],
-      "additionalProperties": false,
-      "name": "fetch",
-      "kind": "event",
-      "target": "amaru::bootstrap::headers",
-      "description": "Fetch bootstrap headers from a peer",
-      "public": true,
-      "levels": [
-        "info"
-      ]
-    },
-    "amaru::bootstrap::headers::NEXT_FAILED": {
-      "type": "object",
-      "properties": {
-        "operation": {
-          "type": "string"
-        },
-        "error": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "operation",
-        "error"
-      ],
-      "optional": [],
-      "additionalProperties": false,
-      "name": "next_failed",
-      "kind": "event",
-      "target": "amaru::bootstrap::headers",
-      "description": "The chain-sync client failed while requesting or awaiting the next header. Operation ∈ {request_next, await_next}.",
-      "public": true,
-      "levels": [
-        "error"
       ]
     },
     "amaru::bootstrap::import::UTXO": {
@@ -615,31 +509,6 @@
       "public": true,
       "levels": [
         "info"
-      ]
-    },
-    "amaru::bootstrap::peer::FAILED_TO_CONNECT": {
-      "type": "object",
-      "properties": {
-        "peer": {
-          "type": "string"
-        },
-        "reason": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "peer",
-        "reason"
-      ],
-      "optional": [],
-      "additionalProperties": false,
-      "name": "failed_to_connect",
-      "kind": "event",
-      "target": "amaru::bootstrap::peer",
-      "description": "Failed to connect to a peer while bootstrapping",
-      "public": true,
-      "levels": [
-        "error"
       ]
     },
     "amaru::bootstrap::pots::IMPORT": {
@@ -1427,39 +1296,6 @@
       "kind": "event",
       "target": "amaru::cli::dev::chain",
       "description": "Dump selected chain database tables.",
-      "public": true,
-      "levels": [
-        "info"
-      ]
-    },
-    "amaru::cli::dev::chain::FETCH": {
-      "type": "object",
-      "properties": {
-        "headers": {
-          "type": "string"
-        },
-        "network": {
-          "type": "string"
-        },
-        "parent": {
-          "type": "string"
-        },
-        "peer": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "headers",
-        "network",
-        "parent",
-        "peer"
-      ],
-      "optional": [],
-      "additionalProperties": false,
-      "name": "fetch",
-      "kind": "event",
-      "target": "amaru::cli::dev::chain",
-      "description": "Fetch chain headers from a peer.",
       "public": true,
       "levels": [
         "info"
@@ -3743,31 +3579,6 @@
       "levels": [
         "error"
       ]
-    },
-    "amaru::consensus::chain::FIND_INTERSECTION": {
-      "type": "object",
-      "properties": {
-        "peer": {
-          "type": "string"
-        },
-        "intersection_slot": {
-          "title": "uint64",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0.0
-        }
-      },
-      "required": [
-        "peer",
-        "intersection_slot"
-      ],
-      "optional": [],
-      "additionalProperties": false,
-      "name": "find_intersection",
-      "kind": "span",
-      "target": "amaru::consensus::chain",
-      "description": "Find chain intersection point with peer",
-      "public": true
     },
     "amaru::consensus::chain::FORKS_REMOVED": {
       "type": "object",

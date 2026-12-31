@@ -300,12 +300,6 @@ define_schemas! {
                 span INITIALIZE {}
             }
             chain {
-                /// Find chain intersection point with peer
-                public span FIND_INTERSECTION {
-                    tags: bootstrap
-                    required peer: String
-                    required intersection_slot: amaru_kernel::Slot
-                }
                 /// Received a new tip from an upstream peer
                 public span SELECT_FROM_TIP {
                     parents: crate::ChainSyncProcess
@@ -1442,14 +1436,6 @@ define_schemas! {
                     required size: usize
                 }
             }
-            fetch {
-                /// Received a rollback while fetching bootstrap headers
-                public event ROLLBACK {
-                    levels: info
-                    required point: %amaru_kernel::NetworkPoint
-                    required tip: amaru_kernel::Point
-                }
-            }
             governance_activity {
                 /// Import the governance activity from a snapshot
                 public event IMPORT {
@@ -1462,22 +1448,6 @@ define_schemas! {
                 public event IMPORT {
                     levels: info
                     required header: amaru_kernel::HeaderHash
-                }
-            }
-            headers {
-                /// Fetch bootstrap headers from a peer
-                public event FETCH {
-                    levels: info
-                    required requested_point: %amaru_kernel::NetworkPoint
-                    required intersection: %amaru_kernel::NetworkPoint
-                    required headers_per_point: usize
-                }
-                /// The chain-sync client failed while requesting or awaiting the next header.
-                /// Operation ∈ {request_next, await_next}.
-                public event NEXT_FAILED {
-                    levels: error
-                    required operation: String
-                    required error: String
                 }
             }
             import {
@@ -1499,14 +1469,6 @@ define_schemas! {
                 public event IMPORT {
                     levels: info
                     required point: amaru_kernel::Point
-                }
-            }
-            peer {
-                /// Failed to connect to a peer while bootstrapping
-                public event FAILED_TO_CONNECT {
-                    levels: error
-                    required peer: String
-                    required reason: String
                 }
             }
             pots {
@@ -1680,15 +1642,6 @@ define_schemas! {
                         levels: info
                         required db_chain: String
                         required network: %amaru_kernel::NetworkName
-                    }
-
-                    /// Fetch chain headers from a peer.
-                    public event FETCH {
-                        levels: info
-                        required headers: String
-                        required network: %amaru_kernel::NetworkName
-                        required parent: String
-                        required peer: String
                     }
 
                     /// Migrate the chain database to the current format.
