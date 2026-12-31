@@ -22,7 +22,6 @@ ignored = [
   "axum",
   "axum-core",
   "blst",
-  "byteorder",
   "bytes",
   "clap",
   "clap_builder",
@@ -74,8 +73,7 @@ ignored = [
   "quote",
   "rand",
   "rand-274715c4dabd11b0",
-  "rand_chacha-274715c4dabd11b0",
-  "rand_chacha-468e82937335b1c9",
+  "rand_chacha",
   "rand_core",
   "rand_core-3b31131e45eafb45",
   "rand_core-d8f496e17d97b5cb",
@@ -128,7 +126,6 @@ unused_dependencies = "allow"
 axum = { version = "0.8" }
 axum-core = { version = "0.5", default-features = false, features = ["tracing"] }
 blst = { version = "0.3", features = ["portable"] }
-byteorder = { version = "1", features = ["i128"] }
 bytes = { version = "1", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "std", "suggestions", "usage", "wrap_help"] }
@@ -171,8 +168,7 @@ percent-encoding = { version = "2" }
 portable-atomic = { version = "1" }
 ppv-lite86 = { version = "0.2", default-features = false, features = ["simd", "std"] }
 rand-274715c4dabd11b0 = { package = "rand", version = "0.9" }
-rand_chacha-274715c4dabd11b0 = { package = "rand_chacha", version = "0.9", default-features = false, features = ["std"] }
-rand_chacha-468e82937335b1c9 = { package = "rand_chacha", version = "0.3" }
+rand_chacha = { version = "0.9", default-features = false, features = ["std"] }
 rand_core = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "meta", "std", "unicode-perl", "unicode-word-boundary"] }
@@ -203,7 +199,6 @@ zerocopy = { version = "0.8", default-features = false, features = ["derive", "s
 zeroize = { version = "1", features = ["serde", "zeroize_derive"] }
 
 [build-dependencies]
-byteorder = { version = "1", features = ["i128"] }
 bytes = { version = "1", features = ["serde"] }
 cc = { version = "1", default-features = false, features = ["parallel"] }
 dashu-base = { version = "0.4" }
