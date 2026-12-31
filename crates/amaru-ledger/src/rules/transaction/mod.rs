@@ -320,6 +320,11 @@ mod tests {
         )
         .map_err(Predicate::from);
 
+        if let Some(accounts) = fixture.expected_accounts {
+            assert!(result.is_ok(), "expected account state after success, got {result:?}");
+            ctx.assert_accounts(&accounts.0);
+        }
+
         (fixture.expected, result, ctx)
     }
 

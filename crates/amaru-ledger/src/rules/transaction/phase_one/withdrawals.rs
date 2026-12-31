@@ -69,15 +69,7 @@ where
         }
 
         require_witness_and_consume(context, position, credential, amount);
-
-        // TODO: Move state management to context
-        //
-        // Zero-value withdrawals are effectively no-ops. So, to save space and prevent potentially problematic state,
-        // we simply don't add it to the context. This logic can, and probably should, be done *in* the context, but
-        // that changes the signature of `withdraw_from`.
-        if amount > 0 {
-            context.withdraw_from(credential);
-        }
+        context.withdraw_from(credential, amount);
     }
 
     Ok(())

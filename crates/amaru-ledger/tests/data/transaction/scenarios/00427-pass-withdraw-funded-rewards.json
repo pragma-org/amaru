@@ -1,0 +1,64 @@
+{
+  "title": "withdraw the full nonzero reward balance",
+  "description": "Withdrawing 1 ADA leaves the account registered with its deposit and DRep delegation intact.",
+  "network": "preprod",
+  "era_history": {
+    "$ref": "common/era-history/preprod-conway.json"
+  },
+  "protocol_parameters": {
+    "$ref": "common/protocol-parameters/preprod-conway-v10.json"
+  },
+  "initial_state": {
+    "utxo": [
+      {
+        "input": "825820827273a8722791f640b59ba20ba9340cb0398535b36e1957ed8e8dde693976d500",
+        "output": "bf00581d6093c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8011a004c4b40ff"
+      }
+    ],
+    "pools": [],
+    "accounts": [
+      {
+        "credential": "8200581c93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8",
+        "deposit": 2000000,
+        "rewards": 1000000,
+        "drep": {
+          "id": "8102",
+          "delegated_at": {
+            "transaction": {
+              "slot": 0,
+              "transaction_index": 0
+            },
+            "certificate_index": 0
+          }
+        }
+      }
+    ],
+    "dreps": [],
+    "governance_activity": {
+      "consecutive_dormant_epochs": 0
+    }
+  },
+  "point": {
+    "slot": 0,
+    "transaction_index": 0
+  },
+  "transaction": "84a500d9010281825820827273a8722791f640b59ba20ba9340cb0398535b36e1957ed8e8dde693976d5000181bf00581d60a1c146c212acfe02048afbf8d2e5e9c806165934d9935c696f85c3dc011a00588040ff021a00030d4005a1581de093c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd81a000f42400f00a100d90102818258202152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db125840f282e9d7539938b2f2267e5dfb1d942829cdeb995ffb4f3ce01c58673721cd378afe8d4b9c4bc88d83249b8ed6c7aa6d0272043bbcbad5fe8a8db844424b030df5f6",
+  "expected": "Pass",
+  "expected_accounts": [
+    {
+      "credential": "8200581c93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8",
+      "deposit": 2000000,
+      "rewards": 0,
+      "drep": {
+        "id": "8102",
+        "delegated_at": {
+          "transaction": {
+            "slot": 0,
+            "transaction_index": 0
+          },
+          "certificate_index": 0
+        }
+      }
+    }
+  ]
+}

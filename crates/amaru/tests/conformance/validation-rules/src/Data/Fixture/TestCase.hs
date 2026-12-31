@@ -54,7 +54,8 @@ import Data.Fixture.Expected
     ( Expected
     )
 import Data.Fixture.InitialState
-    ( InitialState
+    ( Account
+    , InitialState
     )
 import Data.Fixture.Network
     ( FixtureNetwork
@@ -91,6 +92,7 @@ data TestCaseDocument = TestCaseDocument
     , point :: !Point
     , transaction :: !Text
     , expected :: !Expected
+    , expectedAccounts :: !(Maybe [Account])
     }
     deriving (Generic)
 
@@ -108,6 +110,7 @@ data TestCase = TestCase
     , point :: !Point
     , transaction :: !(Either Error (Tx TopTx ConwayEra))
     , expected :: !Expected
+    , expectedAccounts :: !(Maybe [Account])
     }
 
 loadTestCase :: FilePath -> ExceptT Error IO TestCase
@@ -122,6 +125,7 @@ loadTestCase testCasePath = do
         , point = documentPoint
         , transaction = documentTransaction
         , expected = documentExpected
+        , expectedAccounts = documentExpectedAccounts
         } <-
         ExceptT (first (FixtureReadError testCasePath . toText) <$> liftIO (eitherDecodeFileStrict' testCasePath))
     fixtureRoot <- hoistEither (findFixtureRoot testCasePath)
@@ -147,6 +151,7 @@ loadTestCase testCasePath = do
             , point = documentPoint
             , transaction = decodedTransaction
             , expected = documentExpected
+            , expectedAccounts = documentExpectedAccounts
             }
 
 testCaseLabel :: TestCase -> Text

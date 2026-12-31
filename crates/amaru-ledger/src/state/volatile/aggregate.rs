@@ -168,7 +168,7 @@ impl VolatileAggregate {
 
         self.utxo.extend(utxo);
         self.pools.extend(pools);
-        self.withdrawals.extend(withdrawals.iter().cloned());
+        self.withdrawals.extend(withdrawals.keys());
         self.proposals.extend(proposals.clone());
         self.dreps.extend_with(dreps, |bind| bind.map_left(|_| Empty));
         self.committee.extend(committee);
@@ -196,7 +196,7 @@ impl VolatileAggregate {
     ///   update is left intact. This is what the collapse above would lose.
     /// - `committee`: same per-key history; a member may rotate their hot key (produce then
     ///   produce), and both verdicts are kept, so stabilizing the older one leaves the newer live.
-    /// - `withdrawals`: only *effectful* withdrawals are recorded (the rule drops zero-value ones,
+    /// - `withdrawals`: only *effectful* withdrawals are recorded (the context drops zero-value ones,
     ///   which move no rewards), and a series is epoch-homogeneous, so a credential has at most one
     ///   of them. Rewards accrue only at the epoch boundary and a withdrawal drains the whole
     ///   balance. A credential therefore appears in at most one fragment, and dropping it from the
@@ -229,7 +229,7 @@ impl VolatileAggregate {
 
         self.committee.remove(committee);
 
-        for credential in withdrawals {
+        for credential in withdrawals.keys() {
             self.withdrawals.remove(credential);
         }
 

@@ -181,7 +181,7 @@ impl AccountsSlice for DefaultValidationContext {
             None => self.accounts.get(credential)?.clone(),
         };
 
-        if self.state.withdrawals.contains(credential) {
+        if self.state.withdrawals.contains_key(credential) {
             account.rewards = 0;
         }
 
@@ -256,8 +256,10 @@ impl AccountsSliceMut for DefaultValidationContext {
         Ok(account)
     }
 
-    fn withdraw_from(&mut self, credential: Credential) {
-        self.state.withdrawals.insert(credential);
+    fn withdraw_from(&mut self, credential: Credential, amount: Lovelace) {
+        if amount > 0 {
+            self.state.withdrawals.insert(credential, amount);
+        }
     }
 }
 
@@ -532,6 +534,17 @@ mod tests {
     use super::*;
     use crate::{context::ProposalState, state::volatile::DiffBind};
 
+    impl DefaultValidationContext {
+        pub(crate) fn assert_accounts(&self, expected: &BTreeMap<Credential, AccountState>) {
+            let fields = |AccountState { deposit, rewards, pool, drep }| (deposit, rewards, pool, drep);
+            let keys = self.accounts.keys().chain(self.state.accounts.registered.keys()).chain(expected.keys());
+            for key in keys {
+                let actual = AccountsSlice::lookup(self, key).map(fields);
+                assert_eq!(actual, expected.get(key).cloned().map(fields), "account {key:?}");
+            }
+        }
+    }
+
     fn cred(tag: u8) -> Credential {
         Credential::KeyHash(Hash::new([tag; 28]))
     }
@@ -571,10 +584,12 @@ mod tests {
         assert!(AccountsSlice::lookup(&ctx, &cred(1)).is_none());
     }
 
-    #[test]
-    fn lookup_zeroes_rewards_after_an_in_block_withdrawal() {
-        let mut ctx = ctx_with(BTreeMap::from([(cred(1), account(7))]));
-        ctx.withdraw_from(cred(1));
+    #[test_case(0, None)]
+    #[test_case(7_000_000, Some(7_000_000))]
+    fn lookup_zeroes_rewards_after_an_in_block_withdrawal(amount: Lovelace, recorded: Option<Lovelace>) {
+        let mut ctx = ctx_with(BTreeMap::from([(cred(1), account(amount))]));
+        ctx.withdraw_from(cred(1), amount);
+        assert_eq!(ctx.state.withdrawals.get(&cred(1)).copied(), recorded);
         assert_eq!(AccountsSlice::lookup(&ctx, &cred(1)).map(|a| a.rewards), Some(0));
     }
 
