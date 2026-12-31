@@ -1,0 +1,5 @@
+kind: Changed
+body: Amaru now reads and writes only cardano-node JSON text envelopes for keys, operational certificates and issue counters. Convert existing raw keys and binary CBOR certificates and counters before upgrading. Counters updated by `amaru pool cert create` remain usable with cardano-cli.
+time: 2026-12-16T09:42:47.248379+01:00
+custom:
+    Area: amaru

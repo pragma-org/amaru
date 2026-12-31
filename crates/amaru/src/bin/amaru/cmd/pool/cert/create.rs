@@ -21,7 +21,7 @@ use amaru::lifecycle::{Runnable, RuntimeKind};
 use amaru_kernel::{KesPeriod, OperationalCert, VerificationKey, cbor, protocol_version::PROTOCOL_VERSION_12};
 use amaru_ouroboros::{
     credentials::{ColdSigningKey, load_cold_signing_key},
-    envelope::{HasEnvelope, ReadEnvelopeError, read_cbor_or_envelope, read_key_file},
+    envelope, kes,
 };
 use anyhow::{Context, ensure};
 use tempfile::NamedTempFile;
@@ -33,8 +33,8 @@ use super::super::{
 
 /// Create an operational certificate offline and advance its cold key's issue counter.
 ///
-/// Reads raw cold and KES keys and a CBOR counter; legacy cardano-cli envelopes are also accepted.
-/// Writes a binary CBOR certificate and counter. Existing certificates are never replaced.
+/// Keys, certificates and counters use cardano-cli JSON text envelopes.
+/// Existing certificates are never replaced.
 /// A persistent COUNTER.lock file serializes Amaru issuers; do not remove it or issue with other
 /// tools concurrently. The counter is advanced before publishing the certificate so an interrupted
 /// issuance cannot reuse its number. A durable COUNTER.cert-recovery copy is saved first and removed
@@ -42,11 +42,11 @@ use super::super::{
 /// counter before removing it and issuing again. Use a directory only you can modify.
 #[derive(Debug, clap::Args)]
 pub struct CreateArgs {
-    /// Destination for the binary CBOR pair [operational certificate, cold verification key].
+    /// Destination for the operational certificate.
     #[arg(long, env = "AMARU_POOL_CERT", value_name = amaru::value_names::FILEPATH, display_order = 0)]
     cert: PathBuf,
 
-    /// Cold signing key, as a raw 32-byte seed or an unencrypted cardano-cli text envelope.
+    /// Unencrypted cold signing key.
     #[arg(long, env = "AMARU_POOL_COLD_SIGNING_KEY", value_name = amaru::value_names::FILEPATH, display_order = 0)]
     cold_signing_key: PathBuf,
 
@@ -58,7 +58,7 @@ pub struct CreateArgs {
     #[arg(long, env = "AMARU_POOL_KES_PERIOD", value_name = amaru::value_names::UINT, display_order = 0)]
     kes_period: u64,
 
-    /// KES verification key, as 32 raw bytes or a cardano-cli text envelope.
+    /// KES verification key.
     #[arg(long, env = "AMARU_POOL_KES_VERIFICATION_KEY", value_name = amaru::value_names::FILEPATH, display_order = 0)]
     kes_verification_key: PathBuf,
 }
@@ -83,12 +83,15 @@ impl CreateArgs {
             )
         })?;
         let mut ctx = PROTOCOL_VERSION_12;
-        let counter = read_cbor_or_envelope(&counter_path, &mut ctx)
+        let counter = envelope::read_envelope(&counter_path, &mut ctx)
             .with_context(|| format!("could not read issue counter {}", counter_path.display()))?;
         let cold = load_cold_signing_key(&self.cold_signing_key)
             .with_context(|| format!("could not read cold signing key {}", self.cold_signing_key.display()))?;
-        let hot = read_kes_verification_key(&self.kes_verification_key)?;
-        let (certificate, next_counter) = issue_certificate(&cold, counter, hot, KesPeriod::from(self.kes_period))?;
+        let hot: kes::PublicKey = envelope::read_envelope(&self.kes_verification_key, &mut ctx)
+            .with_context(|| format!("could not read KES verification key {}", self.kes_verification_key.display()))?;
+        let (payload, next_counter) =
+            issue_certificate(&cold, counter, VerificationKey::from(*hot), KesPeriod::from(self.kes_period))?;
+        let certificate = envelope::encode_envelope(envelope::OPERATIONAL_CERTIFICATE, "", &payload)?;
         let staged_cert = prepare_file(&self.cert, &certificate)?;
         let staged_counter = prepare_counter(&next_counter, &counter_path)?;
         ensure_absent(&self.cert)?;
@@ -176,25 +179,4 @@ fn lock_counter(counter: &Path) -> anyhow::Result<File> {
         format!("could not lock issue counter at {}; another issuer may be running", path.display())
     })?;
     Ok(file)
-}
-
-struct KesVerificationKey(VerificationKey);
-
-impl HasEnvelope for KesVerificationKey {
-    const ACCEPTED_TYPES: &'static [&'static str] = &["KesVerificationKey_ed25519_kes_2^6"];
-}
-
-impl<'d, C: cbor::HasProtocolVersion> cbor::Decode<'d, C> for KesVerificationKey {
-    fn decode(d: &mut cbor::Decoder<'d>, ctx: &mut C) -> Result<Self, cbor::decode::Error> {
-        Ok(Self(d.decode_with(ctx)?))
-    }
-}
-
-fn read_kes_verification_key(path: &Path) -> anyhow::Result<VerificationKey> {
-    let mut ctx = PROTOCOL_VERSION_12;
-    read_key_file::<32, _, _, ReadEnvelopeError>(path, &mut ctx, |bytes| {
-        Ok(KesVerificationKey(VerificationKey::from(*bytes)))
-    })
-    .map(|key| key.0)
-    .with_context(|| format!("could not read KES verification key {}", path.display()))
 }

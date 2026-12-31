@@ -47,7 +47,7 @@ pub struct SignArgs {
     #[arg(long, value_name = amaru::value_names::FILEPATH)]
     transaction: PathBuf,
 
-    /// Payment, stake, or pool cold key, as a raw 32-byte Ed25519 seed or cardano-cli text envelope.
+    /// Payment, stake, or pool cold signing key in a cardano-cli JSON text envelope.
     /// Repeat this option for each signer.
     #[arg(long, required = true, value_name = amaru::value_names::FILEPATH)]
     signing_key: Vec<PathBuf>,
@@ -152,6 +152,8 @@ fn encode_transaction(
 
 #[cfg(test)]
 mod tests {
+    use amaru_ouroboros::envelope::PAYMENT_SIGNING_KEY;
+
     use super::*;
 
     #[test]
@@ -162,7 +164,7 @@ mod tests {
         let output = dir.path().join("signed.cbor");
         let bytes = hex::decode("84a3008001800200a0f5f6").unwrap();
         fs::write(&transaction, &bytes).unwrap();
-        fs::write(&signing_key, [42u8; 32]).unwrap();
+        fs::write(&signing_key, PAYMENT_SIGNING_KEY.encode(&[42u8; 32]).unwrap().as_slice()).unwrap();
         let args = || SignArgs {
             transaction: transaction.clone(),
             signing_key: vec![signing_key.clone()],

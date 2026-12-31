@@ -119,7 +119,7 @@ define_schemas! {
     amaru {
         io {
             envelope {
-                /// Loaded a legacy cardano-cli text envelope
+                /// Loaded a cardano-cli text envelope
                 public event LEGACY {
                     levels: trace
                     required envelope_type: String

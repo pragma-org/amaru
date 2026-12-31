@@ -22,7 +22,7 @@ use anyhow::Context;
 /// Derive the pool ID from a cold verification key.
 #[derive(Debug, clap::Args)]
 pub struct InspectArgs {
-    /// Pool cold verification key (Ed25519)
+    /// Pool cold verification key (Ed25519) in a cardano-cli JSON text envelope.
     #[arg(long, value_name = amaru::value_names::FILEPATH)]
     verification_key: PathBuf,
 }

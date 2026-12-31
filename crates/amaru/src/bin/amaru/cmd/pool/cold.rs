@@ -19,11 +19,14 @@ use std::{
 
 use amaru::lifecycle::{Runnable, RuntimeKind};
 use amaru_kernel::{VerificationKey, cbor};
-use amaru_ouroboros::{credentials::generate_cold_key_pair, envelope::HasEnvelope};
+use amaru_ouroboros::{
+    credentials::generate_cold_key_pair,
+    envelope::{self, HasEnvelope},
+};
 use anyhow::{Context, ensure};
 use tempfile::NamedTempFile;
 
-use super::{ensure_absent, prepare_file, publish_new};
+use super::{ensure_absent, prepare_file, prepare_key, publish_new};
 
 /// Manage pool cold keys and certificate issue counters offline.
 #[derive(Debug, clap::Subcommand)]
@@ -46,7 +49,7 @@ pub(super) struct IssueCounter {
 }
 
 impl HasEnvelope for IssueCounter {
-    const ACCEPTED_TYPES: &'static [&'static str] = &["NodeOperationalCertificateIssueCounter"];
+    const ACCEPTED_TYPES: &'static [&'static str] = &[envelope::ISSUE_COUNTER];
 }
 
 impl<'d, C: cbor::HasProtocolVersion> cbor::Decode<'d, C> for IssueCounter {
@@ -61,7 +64,8 @@ impl<'d, C: cbor::HasProtocolVersion> cbor::Decode<'d, C> for IssueCounter {
 pub(super) fn prepare_counter(counter: &IssueCounter, path: &Path) -> anyhow::Result<NamedTempFile> {
     let mut encoder = cbor::Encoder::new(Vec::new());
     encoder.array(2)?.u64(counter.next)?.bytes(counter.cold.as_slice())?;
-    prepare_file(path, &encoder.into_writer())
+    let description = format!("Next certificate issue number: {}", counter.next);
+    prepare_file(path, &envelope::encode_envelope(envelope::ISSUE_COUNTER, &description, &encoder.into_writer())?)
 }
 
 pub(super) fn recovery_path(counter: &Path) -> PathBuf {
@@ -90,21 +94,21 @@ pub(super) fn check_counter_lock(counter: &Path) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
-/// Generate raw cold keys and a binary CBOR issue counter starting at zero.
+/// Generate cold keys and an issue counter starting at zero as cardano-cli JSON text envelopes.
 ///
 /// Run offline. The signing key is unencrypted; keep it and the counter on the cold machine.
 /// Existing files are never replaced.
 #[derive(Debug, clap::Args)]
 pub struct CreateArgs {
-    /// Destination for the binary CBOR pair [next issue number, cold verification key].
+    /// Destination for the issue counter.
     #[arg(long, env = "AMARU_POOL_COUNTER", value_name = amaru::value_names::FILEPATH, display_order = 0)]
     counter: PathBuf,
 
-    /// Destination for the raw 32-byte cold signing seed.
+    /// Destination for the cold signing key.
     #[arg(long, env = "AMARU_POOL_COLD_SIGNING_KEY", value_name = amaru::value_names::FILEPATH, display_order = 0)]
     signing_key: PathBuf,
 
-    /// Destination for the raw 32-byte cold verification key.
+    /// Destination for the cold verification key.
     #[arg(long, env = "AMARU_POOL_COLD_VERIFICATION_KEY", value_name = amaru::value_names::FILEPATH, display_order = 0)]
     verification_key: PathBuf,
 }
@@ -118,9 +122,9 @@ impl CreateArgs {
         let paths = [self.signing_key.as_path(), self.verification_key.as_path(), self.counter.as_path()];
         paths.into_iter().try_for_each(ensure_absent)?;
         let (secret, public) = generate_cold_key_pair().context("could not generate cold key")?;
-        let signing = prepare_file(&self.signing_key, secret.as_bytes())?;
-        let verification = prepare_file(&self.verification_key, public.as_slice())?;
+        let signing = prepare_key(&self.signing_key, envelope::COLD_SIGNING_KEY, secret.as_bytes())?;
+        let verification = prepare_key(&self.verification_key, envelope::COLD_VERIFICATION_KEY, public.as_slice())?;
         let counter = prepare_counter(&IssueCounter { next: 0, cold: public }, &self.counter)?;
-        publish_new(paths.into_iter().zip([signing, verification, counter]))
+        publish_new([signing, verification, (&self.counter, counter)])
     }
 }

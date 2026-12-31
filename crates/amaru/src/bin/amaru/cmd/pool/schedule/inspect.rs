@@ -45,7 +45,7 @@ pub struct InspectArgs {
     #[arg(long, value_name = amaru::value_names::UINT)]
     epoch: Option<Epoch>,
 
-    /// VRF signing key, as raw bytes or an unencrypted cardano-cli envelope.
+    /// VRF signing key in an unencrypted cardano-cli JSON text envelope.
     #[arg(
         long,
         value_name = amaru::value_names::FILEPATH,

@@ -1742,7 +1742,7 @@ For information on how to use and filter these traces, see [monitoring/README.md
 
 | name | kind | levels | public | description | required fields | optional fields |
 | --- | --- | --- | --- | --- | --- | --- |
-| `legacy` | `event` | trace | public | Loaded a legacy cardano-cli text envelope | envelope_type, path |  |
+| `legacy` | `event` | trace | public | Loaded a cardano-cli text envelope | envelope_type, path |  |
 
 <details><summary>event: `legacy`</summary>
 
