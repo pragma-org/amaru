@@ -200,6 +200,9 @@ pub struct TypeGraph {
     /// include names without a remainder.
     pub occupancy: BTreeMap<StateName, Occupancy>,
     pub receives: BTreeMap<StateName, BTreeMap<InputName, RemainderAst>>,
+    /// States that cannot be returned from the stage. A handler may enter one
+    /// only to continue immediately with an input it supplies itself.
+    pub internal: BTreeSet<StateName>,
 }
 
 impl TypeGraph {
@@ -212,12 +215,13 @@ impl TypeGraph {
         initial: StateName,
         occupancy: BTreeMap<StateName, Occupancy>,
         receives: BTreeMap<StateName, BTreeMap<InputName, RemainderAst>>,
+        internal: BTreeSet<StateName>,
     ) -> Self {
         debug_assert!(
             occupancy.is_empty() || occupancy.contains_key(initial),
             "non-empty occupancy must include the initial state",
         );
-        Self { states: receives.keys().copied().collect(), initial, occupancy, receives }
+        Self { states: receives.keys().copied().collect(), initial, occupancy, receives, internal }
     }
 }
 

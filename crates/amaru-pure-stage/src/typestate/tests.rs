@@ -591,6 +591,36 @@ mod live_convert {
 }
 
 #[allow(dead_code)]
+mod internal_live_input {
+    use crate::typestate::prelude::*;
+
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    struct Ping;
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    struct Tick;
+
+    define_mailbox!(Mail { Ping(Ping), Tick(Tick) });
+    make_states!(Live as LiveIn { Idle(IdleIn); Done(DoneIn) } internal Step(StepIn));
+    on_receive!(Idle as IdleIn { Ping => { Step } });
+    on_receive!(Step as StepIn { Tick => { Done } });
+    on_receive!(Done as DoneIn {});
+
+    #[test]
+    fn convert_input_matches_live_states_and_type_graph_records_internal() {
+        let live = Live::from(initial_state::<Idle>());
+        match live.convert_input(Mail::Ping(Ping)) {
+            Ok(LiveIn::Idle(idle, IdleIn::Ping(_))) => assert_eq!(idle.name(), "Idle"),
+            Err((_, msg)) => panic!("Ping is admissible, got {msg:?}"),
+        }
+        let graph = Live::type_graph();
+        assert!(graph.internal.contains(Step::NAME));
+        assert!(graph.receives.contains_key(Step::NAME));
+        assert!(graph.receives.contains_key(Idle::NAME));
+        assert!(graph.receives.contains_key(Done::NAME));
+    }
+}
+
+#[allow(dead_code)]
 mod messages_macro {
     use crate::typestate::prelude::*;
 
