@@ -69,6 +69,8 @@ pub enum BootstrapProgress {
     },
     /// Absolute download state across the selected snapshot window.
     DownloadProgress { downloaded_bytes: u64, completed_snapshots: usize },
+    /// Verified chunks in the historical import. Completion follows the final store write.
+    HistoricalBlocks { downloaded_chunks: u64, total_chunks: u64, completed: bool },
     /// Bootstrap completed successfully.
     Completed { epoch: Epoch, point: NetworkPoint },
 }
@@ -81,15 +83,15 @@ pub trait BootstrapObserver: Send + Sync {
     fn on_progress(&self, progress: BootstrapProgress);
 }
 
-/// The standard bootstrap observer used by [`crate::bootstrap`].
+/// The standard bootstrap observer used by [`crate::bootstrap()`].
 ///
 /// It renders an aggregate download bar on an interactive terminal and emits structured telemetry
 /// otherwise. Renderer selection does not affect the events produced by bootstrap.
-pub(crate) struct DefaultBootstrapObserver(Mutex<Renderer>);
+pub struct DefaultBootstrapObserver(Mutex<Renderer>);
 
 impl DefaultBootstrapObserver {
-    pub(crate) fn new() -> Self {
-        Self(Mutex::new(Renderer { terminal: io::stderr().is_terminal(), ..Renderer::default() }))
+    pub fn new(terminal: bool) -> Self {
+        Self(Mutex::new(Renderer { terminal, ..Renderer::default() }))
     }
 }
 
@@ -153,6 +155,26 @@ impl Renderer {
                 }
                 self.downloaded_bytes = downloaded_bytes;
                 self.completed_snapshots = completed_snapshots;
+            }
+            BootstrapProgress::HistoricalBlocks { downloaded_chunks, total_chunks, completed } => {
+                if self.terminal {
+                    if completed {
+                        self.finish_download();
+                    } else if downloaded_chunks == 0 {
+                        self.download_progress = Some(TerminalProgressBar::new(
+                            total_chunks,
+                            "{spinner:.green} Downloading historical blocks {bar:40.green} [{human_pos}/{human_len} chunks] ({eta} remaining)",
+                        ).boxed());
+                    } else if let Some(bar) = &self.download_progress {
+                        bar.increment();
+                    }
+                } else if completed
+                    || downloaded_chunks == 0
+                    || self.last_download_at.is_none_or(|last| last.elapsed() >= Duration::from_secs(30))
+                {
+                    self.last_download_at = Some(Instant::now());
+                    info!(bootstrap::progress::HISTORICAL_BLOCKS, downloaded_chunks, total_chunks, completed);
+                }
             }
             BootstrapProgress::Completed { epoch, point } => {
                 self.finish_download();

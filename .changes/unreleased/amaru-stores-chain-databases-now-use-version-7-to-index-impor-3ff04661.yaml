@@ -1,0 +1,5 @@
+kind: Changed
+body: '`node bootstrap --historical-blocks` imports historical blocks from Mithril so Amaru can serve them to peers.'
+time: 2026-12-02T09:30:13.488107+01:00
+custom:
+    Area: amaru-stores

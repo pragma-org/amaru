@@ -125,11 +125,15 @@ async fn instance(inst: Instance, mail: Mail, eff: Effects<Mail>) -> Instance {
                 crate::connection::notify_remote_use(&eff, &notify, remote_use).await;
 
                 let (from, through) = (range.from, range.through);
-                let mut page = if from > through {
+                let mut page = if from.slot_or_default() > through.slot_or_default() {
                     debug!(protocols::blockfetch::responder::RANGE_REFUSED, from, through, reason = "inverted_range");
                     BlockPointsPage::empty()
                 } else {
-                    store.get_block_points_range(from, through, RangeRequest::First(BLOCK_POINTS_PAGE_SIZE)).await
+                    match store.get_block_points_range(from, through, RangeRequest::First(BLOCK_POINTS_PAGE_SIZE)).await
+                    {
+                        Ok(page) => page,
+                        Err(error) => return invalid(peer, idle.name(), error, eff).await,
+                    }
                 };
                 if page.points.is_empty() {
                     let (_, session) = idle.receive(&range, eff).call(&mux, NoBlocks).await;
@@ -203,7 +207,7 @@ async fn next_page(
 ) -> anyhow::Result<Option<BlockPointsPage>> {
     let Some(next) = page.next else { return Ok(None) };
     let request = RangeRequest::Next { page_size: BLOCK_POINTS_PAGE_SIZE, anchor: page.anchor };
-    let next_page = store.get_block_points_range(NetworkPoint::from(next), through, request).await;
+    let next_page = store.get_block_points_range(NetworkPoint::from(next), through, request).await?;
     if next_page.points.is_empty() {
         anyhow::bail!("the range ended before {next}");
     }

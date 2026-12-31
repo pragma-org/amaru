@@ -1547,6 +1547,13 @@ define_schemas! {
                     required downloaded_bytes: u64
                     required completed_snapshots: usize
                 }
+                /// Historical block import progress by verified chunk, with completion after the final database batch
+                public event HISTORICAL_BLOCKS {
+                    levels: info
+                    required downloaded_chunks: u64
+                    required total_chunks: u64
+                    required completed: bool
+                }
                 /// A bootstrap phase completed; size counts entries and downloaded_bytes counts bytes
                 public event PHASE_COMPLETED {
                     levels: info
@@ -1885,6 +1892,7 @@ define_schemas! {
                     levels: info
                     required db_chain: String
                     required db_ledger: String
+                    required historical_blocks: bool
                     required network: %amaru_kernel::NetworkName
                     optional epoch: amaru_kernel::Epoch
                 }

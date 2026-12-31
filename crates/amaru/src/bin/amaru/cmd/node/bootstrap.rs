@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{fs, io, path::Path};
+use std::{fs, io, path::Path, sync::Arc};
 
 use amaru::{
     aws::S3Config,
-    bootstrap::bootstrap,
+    bootstrap::{BootstrapChain, DefaultBootstrapObserver, bootstrap_with_observer, resume_history},
     default_snapshots_dir,
     lifecycle::{Runnable, RuntimeKind},
 };
@@ -46,6 +46,14 @@ pub struct Args {
     #[command(flatten, next_help_heading = "Storage options")]
     db_ledger: amaru::args::DbLedger,
 
+    /// Download and import all historical blocks through the bootstrap point from Mithril.
+    ///
+    /// Includes Byron blocks. Requires additional download time and chain database space.
+    /// An interrupted import resumes automatically on the next `node run`.
+    #[cfg_attr(feature = "mithril", arg(long, env = "AMARU_HISTORICAL_BLOCKS", default_value_t = false))]
+    #[cfg_attr(not(feature = "mithril"), arg(skip))]
+    historical_blocks: bool,
+
     #[command(flatten)]
     s3: amaru::args::S3,
 
@@ -60,11 +68,11 @@ pub struct Args {
     pub(crate) help_global_parameters: bool,
 }
 
-pub(crate) fn runnable(args: Args) -> Runnable {
-    Runnable::exit_on_signal(RuntimeKind::Io, move || run(args))
+pub(crate) fn runnable(args: Args, color_enabled: bool) -> Runnable {
+    Runnable::exit_on_signal(RuntimeKind::Io, move || run(args, color_enabled))
 }
 
-async fn run(args: Args) -> anyhow::Result<()> {
+async fn run(args: Args, color_enabled: bool) -> anyhow::Result<()> {
     let network = NetworkName::from(args.network);
 
     let global_parameters = network.as_global_parameters().cloned().unwrap_or(args.global_parameters);
@@ -77,12 +85,19 @@ async fn run(args: Args) -> anyhow::Result<()> {
         cli::node::BOOTSTRAP,
         db_chain = relative_path(&db_chain)?.display().to_string(),
         db_ledger = relative_path(&db_ledger)?.display().to_string(),
-        network,
         epoch = @args.epoch.map(|e| e.to_string()),
+        historical_blocks = args.historical_blocks,
+        network,
     );
 
     let ledger_db_populated = is_populated(&db_ledger)?;
     let chain_db_populated = is_populated(&db_chain)?;
+
+    let observer = Arc::new(DefaultBootstrapObserver::new(color_enabled));
+    if args.historical_blocks && ledger_db_populated && chain_db_populated {
+        resume_history(network, db_chain, db_ledger, args.epoch, Default::default(), observer).await?;
+        return Ok(());
+    }
 
     if ledger_db_populated || chain_db_populated {
         let mut messages = Vec::new();
@@ -104,11 +119,11 @@ async fn run(args: Args) -> anyhow::Result<()> {
         anyhow::bail!("{}", messages.join("; "));
     }
 
-    bootstrap(
+    bootstrap_with_observer(
         network,
         &global_parameters,
         db_ledger,
-        db_chain,
+        BootstrapChain { path: db_chain, with_history: args.historical_blocks },
         default_snapshots_dir(network).into(),
         args.epoch,
         S3Config {
@@ -118,6 +133,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
             public_url: args.s3.public_url,
         },
         amaru_bootstrap::BootstrapCancellation::new(),
+        observer,
     )
     .await?;
 

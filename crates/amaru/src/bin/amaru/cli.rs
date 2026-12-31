@@ -100,9 +100,9 @@ impl Command {
     ///
     /// The returned value describes the runtime and work factory only; observability must be
     /// set up on that runtime before [`amaru::lifecycle::Runnable::run_on`] is called.
-    pub(crate) fn into_runnable(self) -> Runnable {
+    pub(crate) fn into_runnable(self, color_enabled: bool) -> Runnable {
         match self {
-            Command::Node(cmd) => cmd.into_runnable(),
+            Command::Node(cmd) => cmd.into_runnable(color_enabled),
             Command::Pool(cmd) => cmd.into_runnable(),
             Command::Transaction(cmd) => cmd.into_runnable(),
             Command::Peer(cmd) => cmd.into_runnable(),

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use amaru_kernel::{Header, HeaderHash, IsHeader, NetworkPoint, ORIGIN_HASH, Point, PoolId, RawBlock};
+use amaru_kernel::{Header, HeaderContent, HeaderHash, IsHeader, NetworkPoint, ORIGIN_HASH, Point, PoolId, RawBlock};
 
 use crate::{Nonces, StoreError};
 
@@ -21,6 +21,18 @@ use crate::{Nonces, StoreError};
 pub trait BaseReadChainStore: Send + Sync {
     /// Try to load a header by its hash.
     fn load_header(&self, hash: &HeaderHash) -> Option<Header>;
+
+    /// Find an intersection in imported immutable history, without changing consensus membership.
+    /// For a matching point, prefer its same-slot successor when the peer offered both.
+    /// The returned height comes from the matching header.
+    fn find_historical_intersect(
+        &self,
+        point: NetworkPoint,
+        candidates: &[NetworkPoint],
+    ) -> Result<Option<Point>, StoreError>;
+
+    /// Serve the successor of an immutable-history pointer, or return `None` if it is not in history.
+    fn next_historical_header(&self, pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError>;
 
     fn load_header_with_validity(&self, hash: &HeaderHash) -> Option<(Header, Option<bool>)>;
 
@@ -56,7 +68,10 @@ pub trait BaseReadChainStore: Send + Sync {
     /// `Point`, if it exists.
     fn next_best_chain(&self, point: &Point) -> Option<Point>;
 
+    /// Check the header hash before returning the original bytes. Regular blocks also get a body
+    /// hash check. Archive-only bodies are trusted from the verified import.
     fn load_block(&self, hash: &HeaderHash) -> Result<Option<RawBlock>, StoreError>;
+
     fn has_block(&self, hash: &HeaderHash) -> Result<bool, StoreError>;
     fn get_nonces(&self, header: &HeaderHash) -> Option<Nonces>;
 
@@ -79,6 +94,18 @@ pub trait BaseReadChainStore: Send + Sync {
 impl BaseReadChainStore for Box<dyn BaseReadChainStore + '_> {
     fn load_header(&self, hash: &HeaderHash) -> Option<Header> {
         self.as_ref().load_header(hash)
+    }
+
+    fn find_historical_intersect(
+        &self,
+        point: NetworkPoint,
+        candidates: &[NetworkPoint],
+    ) -> Result<Option<Point>, StoreError> {
+        self.as_ref().find_historical_intersect(point, candidates)
+    }
+
+    fn next_historical_header(&self, pointer: Point) -> Result<Option<(Point, HeaderContent)>, StoreError> {
+        self.as_ref().next_historical_header(pointer)
     }
 
     fn load_header_with_validity(&self, hash: &HeaderHash) -> Option<(Header, Option<bool>)> {

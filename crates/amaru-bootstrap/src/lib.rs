@@ -130,10 +130,11 @@ pub use aws::{
     S3Client, S3Config,
 };
 pub use bootstrap::{
-    BOOTSTRAP_HEADERS_PER_POINT, BootstrapCancellation, BootstrapError, BootstrapReport, bootstrap, bootstrap_epochs,
-    bootstrap_with_observer, fetch_headers_from_points, validate_publishable_snapshot_archive,
+    BOOTSTRAP_HEADERS_PER_POINT, BootstrapCancellation, BootstrapChain, BootstrapError, BootstrapReport, bootstrap,
+    bootstrap_epochs, bootstrap_with_observer, fetch_headers_from_points, resume_history,
+    validate_publishable_snapshot_archive,
 };
-pub use progress::{BootstrapObserver, BootstrapProgress, BootstrapStage};
+pub use progress::{BootstrapObserver, BootstrapProgress, BootstrapStage, DefaultBootstrapObserver};
 
 /// Default on-disk directory for downloaded bootstrap archives.
 pub const SNAPSHOTS_PATH: &str = "snapshots";

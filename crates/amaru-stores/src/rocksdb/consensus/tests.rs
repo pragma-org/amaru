@@ -21,9 +21,12 @@ use std::{
 };
 
 use amaru_kernel::{
-    BlockHeight, EraHistory, Hash, Header, HeaderHash, HeaderParams, IsHeader, NetworkPoint, NonEmptyVec, Nonce,
-    ORIGIN_HASH, Point, PoolId, RawBlock, Slot, any_headers_chain,
-    cardano::network_block::{EncodedTestBlock, make_encoded_chain},
+    BlockHeight, EraHistory, EraName, Hash, Header, HeaderContent, HeaderHash, HeaderParams, IsHeader, NetworkPoint,
+    NonEmptyVec, Nonce, ORIGIN_HASH, Point, PoolId, RawBlock, Slot, any_headers_chain,
+    cardano::{
+        network_block::{EncodedTestBlock, NetworkBlock, make_encoded_chain},
+        raw_block::hash_header,
+    },
     make_header, make_header_with_op_cert_seq,
     size::HEADER,
     to_cbor,
@@ -32,7 +35,7 @@ use amaru_kernel::{
 use amaru_ouroboros_traits::{
     BaseReadChainStore, ChainStore, ChildTipsMode, DiagnosticChainStore, FindAncestorOnBestChainResult,
     FindCommonAncestorResult, FullChainStore, MissingBlocks, MissingBlocksResult, NextBestChainHeader, Nonces,
-    OpcertSequenceNumbers, SampleAncestorPointsResult, StoreError, WriteChainStore,
+    OpcertSequenceNumbers, ReadChainStore, SampleAncestorPointsResult, StoreError, WriteChainStore,
     in_memory_chain_store::InMemoryChainStore,
 };
 use proptest::prelude::{any, any_with};
@@ -70,6 +73,8 @@ fn rocksdb_chain_store_can_get_block_it_puts() {
         let block = encoded(&make_header(1, 0, None));
 
         db.store_block(&block.header.hash(), &block.raw).unwrap();
+        let decoded = db.load_decoded_block(&block.header.hash()).unwrap().unwrap();
+        assert_eq!(decoded.header_hash(), block.header.hash());
         let block2 = db.load_block(&block.header.hash()).unwrap();
         assert_eq!(Some(block.raw), block2);
     })
@@ -106,6 +111,7 @@ fn rocksdb_chain_store_returns_not_found_for_nonexistent_block() {
         let result = db.load_block(&nonexistent_hash).unwrap();
 
         assert_eq!(result, None);
+        assert!(db.load_decoded_block(&nonexistent_hash).unwrap().is_none());
     });
 }
 
@@ -123,28 +129,43 @@ fn load_header_panics_when_blob_is_stored_under_the_wrong_hash() {
 }
 
 #[test]
-#[should_panic(expected = "chain-store integrity failure")]
-fn load_block_panics_when_blob_is_stored_under_the_wrong_hash() {
-    let tempdir = tempfile::tempdir().unwrap();
-    let store = initialise_test_rw_store(tempdir.path());
-    let stored = encoded(&make_header(1, 0, None));
-    let requested = encoded(&make_header(2, 1, None)).header.hash();
+fn block_reads_reject_corruption_but_diagnostic_scans_return_stored_bytes() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    store.db.put([&BLOCK_PREFIX[..], &requested[..]].concat(), stored.raw.as_ref()).unwrap();
+    with_db(|store| {
+        let block = encoded(&make_header(1, 0, None));
+        let other_hash = make_header(2, 1, None).hash();
+        store.store_block(&other_hash, &block.raw).unwrap();
+        assert!(catch_unwind(AssertUnwindSafe(|| store.load_block(&other_hash))).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| store.load_decoded_block(&other_hash))).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| store.snapshot().load_block(&other_hash))).is_err());
+        assert_eq!(store.load_blocks().collect::<Vec<_>>(), [(other_hash, block.raw.clone())]);
 
-    let _ = store.load_block(&requested);
+        let mut bytes = block.raw.to_vec();
+        *bytes.last_mut().unwrap() ^= 0xff;
+        let raw = RawBlock::from(bytes.as_slice());
+        store.store_block(&block.header.hash(), &raw).unwrap();
+        assert!(catch_unwind(AssertUnwindSafe(|| store.load_block(&block.header.hash()))).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| store.load_decoded_block(&block.header.hash()))).is_err());
+    })
 }
 
 #[test]
-#[should_panic(expected = "chain-store integrity failure")]
-fn load_block_panics_when_body_hash_does_not_match_header() {
-    with_db(|db| {
-        let block = encoded(&make_header(1, 0, None));
-        let mut bytes = block.raw.to_vec();
-        *bytes.last_mut().unwrap() ^= 0xff;
-        db.store_block(&block.header.hash(), &RawBlock::from(bytes.as_slice())).unwrap();
-        let _ = db.load_block(&block.header.hash());
-    })
+fn ledger_reads_check_archive_bodies_even_when_raw_reads_only_check_the_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = initialise_test_rw_store(dir.path());
+    let block = encoded(&make_header(1, 0, None));
+    let hash = block.header.hash();
+    store.store_historical_blocks(&[archive_entry(&block)]).unwrap();
+    let mut decoded = store.load_decoded_block(&hash).unwrap().unwrap();
+    assert_eq!(decoded.header_hash(), hash);
+
+    decoded.invalid_transactions.insert(0);
+    let raw = NetworkBlock::new(&EraHistory::default(), &decoded).unwrap().raw_block();
+    assert_ne!(raw.decode().unwrap().body_hash(), block.header.body().block_body_hash);
+    store.store_block(&hash, &raw).unwrap();
+    assert_eq!(store.load_block(&hash).unwrap(), Some(raw));
+    assert!(matches!(store.load_decoded_block(&hash), Err(StoreError::ReadError { .. })));
 }
 
 #[test]
@@ -158,19 +179,6 @@ fn load_headers_panics_when_a_key_does_not_match_the_header() {
     store.db.put([&HEADER_PREFIX[..], &requested[..]].concat(), to_cbor(&stored)).unwrap();
 
     let _ = store.load_headers().count();
-}
-
-#[test]
-#[should_panic(expected = "chain-store integrity failure")]
-fn load_blocks_panics_when_a_key_does_not_match_the_block() {
-    let tempdir = tempfile::tempdir().unwrap();
-    let store = initialise_test_rw_store(tempdir.path());
-    let stored = encoded(&make_header(1, 0, None));
-    let requested = encoded(&make_header(2, 1, None)).header.hash();
-
-    store.db.put([&BLOCK_PREFIX[..], &requested[..]].concat(), stored.raw.as_ref()).unwrap();
-
-    let _ = store.load_blocks().count();
 }
 
 #[test]
@@ -694,7 +702,13 @@ fn next_best_chain_header_rolls_forward_from_best_chain_pointer() {
     with_db(|store| {
         let chain = populate_db(store.clone());
         let result = store.next_best_chain_header(&chain[5].point()).unwrap();
-        assert_eq!(result, NextBestChainHeader::RollForward { point: chain[6].point(), header: chain[6].clone() });
+        assert_eq!(
+            result,
+            NextBestChainHeader::RollForward {
+                point: chain[6].point(),
+                header: HeaderContent::new(&chain[6], EraName::Conway)
+            }
+        );
     });
 }
 
@@ -703,7 +717,13 @@ fn next_best_chain_header_rolls_forward_from_origin() {
     with_db(|store| {
         let chain = populate_db(store.clone());
         let result = store.next_best_chain_header(&Point::Origin).unwrap();
-        assert_eq!(result, NextBestChainHeader::RollForward { point: chain[0].point(), header: chain[0].clone() });
+        assert_eq!(
+            result,
+            NextBestChainHeader::RollForward {
+                point: chain[0].point(),
+                header: HeaderContent::new(&chain[0], EraName::Conway)
+            }
+        );
     });
 }
 
@@ -728,6 +748,88 @@ fn next_best_chain_header_reports_at_tip() {
         let result = store.next_best_chain_header(&chain[9].point()).unwrap();
         assert_eq!(result, NextBestChainHeader::AtTip);
     });
+}
+
+#[test]
+fn chainsync_traverses_byron_blocks_and_the_live_chain() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(initialise_test_rw_store(dir.path()));
+    let boundary_header = (2_u8, None::<HeaderHash>, (), (0_u8, [0_u8]));
+    let boundary = Point::Specific(0.into(), hash_header(&to_cbor(&boundary_header), Some(0)), 0.into());
+    let regular_header = (2_u8, boundary.hash(), (), ((0_u8, 0_u8), (), [1_u8], ()));
+    let regular = Point::Specific(0.into(), hash_header(&to_cbor(&regular_header), Some(1)), 1.into());
+    let anchor = encoded(&make_header(2, 1, Some(regular.hash())));
+    let tip = encoded(&make_header(3, 2, Some(anchor.header.hash())));
+    let history = [
+        (boundary.into(), None, to_cbor(&(0_u8, (boundary_header,))).as_slice().into()),
+        (regular.into(), Some(boundary.hash()), to_cbor(&(1_u8, (regular_header,))).as_slice().into()),
+        archive_entry(&anchor),
+    ];
+    store.store_historical_blocks(&history).unwrap();
+    store.store_historical_blocks(&history[..1]).unwrap();
+    store.set_anchor_point(&anchor.header.point()).unwrap();
+    append_best_chain(store.clone(), [&anchor.header, &tip.header]);
+    store.store_block(&tip.header.hash(), &tip.raw).unwrap();
+    drop(store);
+
+    let store = initialise_test_ro_store(dir.path()).unwrap();
+    let points = [boundary, regular, anchor.header.point(), tip.header.point()];
+    let mut from = Point::Origin;
+    for (point, raw) in points.into_iter().zip([&history[0].2, &history[1].2, &anchor.raw, &tip.raw]) {
+        let header = HeaderContent::from_block(raw).unwrap();
+        assert_eq!(store.next_best_chain_header(&from).unwrap(), NextBestChainHeader::RollForward { point, header });
+        assert_eq!(store.find_intersect_point(vec![point.into()]).unwrap(), Some(point));
+        from = point;
+    }
+    assert_eq!(store.next_best_chain_header(&from).unwrap(), NextBestChainHeader::AtTip);
+
+    let range = |from: Point, to: Point| {
+        store.get_block_points_in_range_and_anchor(from.into(), to.into()).1.collect::<Result<Vec<_>, _>>().unwrap()
+    };
+    assert_eq!(range(boundary, tip.header.point()), points);
+    assert_eq!(range(boundary, regular), [boundary, regular]);
+    assert!(range(regular, boundary).is_empty());
+
+    drop(store);
+    let store = RocksDBStore::open(&RocksDbConfig::new(init_dir(dir.path()))).unwrap();
+    store.remove_block(&boundary.hash()).unwrap();
+    assert!(matches!(store.next_best_chain_header(&Point::Origin), Err(StoreError::ReadError { .. })));
+}
+
+#[test]
+fn chainsync_rejects_a_gap_in_imported_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = initialise_test_rw_store(dir.path());
+    let blocks = make_linear_blocks(3);
+    store.store_historical_blocks(&blocks.iter().map(archive_entry).collect::<Vec<_>>()).unwrap();
+    let from = blocks[0].header.point();
+    let missing = &blocks[1];
+    let anchor = blocks[2].header.point();
+    store.set_anchor_point(&anchor).unwrap();
+    store.remove_block(&missing.header.hash()).unwrap();
+
+    assert_eq!(store.next_best_chain(&from), None);
+    assert!(store.next_best_chain_header(&from).is_err());
+    assert!(store.get_block_points_in_range_and_anchor(from.into(), anchor.into()).1.any(|point| point.is_err()));
+
+    store.store_block(&missing.header.hash(), &missing.raw).unwrap();
+    assert_eq!(store.find_intersect_point(vec![missing.header.point().into()]).unwrap(), None);
+}
+
+#[test]
+fn chainsync_rejects_cyclic_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = initialise_test_rw_store(dir.path());
+    let block = encoded(&make_header(1, 0, None));
+    let point = block.header.point();
+    store.store_historical_blocks(&[(point.into(), Some(point.hash()), block.raw)]).unwrap();
+
+    assert!(store.find_intersect_point(vec![point.into()]).is_err());
+    assert!(store.next_best_chain_header(&Point::Origin).is_err());
+}
+
+fn archive_entry(block: &EncodedTestBlock) -> (NetworkPoint, Option<HeaderHash>, RawBlock) {
+    (block.header.point().into(), block.header.parent(), block.raw.clone())
 }
 
 #[test]
@@ -1104,28 +1206,13 @@ fn read_snapshot_supports_find_intersect_point_queries() {
             move |store, _snapshot| {
                 let unknown = NetworkPoint::Specific(Slot::from(999), Hash::new([0xff; HEADER]));
 
-                // intersect one point
-                assert_eq!(
-                    store.find_intersect_point(vec![chain[5].point().to_network_point()]),
-                    Some(chain[5].point())
-                );
-                // intersect the most recent point
-                assert_eq!(
-                    store.find_intersect_point(vec![
-                        chain[3].point().to_network_point(),
-                        chain[7].point().to_network_point()
-                    ]),
-                    Some(chain[7].point())
-                );
-                // intersect the most recent point
-                assert_eq!(
-                    store.find_intersect_point(vec![chain[2].point().to_network_point()]),
-                    Some(chain[2].point())
-                );
-                // intersect with no points
-                assert_eq!(store.find_intersect_point(vec![]), None);
-                // intersect with an unknown point
-                assert_eq!(store.find_intersect_point(vec![unknown]), None);
+                let intersect = |points| store.find_intersect_point(points).unwrap();
+                let point = |index: usize| chain[index].point();
+                assert_eq!(intersect(vec![point(5).into()]), Some(point(5)));
+                assert_eq!(intersect(vec![point(3).into(), point(7).into()]), Some(point(7)));
+                assert_eq!(intersect(vec![point(2).into()]), Some(point(2)));
+                assert_eq!(intersect(vec![]), None);
+                assert_eq!(intersect(vec![unknown]), None);
             }
         },
     );
@@ -1136,7 +1223,7 @@ fn find_intersect_point_returns_origin_when_best_chain_is_non_empty() {
     with_db(|store| {
         let _chain = populate_db(store.clone());
 
-        assert_eq!(store.find_intersect_point(vec![NetworkPoint::Origin]), Some(Point::Origin));
+        assert_eq!(store.find_intersect_point(vec![NetworkPoint::Origin]).unwrap(), Some(Point::Origin));
     });
 }
 
@@ -2134,5 +2221,6 @@ pub fn copy_recursively(source: impl AsRef<Path>, destination: impl AsRef<Path>)
 }
 
 fn points_in_range(store: &Arc<dyn FullChainStore>, from: &Header, through: &Header) -> Vec<Point> {
-    store.get_block_points_in_range_and_anchor(&from.point(), &through.point()).1.collect()
+    let (_, points) = store.get_block_points_in_range_and_anchor(from.point().into(), through.point().into());
+    points.collect::<Result<_, _>>().unwrap()
 }

@@ -25,7 +25,7 @@ impl BootstrapObserver for AppObserver {
     }
 }
 
-// Pass `&AppObserver` as the final argument to `bootstrap_with_observer(...)`.
+// Pass `std::sync::Arc::new(AppObserver)` as the final argument to `bootstrap_with_observer(...)`.
 ```
 
 ## Create a Snapshot Set
