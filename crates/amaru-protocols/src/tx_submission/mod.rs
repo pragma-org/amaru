@@ -34,7 +34,7 @@ mod mempool_transaction_tests;
 
 use std::sync::Arc;
 
-use amaru_kernel::{EraHistory, Peer};
+use amaru_kernel::{EraHistory, Peer, cbor::Encoded};
 use amaru_ouroboros::{ConnectionId, MempoolMsg, TxOrigin};
 use amaru_pure_stage::{Effects, StageRef};
 pub use initiator::{InitiatorLocalIn, initiator};
@@ -68,9 +68,9 @@ where
     let mut spec = crate::protocol::ProtoSpec::default();
     let request_tx_ids_blocking = || RequestTxIdsBlocking(0, 0);
     let request_tx_ids_non_blocking = || RequestTxIdsNonBlocking(0, 0);
-    let request_txs = || RequestTxs(vec![]);
-    let reply_tx_ids = || ReplyTxIds(vec![]);
-    let reply_txs = || ReplyTxs(vec![]);
+    let request_txs = || RequestTxs(Encoded::indefinite(&[]));
+    let reply_tx_ids = || ReplyTxIds(Encoded::indefinite(&[]));
+    let reply_txs = || ReplyTxs(Encoded::indefinite(&[]));
 
     spec.init(State::Init, Message::Init, Idle);
     spec.init(TxIdsBlocking, reply_tx_ids(), Idle);

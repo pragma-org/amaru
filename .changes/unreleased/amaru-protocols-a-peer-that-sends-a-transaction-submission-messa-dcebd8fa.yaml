@@ -1,0 +1,5 @@
+kind: Fixed
+body: A peer that sends a tx-submission message at the wrong point in the protocol is now dropped before the node decodes the message.
+time: 2026-12-21T15:01:50.969136-05:00
+custom:
+    Area: amaru-protocols

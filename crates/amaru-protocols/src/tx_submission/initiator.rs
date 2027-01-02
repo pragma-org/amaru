@@ -55,7 +55,9 @@ use std::{
 };
 
 use ProtocolError::*;
-use amaru_kernel::{EraHistory, MempoolTransaction, Peer, TransactionId, utils::string::display_collection};
+use amaru_kernel::{
+    EraHistory, MempoolTransaction, Peer, TransactionId, cbor::Encoded, utils::string::display_collection,
+};
 use amaru_observability::{Instrument, debug, debug_span, warn};
 use amaru_ouroboros::{MempoolMsg, MempoolSeqNo};
 use amaru_pure_stage::{DeserializerGuards, Effects, StageRef, Void};
@@ -204,6 +206,7 @@ impl ProtocolState<Initiator> for State {
                 )
             }
             (State::Idle, Message::RequestTxs(tagged_ids)) => {
+                let tagged_ids = tagged_ids.decode()?;
                 debug!(
                     protocols::tx_submission::initiator::RECEIVED_REQUEST,
                     request = "txs",
@@ -219,13 +222,13 @@ impl ProtocolState<Initiator> for State {
     fn local(&self, action: Self::Action) -> anyhow::Result<(Outcome<Self::WireMsg, Void, Self::Error>, Self)> {
         Ok(match (self, action) {
             (State::TxIdsBlocking, InitiatorAction::SendReplyTxIds(tx_ids)) => {
-                (outcome().send(Message::ReplyTxIds(tx_ids)).want_next(), State::Idle)
+                (outcome().send(Message::ReplyTxIds(Encoded::indefinite(&tx_ids))).want_next(), State::Idle)
             }
             (State::TxIdsNonBlocking, InitiatorAction::SendReplyTxIds(tx_ids)) => {
-                (outcome().send(Message::ReplyTxIds(tx_ids)).want_next(), State::Idle)
+                (outcome().send(Message::ReplyTxIds(Encoded::indefinite(&tx_ids))).want_next(), State::Idle)
             }
             (State::Txs, InitiatorAction::SendReplyTxs(txs)) => {
-                (outcome().send(Message::ReplyTxs(txs)).want_next(), State::Idle)
+                (outcome().send(Message::ReplyTxs(Encoded::indefinite(&txs))).want_next(), State::Idle)
             }
             (State::TxIdsBlocking, InitiatorAction::Done) => (outcome().send(Message::Done).finish(), State::Done),
             (_, InitiatorAction::Error(e)) => (outcome().terminate_with(e), State::Done),
@@ -575,7 +578,7 @@ impl<MempoolState> AsRef<StageRef<MuxMessage>> for TxSubmissionInitiator<Mempool
 mod tests {
     use std::sync::Arc;
 
-    use amaru_kernel::{EraHistory, EraName};
+    use amaru_kernel::{EraHistory, EraName, cbor, from_cbor_no_leftovers};
     use amaru_mempool::InMemoryMempool;
     use amaru_ouroboros_traits::{Mempool, TxOrigin};
 
@@ -926,10 +929,21 @@ mod tests {
     }
 
     #[test]
+    fn an_out_of_state_message_is_refused_before_its_list_is_decoded() {
+        let network = |state: State| {
+            let request_txs: Message = from_cbor_no_leftovers(&[0x82, 0x02, 0x00]).unwrap();
+            ProtocolState::<Initiator>::network(&state, request_txs).unwrap_err()
+        };
+
+        assert!(network(State::Txs).to_string().starts_with("invalid state"));
+        assert!(network(State::Idle).is::<cbor::decode::Error>());
+    }
+
+    #[test]
     fn test_initiator_protocol() {
         crate::tx_submission::spec::<Initiator>().check(State::Init, |msg| match msg {
-            Message::ReplyTxIds(tx_ids) => Some(InitiatorAction::SendReplyTxIds(tx_ids.clone())),
-            Message::ReplyTxs(txs) => Some(InitiatorAction::SendReplyTxs(txs.clone())),
+            Message::ReplyTxIds(tx_ids) => Some(InitiatorAction::SendReplyTxIds(tx_ids.decode().unwrap())),
+            Message::ReplyTxs(txs) => Some(InitiatorAction::SendReplyTxs(txs.decode().unwrap())),
             Message::Done => Some(InitiatorAction::Done),
             Message::Init
             | Message::RequestTxs(_)
