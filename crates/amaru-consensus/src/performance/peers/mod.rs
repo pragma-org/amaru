@@ -29,7 +29,7 @@ mod view;
 use std::collections::{BTreeMap, BTreeSet};
 
 use amaru_kernel::{HeaderHash, Peer, PeerCandidate};
-use amaru_ouroboros::ConnectionId;
+use amaru_ouroboros::{ConnectionDirection, ConnectionId, PeerResolutions};
 use amaru_pure_stage::Instant;
 pub use claims::{BlockClaim, ClaimKind, FetchPeerSet, PeerSnapshot, SelectPeersParams};
 use claims::{ClaimMeta, ParentInfo};
@@ -46,7 +46,8 @@ pub use reputation::{
     UNINTERESTING_IMPULSE, malus_at,
 };
 pub use retention::{
-    BAN_STUB_GRACE, EVICTION_BATCH, EvictBatch, PEER_RECORD_CAP, PEER_RECORD_RETENTION, SHARED_PEERS_CAP,
+    BAN_STUB_GRACE, EVICTION_BATCH, EvictBatch, PEER_RECORD_CAP, PEER_RECORD_RETENTION, PEER_SOCKET_RETENTION,
+    SHARED_PEERS_CAP,
 };
 pub use select_outbound::{
     NEVER_CONNECTED_BONUS, OutboundInputs, OutboundPick, SelectOutboundParams, SelectUsing, select_outbound_from,
@@ -56,14 +57,19 @@ pub(crate) use select_share::{ShareCandidate, sample_share_peers, share_reply_se
 pub use sources::{SharedIngestResult, SourceCounts};
 pub use view::{DialOutcome, PeerView, UninterestingMark, ViewConnection};
 
-/// Socket stored in a performance row.
-///
-/// Rows are [`PeerCandidate::Socket`] values, which order as [`Peer`].
-pub(super) fn row_peer(key: &PeerCandidate) -> Peer {
-    key.as_peer().unwrap_or_else(|| unreachable!("performance row is a socket"))
+/// Handshake facts for one socket.
+#[derive(Debug, Clone)]
+pub(super) struct SocketShare {
+    pub(super) advertisable: bool,
+    /// Candidate the last handshake of this socket was attributed to.
+    pub(super) candidate: PeerCandidate,
 }
 
 /// Peer performance map (availability + scores + source pools). Owned by the performance worker.
+///
+/// Observations of a socket are stored on the attributed candidate: the dial candidate of an
+/// outbound bearer, or the socket of an inbound one. A socket with no recorded dial is its own
+/// candidate.
 #[derive(Debug, Default)]
 pub struct PeerPerformance {
     /// header tree link edges
@@ -78,10 +84,12 @@ pub struct PeerPerformance {
     shared_peers: BTreeSet<PeerCandidate>,
     snapshot_candidates: BTreeSet<PeerCandidate>,
     ledger_candidates: BTreeSet<PeerCandidate>,
-    /// Origin of a dialed socket, for malus half-life after Host/SRV resolution.
-    peer_origin: BTreeMap<PeerCandidate, PeerSource>,
-    /// Last address obtained for a candidate; used only to score Host/SRV on later picks.
-    last_peer: BTreeMap<PeerCandidate, Peer>,
+    /// Resolutions reader. `None` until [`Self::bind_resolutions`]. This map does not read it.
+    resolutions: Option<PeerResolutions>,
+    /// Outbound socket to the candidate its dial was for.
+    dial_sources: BTreeMap<Peer, PeerCandidate>,
+    /// Successful handshake and share willingness, keyed by the socket that connected.
+    share_facts: BTreeMap<Peer, SocketShare>,
     /// Established bearers. Absent after close.
     connections: BTreeMap<ConnectionId, connections::LiveConnection>,
     /// Only the latest close for each socket is kept; an earlier close is replaced.
@@ -94,8 +102,10 @@ pub struct PeerPerformance {
     share_requests: BTreeMap<PeerCandidate, connections::ShareRequests>,
     /// Latest intersection-not-found mark per socket. Dropped when that bearer is gone.
     uninteresting: BTreeMap<Peer, connections::UninterestingRecord>,
-    /// Inbound idle closes. Kept after the bearer is gone so selection can hold the next dial.
+    /// Inbound idle closes. Kept after the bearer is gone.
     idle_closes: BTreeMap<Peer, u64>,
+    /// Sockets with no live bearer, and the instant that idle period began.
+    retiring: BTreeMap<Peer, Instant>,
     /// Latest observation instant. It only moves forward. See `retention`.
     activity: BTreeMap<PeerCandidate, Instant>,
     /// Oldest activity first. Eviction reads a bounded prefix.
@@ -110,10 +120,8 @@ pub struct PeerPerformance {
     shared_cursor: Option<(Instant, PeerCandidate)>,
     /// Hashes each peer claims, so dropping one peer does not scan every hash.
     claim_index: BTreeMap<PeerCandidate, BTreeSet<HeaderHash>>,
-    /// Candidates whose last resolved address is this socket.
-    last_peer_by_peer: BTreeMap<PeerCandidate, BTreeSet<PeerCandidate>>,
-    /// Advances when a lifecycle write, a ledger-candidate replacement, a share ingest that adds
-    /// candidates, or an intersection-not-found mark changes what selection reads.
+    /// Advances on a lifecycle write, a ledger-candidate replacement, a share ingest that adds
+    /// candidates, or an intersection-not-found mark.
     generation: u64,
 }
 
@@ -130,10 +138,9 @@ impl PeerPerformance {
         Self::default()
     }
 
-    /// Bootstrap candidate pools and the admin mix (typically once at node start).
+    /// Bootstrap candidate pools and the admin mix.
     ///
-    /// All four sources are [`PeerCandidate`] sets. Host/SRV names stay in the pool and are
-    /// resolved again each time they are selected (DNS can change).
+    /// All four sources are [`PeerCandidate`] sets. Host/SRV names stay in the pool.
     pub fn with_sources(
         static_peers: BTreeSet<PeerCandidate>,
         snapshot_candidates: BTreeSet<PeerCandidate>,
@@ -141,5 +148,70 @@ impl PeerPerformance {
         peer_mix: PeerMix,
     ) -> Self {
         Self { static_peers, snapshot_candidates, ledger_candidates, peer_mix, ..Self::default() }
+    }
+
+    /// Store the resolutions reader. This map does not consult it.
+    pub(crate) fn bind_resolutions(&mut self, resolutions: PeerResolutions) {
+        self.resolutions = Some(resolutions);
+    }
+
+    /// Candidate that owns observations of `peer`.
+    ///
+    /// Inbound yields the socket. Otherwise the recorded dial candidate, or the socket when no
+    /// dial is recorded. A connection-scoped event uses that bearer's direction. With no
+    /// connection id, the socket is inbound when any live bearer of it is inbound.
+    pub(super) fn attribute_peer(&self, peer: Peer, conn_id: Option<ConnectionId>) -> PeerCandidate {
+        let inbound = match conn_id.and_then(|id| self.connections.get(&id)) {
+            Some(live) => live.record.direction == ConnectionDirection::Inbound,
+            None => self
+                .connections
+                .values()
+                .any(|live| live.record.peer == peer && live.record.direction == ConnectionDirection::Inbound),
+        };
+        if inbound {
+            // NOTE: an inbound socket may also be looked up in the resolution map in the future, in case the remote socket uses the listen port.
+            // NOTE: direction wins over dial_sources so that the owner of a DNS name or ledger pool registration cannot steal observations by adding some socket address.
+            return PeerCandidate::Socket(peer);
+        }
+        self.dial_sources.get(&peer).cloned().unwrap_or(PeerCandidate::Socket(peer))
+    }
+
+    /// Attributed candidate for `peer`. A name is returned unchanged.
+    pub(super) fn observation_candidate(&self, peer: &PeerCandidate) -> PeerCandidate {
+        match peer.as_peer() {
+            Some(socket) => self.attribute_peer(socket, None),
+            None => peer.clone(),
+        }
+    }
+
+    /// Socket of `candidate`. A name yields the live bearer attributed to it, or `None`.
+    pub(super) fn socket_of(&self, candidate: &PeerCandidate) -> Option<Peer> {
+        if let Some(peer) = candidate.as_peer() {
+            return Some(peer);
+        }
+        self.connections.values().find_map(|live| {
+            (self.attribute_peer(live.record.peer, Some(live.record.conn_id)) == *candidate).then_some(live.record.peer)
+        })
+    }
+
+    pub(super) fn socket_is_live(&self, peer: Peer) -> bool {
+        self.connections.values().any(|live| live.record.peer == peer)
+    }
+
+    /// Remember that `peer` has no live bearer. A later idle sweep uses this instant.
+    pub(super) fn note_socket_idle(&mut self, peer: Peer, at: Instant) {
+        if !self.socket_is_live(peer) {
+            self.retiring.insert(peer, at);
+        }
+    }
+
+    /// A live bearer or a new dial cancels retirement of `peer`.
+    pub(super) fn clear_socket_retirement(&mut self, peer: Peer) {
+        self.retiring.remove(&peer);
+    }
+
+    /// True while `peer` is live, or its last connection ended less than [`PEER_SOCKET_RETENTION`] ago.
+    pub(super) fn socket_share_window_open(&self, peer: Peer, now: Instant) -> bool {
+        self.retiring.get(&peer).is_none_or(|at| now.saturating_since(*at) < PEER_SOCKET_RETENTION)
     }
 }

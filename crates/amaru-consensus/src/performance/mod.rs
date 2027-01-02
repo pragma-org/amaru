@@ -73,7 +73,7 @@
 //! | `select_outbound` | peer selection | peer selection | C8 | worker copies inputs; caller samples |
 //! | `rank_peers_for_churn` | peer selection | peer selection | C8 | worker copies scores; caller ranks |
 //! | `set_ledger_candidates` | peer selection | outbound pools | C8 | recorded immediately |
-//! | `note_dial` | peer selection | malus half-life | C8 | recorded immediately |
+//! | `note_dial` | peer selection | retention | C8 | records the dial candidate for the socket; bumps activity |
 //! | `is_static_peer` | peer selection | churn | C8 | on demand |
 //! | `source_counts` | peer selection | peer selection | C8 | on demand |
 //! | `evict_records` | peer selection | retention | C8 | recorded immediately, every five minutes; at most 256 entries; does not bump generation |
@@ -111,6 +111,7 @@ use std::{
 use adoption::SyncAdoptionPace;
 use amaru_kernel::PeerCandidate;
 use amaru_observability::{error, warn};
+use amaru_ouroboros::PeerResolutions;
 pub use block_delay::BlockDelayWindow;
 pub use effects::*;
 pub use header::{ForkSwitchOutcome, HeaderLifecycleOutcome, HeaderPerformance, HeaderTelemetry};
@@ -120,9 +121,9 @@ pub use peers::{
     ADVERSARIAL_IMPULSE, BAN_STUB_GRACE, BlockClaim, CONNECT_FAIL_IMPULSE, ChurnInput, ChurnRank, ClaimKind,
     DEFAULT_MALUS_HALF_LIFE, DEFAULT_PEER_MALUS_HALF_LIFE, DEFAULT_PEERS_MIX, DialOutcome, EVICTION_BATCH, EvictBatch,
     FetchPeerSet, MixEntry, NEVER_CONNECTED_BONUS, OutboundInputs, OutboundPick, PEER_RECORD_CAP,
-    PEER_RECORD_RETENTION, PeerMix, PeerMixParseError, PeerPerformance, PeerScores, PeerShareFlags, PeerSnapshot,
-    PeerSource, PeerView, SHARE_MALUS_THRESHOLD, SHARE_POLICY_MAX, SHARE_REQUEST_WINDOW, SHARED_PEERS_CAP,
-    STATIC_MALUS_HALF_LIFE, SelectOutboundParams, SelectPeersParams, SelectUsing, ShareRequestRecord,
+    PEER_RECORD_RETENTION, PEER_SOCKET_RETENTION, PeerMix, PeerMixParseError, PeerPerformance, PeerScores,
+    PeerShareFlags, PeerSnapshot, PeerSource, PeerView, SHARE_MALUS_THRESHOLD, SHARE_POLICY_MAX, SHARE_REQUEST_WINDOW,
+    SHARED_PEERS_CAP, STATIC_MALUS_HALF_LIFE, SelectOutboundParams, SelectPeersParams, SelectUsing, ShareRequestRecord,
     SharedIngestResult, SourceCounts, UNINTERESTING_IMPULSE, UninterestingMark, ViewConnection, malus_at,
 };
 pub use resolve::{
@@ -324,41 +325,36 @@ impl Performance {
     /// Dropping the last clone of this handle closes the op channel and joins the worker thread
     /// (after it drains remaining ops). Prefer that drop on a non-hot path (node teardown), not
     /// from a multi-thread Tokio worker task.
+    ///
+    /// This worker has no peer pools and no resolutions table.
     pub fn new() -> Self {
-        Self::with_peer_sources(
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            PeerMix::default(),
-            BlockDelayWindow::default(),
-        )
+        Self::start(PeerPerformance::new(), BlockDelayWindow::default())
     }
 
     /// Start the worker with outbound candidate sources and mix.
     ///
     /// This is the **only** place static/snapshot/ledger pools and the peer-mix formula are set;
     /// there is no live reconfiguration effect. Pools are [`PeerCandidate`]s; Host/SRV names are
-    /// resolved on demand each time they are selected.
+    /// resolved on demand each time they are selected. `resolutions` is stored on the worker.
     pub fn with_peer_sources(
         static_peers: std::collections::BTreeSet<PeerCandidate>,
         snapshot_candidates: std::collections::BTreeSet<PeerCandidate>,
         ledger_candidates: std::collections::BTreeSet<PeerCandidate>,
         peer_mix: PeerMix,
         block_delays: BlockDelayWindow,
+        resolutions: PeerResolutions,
     ) -> Self {
+        let mut initial_peers =
+            PeerPerformance::with_sources(static_peers, snapshot_candidates, ledger_candidates, peer_mix);
+        initial_peers.bind_resolutions(resolutions);
+        Self::start(initial_peers, block_delays)
+    }
+
+    fn start(initial_peers: PeerPerformance, block_delays: BlockDelayWindow) -> Self {
         let (tx, rx) = unbounded_channel::<Job>();
         let pending = Arc::new(AtomicUsize::new(0));
-        let initial_peers =
-            PeerPerformance::with_sources(static_peers, snapshot_candidates, ledger_candidates, peer_mix);
         let join = spawn_worker(rx, Arc::clone(&pending), initial_peers, block_delays, Probe::none());
-
-        Self {
-            tx,
-            pending,
-            last_queue_warn: Arc::new(Mutex::new(None)),
-            worker: Arc::new(WorkerGuard { join: Mutex::new(Some(join)) }),
-            spans: Arc::new(Mutex::new(HeaderSpanBook::default())),
-        }
+        Self::from_parts(tx, pending, join)
     }
 
     /// Worker that waits on `release` before receiving, so a test can fill the queue first.
@@ -387,17 +383,17 @@ impl Performance {
             BlockDelayWindow::default(),
             Probe::hold(Arc::clone(&probe)),
         );
-        (
-            Self {
-                tx,
-                pending,
-                last_queue_warn: Arc::new(Mutex::new(None)),
-                worker: Arc::new(WorkerGuard { join: Mutex::new(Some(join)) }),
-                spans: Arc::new(Mutex::new(HeaderSpanBook::default())),
-            },
-            release_tx,
-            probe,
-        )
+        (Self::from_parts(tx, pending, join), release_tx, probe)
+    }
+
+    fn from_parts(tx: UnboundedSender<Job>, pending: Arc<AtomicUsize>, join: JoinHandle<()>) -> Self {
+        Self {
+            tx,
+            pending,
+            last_queue_warn: Arc::new(Mutex::new(None)),
+            worker: Arc::new(WorkerGuard { join: Mutex::new(Some(join)) }),
+            spans: Arc::new(Mutex::new(HeaderSpanBook::default())),
+        }
     }
 
     /// Retain a worker join callback without keeping its request channel open.

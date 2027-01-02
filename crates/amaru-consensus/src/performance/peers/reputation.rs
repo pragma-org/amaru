@@ -33,7 +33,7 @@ pub const DEFAULT_PEER_MALUS_HALF_LIFE: Duration = DEFAULT_MALUS_HALF_LIFE;
 /// is still offered.
 pub const CONNECT_FAIL_IMPULSE: f64 = 8.0;
 
-/// Added when a peer is marked adversarial (cool-down is separate, in peer selection).
+/// Added when a peer is marked adversarial.
 pub const ADVERSARIAL_IMPULSE: f64 = 12.0;
 
 /// Added when a peer reports no chain intersection.
@@ -50,8 +50,8 @@ pub const SHARE_MALUS_THRESHOLD: f64 = 0.05;
 
 /// Share-relevant reputation flags stored on the performance map.
 ///
-/// Origin pools live on the performance map. Listen-address policy stays in peer selection.
-/// This type only exposes the reputation flags Performance observes across stages.
+/// Origin pools live on the performance map. This type only exposes the reputation flags
+/// stored on a performance row.
 ///
 /// Sharing eligibility also requires evolved connection malus below [`SHARE_MALUS_THRESHOLD`]
 /// (see [`PeerPerformance::ok_for_sharing`]); that check needs `now` and is not on this struct.
@@ -102,12 +102,9 @@ impl PeerPerformance {
     /// Mark peer adversarial: clear claims, scores, and the share-request row; keep a durable reputation stub.
     ///
     /// Retains `ever_connected`, `failure_count`, and last `advertisable`; sets `adversarial = true`
-    /// (sharing only). Adds [`ADVERSARIAL_IMPULSE`] to connection malus. Cool-down remains
-    /// peer-selection’s job.
-    ///
-    /// This is not a generic “forget”: a future erase-without-adversarial path would be a
-    /// separate operation.
+    /// (sharing only). Adds [`ADVERSARIAL_IMPULSE`] to connection malus.
     pub fn mark_adversarial(&mut self, peer: &PeerCandidate, at: Instant) {
+        let peer = &self.observation_candidate(peer);
         self.clear_peer_claims(peer);
         self.share_requests.remove(peer);
         let half_life = self.half_life_for(peer);
@@ -125,22 +122,27 @@ impl PeerPerformance {
     /// Record latest handshake peer-sharing willingness (overwrites prior value).
     ///
     /// Marks the peer as ever-connected (successful handshake). Connection-failure upserts do
-    /// not set that flag.
+    /// not set that flag. Handshake facts are stored on the socket only when `peer` is a socket.
     pub fn record_advertisability(&mut self, peer: &PeerCandidate, advertisable: bool, at: Instant) {
+        let candidate = self.observation_candidate(peer);
+        if let Some(socket) = peer.as_peer() {
+            self.share_facts.insert(socket, super::SocketShare { advertisable, candidate: candidate.clone() });
+        }
         {
-            let state = self.peers.entry(peer.clone()).or_default();
+            let state = self.peers.entry(candidate.clone()).or_default();
             state.ever_connected = true;
             state.advertisable = advertisable;
             state.scores.last_change = Some(at);
         }
-        self.note_activity(peer, at);
+        self.note_activity(&candidate, at);
     }
 
     /// Increment connection/protocol failure count and raise connection malus.
     ///
     /// Upserts a reputation stub when needed, but does **not** set `ever_connected`.
-    /// The write bumps the peer-view generation, so the next selection query is not skipped.
+    /// The write bumps the peer-view generation.
     pub fn record_connection_failure(&mut self, peer: &PeerCandidate, at: Instant) {
+        let peer = &self.observation_candidate(peer);
         let half_life = self.half_life_for(peer);
         {
             let state = self.peers.entry(peer.clone()).or_default();
@@ -159,6 +161,7 @@ impl PeerPerformance {
         add_malus_impulse(state, UNINTERESTING_IMPULSE, at, half_life);
     }
 
+    /// Share flags stored under `peer`. A socket is not attributed.
     pub fn share_flags(&self, peer: &PeerCandidate) -> Option<PeerShareFlags> {
         self.peers.get(peer).map(|s| s.share_flags())
     }
@@ -167,8 +170,7 @@ impl PeerPerformance {
     ///
     /// Requires a successful handshake (`ever_connected`), advertisable willingness, not
     /// sticky-adversarial, and connection malus below [`SHARE_MALUS_THRESHOLD`] after decay with
-    /// the peer’s source half-life. The share pool excludes ledger and snapshot origins, and peers
-    /// that are neither static nor shared.
+    /// the peer’s source half-life. Looks up `peer` as stored; a socket is not attributed.
     pub fn ok_for_sharing(&self, peer: &PeerCandidate, now: Instant) -> bool {
         let Some(state) = self.peers.get(peer) else {
             return false;

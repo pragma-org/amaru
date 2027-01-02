@@ -28,7 +28,7 @@ use amaru_consensus::{
     effects::{
         ConsensusMode, ResourceBlockValidation, ResourceConsensusParameters, ResourceEraHistory, ResourcePoolSummaries,
     },
-    performance::Performance,
+    performance::{Performance, install_peer_resolutions},
 };
 use amaru_kernel::{IsHeader, NetworkName, NetworkPoint, ORIGIN_HASH, Point, RawBlock, Slot};
 use amaru_ledger::{observers::LedgerObservers, store::ReadStore};
@@ -737,6 +737,7 @@ impl MithrilSynchronizer {
             stage_graph.resources().put::<ResourceEraHistory>(ledger_config.era_history.clone());
             stage_graph.resources().put(ConsensusMode::Sync);
             let ledger_thread = validator.thread_stop();
+            let _resolutions = install_peer_resolutions(stage_graph.resources());
             let performance = Performance::new().install(stage_graph.resources());
             let (source, events) =
                 wire_mithril_stages(&mut stage_graph, ledger_tip, security_param, self.ingest_until_slot);

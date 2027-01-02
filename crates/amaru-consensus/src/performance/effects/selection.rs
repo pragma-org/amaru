@@ -18,7 +18,7 @@
 
 use std::collections::BTreeSet;
 
-use amaru_kernel::PeerCandidate;
+use amaru_kernel::{Peer, PeerCandidate};
 use amaru_pure_stage::{BoxFuture, DurationDist, ExternalEffectAPI, Instant, Resources, SendData};
 
 use super::{enqueue, enqueue_query, require_perf};
@@ -56,10 +56,11 @@ impl Performance {
         IsStaticPeerEffect { peer }
     }
 
+    /// Record that `peer` was dialled for `candidate`. `origin` is ignored.
     pub fn note_dial(
         origin: crate::performance::PeerSource,
         candidate: PeerCandidate,
-        peer: PeerCandidate,
+        peer: Peer,
         at: Instant,
     ) -> NoteDialEffect {
         NoteDialEffect { origin, candidate, peer, at }
@@ -195,7 +196,7 @@ impl ExternalEffectAPI for IsStaticPeerEffect {
 pub struct NoteDialEffect {
     pub(crate) origin: crate::performance::PeerSource,
     pub(crate) candidate: PeerCandidate,
-    pub(crate) peer: PeerCandidate,
+    pub(crate) peer: Peer,
     pub(crate) at: Instant,
 }
 

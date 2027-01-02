@@ -26,7 +26,7 @@ use std::{
 use amaru_kernel::{BlockHeight, HeaderHash, Peer, PeerCandidate, Point, Slot};
 use amaru_observability::{CborConsoleEventFormat, console_field_formatter, debug, info};
 use amaru_ouroboros::{
-    CloseReason, ConnectionDirection, ConnectionId, ConnectionRecord, MiniProtocolUse, ObservedAt,
+    CloseReason, ConnectionDirection, ConnectionId, ConnectionRecord, MiniProtocolUse, ObservedAt, PeerResolutions,
     PeerTrackingResource, RemoteInitiators, RemoteProtocol,
 };
 use amaru_pure_stage::{ExternalEffect, Instant, Resources};
@@ -34,7 +34,7 @@ use tracing_subscriber::{EnvFilter, prelude::*};
 
 use super::{
     ClaimKind, DialOutcome, HeaderLifecycleOutcome, HeaderPerformance, PeerPerformance, PeerShareFlags, Performance,
-    ResourcePerformance, SHARE_REQUEST_WINDOW, SelectPeersParams, ShareRequestRecord,
+    ResourcePerformance, SHARE_REQUEST_WINDOW, SelectPeersParams, ShareRequestRecord, install_peer_resolutions,
 };
 
 fn t(secs: u64) -> Instant {
@@ -386,7 +386,8 @@ fn failed_hostname_is_offered_when_nothing_better_remains() {
         BTreeSet::new(),
         PeerMix::parse("snapshot~1@10s").unwrap(),
     );
-    peers.note_dial(PeerSource::Snapshot, &host, &resolved, t(0));
+    record_resolution(&mut peers, &host, &resolved);
+    peers.note_dial(PeerSource::Snapshot, &host, socket(&resolved), t(0));
     peers.record_connection_failure(&resolved, t(0));
 
     let picked = peers.select_outbound(SelectOutboundParams {
@@ -417,7 +418,8 @@ fn open_slots_fill_worse_scores_after_better_ones() {
         BTreeSet::new(),
         PeerMix::parse("snapshot~1@10s").unwrap(),
     );
-    peers.note_dial(PeerSource::Snapshot, &failed, &resolved, t(0));
+    record_resolution(&mut peers, &failed, &resolved);
+    peers.note_dial(PeerSource::Snapshot, &failed, socket(&resolved), t(0));
     peers.record_connection_failure(&resolved, t(0));
 
     let picked = peers.select_outbound(SelectOutboundParams {
@@ -647,7 +649,7 @@ fn outbound_selection_skips_excluded_unresolved_host() {
 }
 
 #[test]
-fn note_dial_keeps_hostname_in_pool_and_marks_origin() {
+fn a_static_resolution_marks_the_socket_static() {
     use std::collections::BTreeSet;
 
     use amaru_kernel::PeerCandidate;
@@ -662,8 +664,12 @@ fn note_dial_keeps_hostname_in_pool_and_marks_origin() {
         BTreeSet::new(),
         PeerMix::parse("static~1").unwrap(),
     );
-    peers.note_dial(PeerSource::Static, &host, &resolved, t(1));
-    assert!(peers.is_static_peer(&resolved));
+    record_resolution(&mut peers, &host, &resolved);
+    assert!(peers.is_static_peer(&host), "the name is the static pool member");
+    assert!(!peers.is_static_peer(&resolved), "a resolved socket does not take the name's pool");
+    peers.note_dial(PeerSource::Ledger, &host, socket(&resolved), t(1));
+    assert!(peers.is_static_peer(&host), "a dial does not replace the pool source");
+    assert!(!peers.is_static_peer(&resolved), "a dial does not make the socket static");
     let picked = peers.select_outbound(SelectOutboundParams {
         open: 1,
         excluded: BTreeSet::new(),
@@ -672,6 +678,61 @@ fn note_dial_keeps_hostname_in_pool_and_marks_origin() {
         now: t(1),
     });
     assert!(picked.outbound.is_empty(), "a static hostname is not a mix dial");
+}
+
+#[test]
+fn a_name_keeps_its_own_score_when_the_resolution_moves() {
+    use std::collections::BTreeSet;
+
+    use amaru_kernel::PeerCandidate;
+
+    use crate::performance::{PeerMix, PeerSource};
+
+    let named = PeerCandidate::host("named.example".parse().unwrap(), 3001);
+    let clean = PeerCandidate::host("clean.example".parse().unwrap(), 3001);
+    let failed_addr = peer("10.1.0.1:3001");
+    let fresh_addr = peer("10.2.0.2:3001");
+    let (writer, reader) = PeerResolutions::new();
+    writer.record(named.clone(), vec![(0, socket(&failed_addr))]);
+    let mut peers = PeerPerformance::with_sources(
+        BTreeSet::new(),
+        BTreeSet::from([named.clone(), clean.clone()]),
+        BTreeSet::new(),
+        PeerMix::parse("snapshot~1").unwrap(),
+    );
+    peers.bind_resolutions(reader);
+    peers.note_dial(PeerSource::Snapshot, &named, socket(&failed_addr), t(0));
+    peers.record_connection_failure(&failed_addr, t(0));
+
+    for seed in 0..20u8 {
+        let picked = peers.select_outbound(select_one([seed; 32]));
+        assert_eq!(picked.outbound[0].candidate, clean, "seed {seed} scored the failed name");
+    }
+
+    // The name keeps the dial failure after DNS moves to a fresh address.
+    writer.record(named.clone(), vec![(20, socket(&fresh_addr)), (0, socket(&failed_addr))]);
+    for seed in 0..20u8 {
+        let picked = peers.select_outbound(select_one([seed; 32]));
+        assert_eq!(picked.outbound[0].candidate, clean, "seed {seed} moved the failure off the name");
+    }
+    assert!(peers.share_flags(&named).is_some(), "the failure stayed on the name");
+    assert!(peers.share_flags(&failed_addr).is_none(), "the resolved socket was not scored");
+}
+
+fn select_one(seed: [u8; 32]) -> crate::performance::SelectOutboundParams {
+    crate::performance::SelectOutboundParams {
+        open: 1,
+        excluded: BTreeSet::new(),
+        eligible_inbound: 0,
+        seed,
+        now: t(1),
+    }
+}
+
+fn record_resolution(peers: &mut PeerPerformance, candidate: &PeerCandidate, address: &PeerCandidate) {
+    let (writer, reader) = PeerResolutions::new();
+    writer.record(candidate.clone(), vec![(0, socket(address))]);
+    peers.bind_resolutions(reader);
 }
 
 #[test]
@@ -826,8 +887,8 @@ fn churn_ranks_unreliable_peers_first() {
     peers.record_fetch_failure(std::slice::from_ref(&bad), t(4));
 
     let ranked = peers.rank_peers_for_churn(&[good.clone(), bad.clone()], t(5));
-    assert_eq!(ranked[0].peer, socket(&bad));
-    assert_eq!(ranked[1].peer, socket(&good));
+    assert_eq!(ranked[0].peer, bad);
+    assert_eq!(ranked[1].peer, good);
 }
 
 #[test]
@@ -1523,6 +1584,9 @@ fn shared_peers_and_share_requests_are_recorded() {
     peers.record_shared_peers(&PeerCandidate::from(donor), &[addr], at);
     assert!(peers.shared_contains(&PeerCandidate::from(other)));
     assert_eq!(peers.last_shared_at(&PeerCandidate::from(donor)), Some(at));
+    assert!(peers.query_share_peers(&asker, 1, at).is_empty(), "a learned address is not shared before a handshake");
+    let (id, _) = conn_ids();
+    peers.record_connection_established(connection_record(&PeerCandidate::from(other), id, at, true), at);
     assert_eq!(peers.query_share_peers(&asker, 1, at), vec![addr]);
     assert!(peers.query_share_peers(&asker, 0, at).is_empty());
 
@@ -1616,8 +1680,8 @@ fn observations_do_not_change_fetch_or_share_replies() {
         churn_peers.rank_peers_for_churn(&[alice.clone(), bob.clone()], t(2)).into_iter().map(|row| row.peer).collect();
     assert_eq!(churn_before.len(), 2);
     // Worst-first: the last peer is the one churn prefers. A slow sample there would move it first.
-    churn_peers.record_keepalive_rtt(&PeerCandidate::from(churn_before[1]), Duration::from_secs(3600), t(3));
-    churn_peers.record_keepalive_rtt(&PeerCandidate::from(churn_before[0]), Duration::from_millis(1), t(3));
+    churn_peers.record_keepalive_rtt(&churn_before[1], Duration::from_secs(3600), t(3));
+    churn_peers.record_keepalive_rtt(&churn_before[0], Duration::from_millis(1), t(3));
     let churn_after: Vec<_> =
         churn_peers.rank_peers_for_churn(&[alice.clone(), bob.clone()], t(4)).into_iter().map(|row| row.peer).collect();
     assert_eq!(churn_after, churn_before);
@@ -1627,6 +1691,9 @@ fn observations_do_not_change_fetch_or_share_replies() {
     let asker = Peer::for_test(4003);
     let at = observed(2, 0);
     peers.record_shared_peers(&PeerCandidate::from(donor), &[SocketAddr::from(other), SocketAddr::from(donor)], at);
+    let (donor_id, other_id) = conn_ids();
+    peers.record_connection_established(connection_record(&PeerCandidate::from(donor), donor_id, at, true), at);
+    peers.record_connection_established(connection_record(&PeerCandidate::from(other), other_id, at, true), at);
     let now = t(2);
     let reply_before = peers.select_share_peers(&asker, 10, now);
     assert!(!reply_before.is_empty());
@@ -1677,6 +1744,10 @@ fn install_shares_one_worker_and_a_later_query_sees_the_write() {
     let other = Peer::for_test(4102);
     let asker = Peer::for_test(4103);
     rt.block_on(tracking.record_shared_peers(donor, vec![SocketAddr::from(other)], at));
+    let (_, other_id) = conn_ids();
+    rt.block_on(
+        tracking.record_connection_established(connection_record(&PeerCandidate::from(other), other_id, at, true), at),
+    );
     let flags_response = rt.block_on(Box::new(Performance::share_flags(alice.clone())).run(resources));
     let flags = *flags_response.cast::<Option<PeerShareFlags>>().expect("share flags");
     assert_eq!(
@@ -1991,16 +2062,39 @@ fn a_remote_share_request_keeps_the_same_addresses() {
 
     let mut direct =
         PeerPerformance::with_sources(static_peers.clone(), BTreeSet::new(), ledger_candidates.clone(), mix.clone());
+    let mut ids = ConnectionId::initial();
+    for port in 5001..=5011 {
+        let id = ids.get_and_increment();
+        direct.record_connection_established(
+            connection_record(&PeerCandidate::from(Peer::for_test(port)), id, at, true),
+            at,
+        );
+    }
     direct.record_connect_failed(&PeerCandidate::from(failed), at);
     let before = direct.select_share_peers(&requester, 20, now);
 
     let resources = Resources::default();
-    let _join =
-        Performance::with_peer_sources(static_peers, BTreeSet::new(), ledger_candidates, mix, Default::default())
-            .install(&resources);
+    let resolutions = install_peer_resolutions(&resources);
+    let _join = Performance::with_peer_sources(
+        static_peers,
+        BTreeSet::new(),
+        ledger_candidates,
+        mix,
+        Default::default(),
+        resolutions,
+    )
+    .install(&resources);
     let tracking = resources.get::<PeerTrackingResource>().expect("peer tracking").clone();
-    tracking.record_connect_failed(failed, at);
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let mut ids = ConnectionId::initial();
+    for port in 5001..=5011 {
+        let id = ids.get_and_increment();
+        rt.block_on(tracking.record_connection_established(
+            connection_record(&PeerCandidate::from(Peer::for_test(port)), id, at, true),
+            at,
+        ));
+    }
+    tracking.record_connect_failed(failed, at);
     let after = rt.block_on(tracking.query_share_peers(requester, 20, at));
     let again = rt.block_on(tracking.query_share_peers(requester, 20, at));
 
@@ -2025,4 +2119,131 @@ fn a_remote_share_request_keeps_the_same_addresses() {
             SocketAddr::from(Peer::for_test(5007)),
         ],
     );
+}
+
+#[test]
+fn an_inbound_observation_stays_on_the_socket_when_the_same_address_was_dialled() {
+    let host = PeerCandidate::host("relay.example".parse().unwrap(), 3001);
+    let socket_peer = Peer::for_test(3001);
+    let socket_key = PeerCandidate::from(socket_peer);
+    let mut peers = PeerPerformance::new();
+    peers.note_dial(crate::performance::PeerSource::Static, &host, socket_peer, t(0));
+    let at = observed(1, 0);
+    let (id, _) = conn_ids();
+    peers.record_connection_established(
+        ConnectionRecord {
+            peer: socket_peer,
+            conn_id: id,
+            direction: ConnectionDirection::Inbound,
+            full_duplex: true,
+            advertisable: true,
+            local_use: MiniProtocolUse::None,
+            remote_initiators: RemoteInitiators::default(),
+            established_at: at,
+        },
+        at,
+    );
+    peers.record_header_announcement(&socket_key, tip(1, 1), None, t(1));
+    assert!(peers.peer_covers_fragment(&socket_key, &[hash(1)]));
+    assert!(!peers.peer_covers_fragment(&host, &[hash(1)]));
+}
+
+#[test]
+fn an_outbound_observation_scores_the_dial_candidate_and_not_an_alias() {
+    let host = PeerCandidate::host("relay.example".parse().unwrap(), 3001);
+    let alias = PeerCandidate::host("alias.example".parse().unwrap(), 3001);
+    let socket_peer = Peer::for_test(3001);
+    let socket_key = PeerCandidate::from(socket_peer);
+    let (writer, reader) = PeerResolutions::new();
+    writer.record(host.clone(), vec![(0, socket_peer)]);
+    writer.record(alias.clone(), vec![(0, socket_peer)]);
+    let mut peers = PeerPerformance::new();
+    peers.bind_resolutions(reader);
+    peers.note_dial(crate::performance::PeerSource::Static, &host, socket_peer, t(0));
+    let at = observed(1, 0);
+    let (id, _) = conn_ids();
+    peers.record_connection_established(
+        ConnectionRecord {
+            peer: socket_peer,
+            conn_id: id,
+            direction: ConnectionDirection::Outbound,
+            full_duplex: false,
+            advertisable: true,
+            local_use: MiniProtocolUse::None,
+            remote_initiators: RemoteInitiators::default(),
+            established_at: at,
+        },
+        at,
+    );
+    peers.record_header_announcement(&socket_key, tip(1, 1), None, t(1));
+    assert!(peers.peer_covers_fragment(&host, &[hash(1)]));
+    assert!(!peers.peer_covers_fragment(&alias, &[hash(1)]));
+    assert!(!peers.peer_covers_fragment(&socket_key, &[hash(1)]));
+}
+
+#[test]
+fn churn_ranks_the_dial_candidate_not_the_live_socket() {
+    let host = PeerCandidate::host("relay.example".parse().unwrap(), 3001);
+    let socket_peer = Peer::for_test(3001);
+    let socket_key = PeerCandidate::from(socket_peer);
+    let mut peers = PeerPerformance::new();
+    peers.note_dial(crate::performance::PeerSource::Static, &host, socket_peer, t(0));
+    let at = observed(1, 0);
+    let (id, _) = conn_ids();
+    peers.record_connection_established(
+        ConnectionRecord {
+            peer: socket_peer,
+            conn_id: id,
+            direction: ConnectionDirection::Outbound,
+            full_duplex: false,
+            advertisable: true,
+            local_use: MiniProtocolUse::None,
+            remote_initiators: RemoteInitiators::default(),
+            established_at: at,
+        },
+        at,
+    );
+    peers.record_fetch_failure(std::slice::from_ref(&socket_key), t(2));
+
+    let ranked_socket = peers.rank_peers_for_churn(std::slice::from_ref(&socket_key), t(3));
+    assert_eq!(ranked_socket[0].peer, host);
+    let ranked_name = peers.rank_peers_for_churn(std::slice::from_ref(&host), t(3));
+    assert_eq!(ranked_name[0].peer, host);
+}
+
+#[test]
+fn a_static_name_does_not_add_its_resolved_socket_to_a_share_reply() {
+    let host = PeerCandidate::host("relay.example".parse().unwrap(), 3001);
+    let resolved = Peer::for_test(3001);
+    let asker = Peer::for_test(4003);
+    let (writer, reader) = PeerResolutions::new();
+    writer.record(host.clone(), vec![(0, resolved)]);
+    let mut peers =
+        PeerPerformance::with_sources(BTreeSet::from([host]), BTreeSet::new(), BTreeSet::new(), Default::default());
+    peers.bind_resolutions(reader);
+    let reply = peers.select_share_peers(&asker, 10, t(1));
+    assert!(!reply.contains(&SocketAddr::from(resolved)));
+}
+
+#[test]
+fn a_share_reply_requires_a_successful_handshake_that_allows_sharing() {
+    let allowed = Peer::for_test(5201);
+    let refused = Peer::for_test(5202);
+    let unused = Peer::for_test(5203);
+    let asker = Peer::for_test(5200);
+    let at = observed(2, 0);
+    let mut peers = PeerPerformance::with_sources(
+        BTreeSet::from([PeerCandidate::from(allowed), PeerCandidate::from(refused), PeerCandidate::from(unused)]),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        Default::default(),
+    );
+    assert!(peers.select_share_peers(&asker, 10, t(2)).is_empty());
+
+    let (allowed_id, refused_id) = conn_ids();
+    peers.record_connection_established(connection_record(&PeerCandidate::from(allowed), allowed_id, at, true), at);
+    peers.record_connection_established(connection_record(&PeerCandidate::from(refused), refused_id, at, false), at);
+
+    let reply = peers.select_share_peers(&asker, 10, t(2));
+    assert_eq!(reply, vec![SocketAddr::from(allowed)]);
 }

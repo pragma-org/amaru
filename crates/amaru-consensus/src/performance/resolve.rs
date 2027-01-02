@@ -35,14 +35,15 @@ pub struct ResolutionsWriterResource {
     writer: ResolutionsWriter,
 }
 
-/// Install an empty mapping beside the resolver.
+/// Install a fresh resolutions table and return its reader.
 ///
 /// The reader is [`PeerResolutions`]. The writer is [`ResolutionsWriterResource`].
 /// A later call replaces both halves.
-pub fn install_peer_resolutions(resources: &Resources) {
+pub fn install_peer_resolutions(resources: &Resources) -> PeerResolutions {
     let (writer, reader) = PeerResolutions::new();
-    resources.put::<PeerResolutions>(reader);
+    resources.put::<PeerResolutions>(reader.clone());
     resources.put(ResolutionsWriterResource { writer });
+    reader
 }
 
 /// Ordered alternatives copied out for one candidate.
@@ -215,6 +216,10 @@ mod tests {
         *sent.cast::<E::Response>().unwrap()
     }
 
+    fn install_test_resolutions(resources: &Resources) -> PeerResolutions {
+        install_peer_resolutions(resources)
+    }
+
     struct Scripted {
         answers: Mutex<VecDeque<Vec<(u16, Peer)>>>,
         seen: Mutex<Vec<Vec<(u16, Peer)>>>,
@@ -233,7 +238,7 @@ mod tests {
     fn write_finishes_before_the_effect_returns() {
         let rt = runtime();
         let resources = Resources::default();
-        install_peer_resolutions(&resources);
+        install_test_resolutions(&resources);
         let table = resources.get::<PeerResolutions>().unwrap().clone();
         let candidate = host();
         let first = Peer::for_test(4001);
@@ -266,7 +271,7 @@ mod tests {
     fn empty_resolution_keeps_the_previous_alternatives() {
         let rt = runtime();
         let resources = Resources::default();
-        install_peer_resolutions(&resources);
+        install_test_resolutions(&resources);
         let table = resources.get::<PeerResolutions>().unwrap().clone();
         let candidate = host();
         let peer = Peer::for_test(4001);
@@ -303,7 +308,7 @@ mod tests {
     fn socket_candidate_is_its_own_alternative() {
         let rt = runtime();
         let resources = Resources::default();
-        install_peer_resolutions(&resources);
+        install_test_resolutions(&resources);
         let peer = Peer::for_test(4001);
         let candidate = PeerCandidate::from(peer);
 
@@ -343,6 +348,37 @@ mod tests {
     }
 
     #[test]
+    fn the_worker_reads_the_table_the_resolve_effect_writes() {
+        let rt = runtime();
+        let resources = Resources::default();
+        let reader = install_test_resolutions(&resources);
+        let performance = crate::performance::Performance::with_peer_sources(
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            crate::performance::PeerMix::default(),
+            Default::default(),
+            reader.clone(),
+        );
+        let _join = performance.install(&resources);
+        let candidate = host();
+        let peer = Peer::for_test(4001);
+        let mut alternatives = BTreeMap::new();
+        alternatives.insert(candidate.clone(), vec![(0, peer)]);
+        resources.put::<ResolverResource>(Arc::new(amaru_ouroboros::FakeResolver::new(alternatives)));
+
+        let result = drive::<ResolvePeerCandidate>(
+            &rt,
+            &resources,
+            ResolvePeerCandidate::new(candidate.clone(), PeerSource::Ledger),
+        );
+
+        assert_eq!(result.peer, Some(peer));
+        assert_eq!(reader.alternatives(&candidate), vec![(0, peer)]);
+        assert_eq!(resources.get::<PeerResolutions>().unwrap().alternatives(&candidate), vec![(0, peer)]);
+    }
+
+    #[test]
     fn the_stage_reads_the_recorded_snapshot_from_the_trace() {
         let _guards = [
             register_effect_deserializer::<ResolvePeerCandidate>().boxed(),
@@ -359,7 +395,7 @@ mod tests {
         let mut network = SimulationBuilder::default()
             .with_trace_buffer(amaru_pure_stage::trace_buffer::TraceBuffer::new_shared(100, 1_000_000))
             .with_epoch_clock();
-        install_peer_resolutions(network.resources());
+        install_test_resolutions(network.resources());
         let mut alternatives = BTreeMap::new();
         alternatives.insert(candidate.clone(), vec![(10, second), (0, first)]);
         network.resources().put::<ResolverResource>(Arc::new(amaru_ouroboros::FakeResolver::new(alternatives)));

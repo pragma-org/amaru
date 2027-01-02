@@ -33,8 +33,13 @@ use tokio::runtime::Runtime;
 use super::*;
 use crate::{
     effects::{GenerateRandomSeed, RegisteredRelayCandidatesEffect, TipEffect, VolatileTipEffect},
+    performance::install_peer_resolutions,
     stages::test_utils::{Logs, SimulationRunMode, run_simulation_with, start_in_era},
 };
+
+fn install_test_resolutions(resources: &amaru_pure_stage::Resources) -> amaru_ouroboros::PeerResolutions {
+    install_peer_resolutions(resources)
+}
 
 pub const COOLDOWN_SECS: u64 = 1;
 
@@ -179,6 +184,7 @@ fn setup_preload_with_mode(
             network
         },
         |resources| {
+            let resolutions = install_test_resolutions(resources);
             let performance = crate::performance::Performance::with_peer_sources(
                 prep.static_peers
                     .iter()
@@ -190,6 +196,7 @@ fn setup_preload_with_mode(
                 prep.ledger_candidates.clone(),
                 prep.peer_mix.clone(),
                 Default::default(),
+                resolutions,
             );
             if let Some((donor, addr)) = prep.learned_share {
                 prep.rt.block_on(performance.record_shared_peers(
@@ -233,7 +240,6 @@ fn setup_preload_with_mode(
                 })
                 .collect();
             resources.put::<ResolverResource>(Arc::new(FakeResolver::new(alternatives)));
-            crate::performance::install_peer_resolutions(resources);
         },
         |running| {
             running.use_virtual_child_stages(true);

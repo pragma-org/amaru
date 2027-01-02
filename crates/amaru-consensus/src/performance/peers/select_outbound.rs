@@ -54,7 +54,7 @@ pub struct SelectOutboundParams {
     pub excluded: BTreeSet<PeerCandidate>,
     /// Duplex inbound connections that could be promoted to Using.
     pub eligible_inbound: usize,
-    /// Deterministic RNG seed from peer selection’s random effect.
+    /// Deterministic RNG seed.
     pub seed: [u8; 32],
     pub now: Instant,
 }
@@ -74,7 +74,7 @@ pub struct OutboundPick {
     pub origin: PeerSource,
 }
 
-/// Rows copied off the worker before mix sampling.
+/// Mix formula and per-source score inputs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutboundInputs {
     pub mix: PeerMix,
@@ -88,21 +88,19 @@ pub struct OutboundSourceInputs {
     pub candidates: Vec<OutboundCandidateInput>,
 }
 
-/// Score inputs for one candidate. The weight is computed by the caller, not the worker.
+/// Score inputs for one candidate. The weight is not stored here.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutboundCandidateInput {
     pub candidate: PeerCandidate,
     pub score: OutboundScoreInput,
 }
 
-/// How a candidate's outbound weight is derived. Mirrors the three branches of the worker lookup.
+/// How a candidate's outbound weight is derived.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OutboundScoreInput {
-    /// Host or SRV name with no resolved address yet.
-    Unresolved,
-    /// Resolved address that has no performance row.
+    /// No performance row for this candidate.
     NoRow,
-    /// Resolved address with a performance row.
+    /// Scores and malus from this candidate's performance row.
     Observed {
         scores: PeerScores,
         malus: f64,
@@ -208,15 +206,7 @@ impl PeerPerformance {
     }
 
     fn score_input(&self, candidate: &PeerCandidate) -> OutboundScoreInput {
-        let key = if candidate.as_peer().is_some() {
-            candidate.clone()
-        } else {
-            match self.last_peer.get(candidate).copied() {
-                Some(peer) => PeerCandidate::from(peer),
-                None => return OutboundScoreInput::Unresolved,
-            }
-        };
-        let Some(state) = self.peers.get(&key) else {
+        let Some(state) = self.peers.get(candidate) else {
             return OutboundScoreInput::NoRow;
         };
         // Fresh / unknown to Performance: no successful handshake yet and no scores
@@ -227,7 +217,7 @@ impl PeerPerformance {
             scores: state.scores.clone(),
             malus: state.malus,
             malus_as_of: state.malus_as_of,
-            half_life: self.half_life_for(&key),
+            half_life: self.half_life_for(candidate),
             never_connected,
         }
     }
@@ -314,7 +304,7 @@ fn take_from_source(
 
 fn outbound_weight(input: &OutboundScoreInput, now: Instant) -> (f64, f64) {
     let score = match input {
-        OutboundScoreInput::Unresolved | OutboundScoreInput::NoRow => NEVER_CONNECTED_BONUS,
+        OutboundScoreInput::NoRow => NEVER_CONNECTED_BONUS,
         OutboundScoreInput::Observed { scores, malus, malus_as_of, half_life, never_connected } => {
             let malus = malus_at(*malus, *malus_as_of, now, *half_life);
             let mut score = outbound_goodness(Some(scores)) - OUTBOUND_MALUS_LAMBDA * malus;

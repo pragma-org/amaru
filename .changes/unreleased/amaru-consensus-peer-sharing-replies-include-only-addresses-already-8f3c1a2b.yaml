@@ -1,0 +1,4 @@
+kind: Changed
+body: Peer-sharing replies include only addresses this node has already connected to, and only when that handshake allowed sharing.
+custom:
+    Area: amaru-consensus
