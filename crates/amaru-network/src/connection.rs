@@ -597,7 +597,12 @@ fn accept_failure(error: &std::io::Error) -> AcceptFailure {
 
     #[cfg(unix)]
     match error.raw_os_error() {
-        Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM) => return AcceptFailure::Resources,
+        // Darwin drops the pending connection when it cannot allocate a descriptor or socket.
+        #[cfg(target_os = "macos")]
+        Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM) => return AcceptFailure::Connection,
+        #[cfg(not(target_os = "macos"))]
+        Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM) => return AcceptFailure::Resources,
+        Some(libc::ENOBUFS) => return AcceptFailure::Resources,
         Some(libc::EBADF | libc::ENOTSOCK | libc::EINVAL) => return AcceptFailure::Listener,
         // Linux passes network errors of the pending connection on from accept.
         #[cfg(target_os = "linux")]
@@ -875,7 +880,11 @@ mod tests {
         assert_eq!(accept_failure(&Error::from(ErrorKind::NetworkDown)), AcceptFailure::Other);
         #[cfg(unix)]
         {
-            assert_eq!(accept_failure(&Error::from_raw_os_error(libc::EMFILE)), AcceptFailure::Resources);
+            let exhausted =
+                if cfg!(target_os = "macos") { AcceptFailure::Connection } else { AcceptFailure::Resources };
+            assert_eq!(accept_failure(&Error::from_raw_os_error(libc::EMFILE)), exhausted);
+            assert_eq!(accept_failure(&Error::from_raw_os_error(libc::ENFILE)), exhausted);
+            assert_eq!(accept_failure(&Error::from_raw_os_error(libc::ENOMEM)), exhausted);
             assert_eq!(accept_failure(&Error::from_raw_os_error(libc::ENOTSOCK)), AcceptFailure::Listener);
             assert_eq!(AcceptFailure::Listener.pause(), None);
         }

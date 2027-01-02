@@ -14,6 +14,10 @@
 
 //! A listener keeps accepting after its accept failed for lack of file descriptors (EMFILE).
 //!
+//! Linux leaves that pending connection queued, so both the first client and a later one can be
+//! accepted once descriptors are free. Darwin drops the pending connection, so only the later
+//! client remains.
+//!
 //! This test binary holds only this test, so lowering its descriptor limit affects no other test.
 #![cfg(unix)]
 
@@ -35,17 +39,31 @@ async fn listener_accepts_again_after_running_out_of_descriptors() -> anyhow::Re
         hogs.push(file);
     }
     hogs.pop();
-    let _first = std::net::TcpStream::connect(addr)?;
+    #[cfg(target_os = "macos")]
+    let mut first = std::net::TcpStream::connect(addr)?;
+    #[cfg(not(target_os = "macos"))]
+    let first = std::net::TcpStream::connect(addr)?;
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     drop(hogs);
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::Read;
+        first.set_read_timeout(Some(Duration::from_secs(1)))?;
+        let mut buf = [0u8; 1];
+        assert_eq!(first.read(&mut buf)?, 0, "Darwin drops the connection that accept could not take");
+    }
+
     let second = std::net::TcpStream::connect(addr)?;
+    let expected_accepts = if cfg!(target_os = "macos") { 1 } else { 2 };
     let mut accepted = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..expected_accepts {
         let (peer, _) = tokio::time::timeout(Duration::from_secs(5), connections.accept(addr)).await??;
         accepted.push(SocketAddr::from(peer));
     }
     assert!(accepted.contains(&second.local_addr()?), "{accepted:?}");
+    #[cfg(not(target_os = "macos"))]
+    assert!(accepted.contains(&first.local_addr()?), "{accepted:?}");
     Ok(())
 }
 
