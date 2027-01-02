@@ -25,6 +25,7 @@ mod duration_dist;
 mod effect;
 mod effect_box;
 mod logging;
+mod mailbox;
 mod output;
 mod receiver;
 mod resources;

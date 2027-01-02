@@ -1193,23 +1193,9 @@ impl SimulationRunning {
                         return Some(Blocked::Terminated(terminated));
                     }
                 };
-                // A bulk pop frees one stored slot. Capacity zero never stores a message, so a
-                // receiver that is still waiting can take a parked sender as a rendezvous.
-                let offer_slot = match resumed {
-                    ReceiveResume::Bulk => true,
-                    ReceiveResume::Other => false,
-                    ReceiveResume::Idle => self.stages.get(&to).is_some_and(|data| {
-                        data.mailbox_size == 0
-                            && data.mailbox.is_empty()
-                            && matches!(data.waiting, Some(StageEffect::Receive))
-                            && !data.senders.is_empty()
-                    }),
-                };
-                if !offer_slot {
-                    return None;
-                }
-                if let Some(blocked) = self.admit_parked_sender(&to, resumed == ReceiveResume::Idle) {
-                    return Some(blocked);
+                // A bulk pop frees one stored slot.
+                if resumed == ReceiveResume::Bulk {
+                    self.admit_parked_sender(&to);
                 }
             }
             Effect::TrySend { from, to, msg } => {
@@ -1496,21 +1482,19 @@ impl SimulationRunning {
 
     /// Move one parked sender into `to`'s mailbox.
     ///
-    /// `resume_receiver` is set for a capacity-zero rendezvous, where `to` is still waiting
-    /// on receive. After a bulk pop, `to` is already running and the admitted message waits
-    /// for its next receive.
+    /// This follows a bulk pop: `to` is already running and the admitted message waits for its
+    /// next receive.
     ///
     /// A sender that is gone, or no longer waiting to deliver here, is dropped. That includes
     /// a call whose caller terminated while the request was only queued.
-    fn admit_parked_sender(&mut self, to: &Name, resume_receiver: bool) -> Option<Blocked> {
+    fn admit_parked_sender(&mut self, to: &Name) {
         enum Parked {
             Call(Option<ScheduleId>),
             Send,
         }
         loop {
-            let (from, msg) = {
-                let data_to = self.stages.get_mut(to)?;
-                data_to.senders.pop_front()?
+            let Some((from, msg)) = self.stages.get_mut(to).and_then(|data_to| data_to.senders.pop_front()) else {
+                return;
             };
             let parked = match self.stages.get(&from).and_then(|data| data.waiting.as_ref()) {
                 Some(StageEffect::Call(name, _, extra)) if name == to => {
@@ -1527,33 +1511,24 @@ impl SimulationRunning {
             let Some(parked) = parked else {
                 continue;
             };
-            let admitted = {
-                let data_to = self.stages.get_mut(to)?;
-                push_reserved(data_to, msg)
+            let Some(data_to) = self.stages.get_mut(to) else {
+                return;
             };
-            match admitted {
-                Ok(()) => {}
-                Err(msg) => {
-                    let data_to = self.stages.get_mut(to)?;
-                    data_to.senders.push_front((from, msg));
-                    return None;
-                }
+            if let Err(msg) = push_reserved(data_to, msg) {
+                data_to.senders.push_front((from, msg));
+                return;
             }
             // The deadline wakeup captured admission at schedule time. Remember a call that
             // enters the mailbox later so that wakeup reports TimedOut.
             if let Parked::Call(Some(id)) = &parked {
                 self.admitted_calls.insert(*id);
             }
-            if resume_receiver && let Err(err) = resume_receive_internal(self, to) {
-                tracing::warn!(%to, ?err, "cannot resume rendezvous receive, shutting down simulation");
-                let terminated =
-                    err.downcast::<resume::UnsupervisedChildTermination>().map(|e| e.0).unwrap_or_else(|_| to.clone());
-                return Some(Blocked::Terminated(terminated));
-            }
             if matches!(parked, Parked::Call(_)) {
-                return None;
+                return;
             }
-            let data_from = skip_if_terminated(self.stages.get_mut(&from), &from)?;
+            let Some(data_from) = skip_if_terminated(self.stages.get_mut(&from), &from) else {
+                return;
+            };
             resume_send_internal(
                 data_from,
                 &mut |name, response| {
@@ -1564,7 +1539,7 @@ impl SimulationRunning {
                 &mut None,
             )
             .expect("parked send is always runnable");
-            return None;
+            return;
         }
     }
 
@@ -1999,11 +1974,9 @@ fn deliver_message(
 
 /// Admit a message that already owns the next slot (the head of `senders`).
 ///
-/// Unlike [`post_message`], this ignores other parked senders. Capacity zero may hold the
-/// message only until the waiting receiver takes it.
+/// Unlike [`post_message`], this ignores other parked senders.
 fn push_reserved(data: &mut StageData, msg: Box<dyn SendData>) -> Result<(), Box<dyn SendData>> {
-    let room = data.mailbox.len() < data.mailbox_size || (data.mailbox_size == 0 && data.mailbox.is_empty());
-    if !room {
+    if data.mailbox.len() >= data.mailbox_size {
         return Err(msg);
     }
     data.mailbox.push_back(msg);
@@ -2121,7 +2094,7 @@ mod admission_cleanup {
         let (_rt, mut sim, callee, caller) = parked_call();
         let mailbox = sim.stages.get(&callee).expect("callee").mailbox.len();
         sim.stages.remove(&caller);
-        sim.admit_parked_sender(&callee, false);
+        sim.admit_parked_sender(&callee);
         let data = sim.stages.get(&callee).expect("callee");
         assert!(data.senders.is_empty(), "a gone sender is not put back on the queue");
         assert_eq!(data.mailbox.len(), mailbox, "a gone sender is not admitted");

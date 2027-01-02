@@ -1,0 +1,6 @@
+kind: Added
+body: the node detects a cycle of stages deadlocked sending to each other, logs an error naming the stages and their blocked messages, and shuts down instead of hanging.
+time: 2026-12-17T22:08:50.790809+01:00
+custom:
+    Area: amaru-pure-stage
+    Issues: "1480"

@@ -120,10 +120,12 @@ pub trait StageGraph {
 
     /// Create a stage whose bulk mailbox holds `mailbox_size` messages.
     ///
-    /// The size is fixed before the [`StageBuildRef`] is returned. Zero is a rendezvous:
-    /// a message is admitted only when the destination is already waiting to receive and
-    /// no sender is parked ahead. The provided [`stage`](Self::stage) passes
-    /// [`crate::DEFAULT_MAILBOX_SIZE`].
+    /// The size is fixed before the [`StageBuildRef`] is returned. The provided
+    /// [`stage`](Self::stage) passes [`crate::DEFAULT_MAILBOX_SIZE`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when `mailbox_size` is zero.
     fn stage_with_mailbox_size<Msg, St, F, Fut>(
         &mut self,
         name: impl AsRef<str>,
