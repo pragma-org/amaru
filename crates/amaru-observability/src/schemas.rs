@@ -1633,6 +1633,13 @@ define_schemas! {
                 optional cause: String
             }
             pool {
+                blocks {
+                    /// The requested led slot report uses a nonce derived before the epoch was observed on-chain.
+                    public event SPECULATIVE_NONCE {
+                        levels: warn
+                        required epoch: amaru_kernel::Epoch
+                    }
+                }
                 schedule {
                     /// The requested leader schedule uses a nonce derived before the epoch was observed on-chain.
                     public event SPECULATIVE_NONCE {
