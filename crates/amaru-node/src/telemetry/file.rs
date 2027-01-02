@@ -31,13 +31,15 @@ use amaru_observability::{
     console_layer, json_layer,
     tracing::Subscriber,
     tracing_subscriber::{
-        EnvFilter, Layer,
+        Layer,
         fmt::{MakeWriter, format::FmtSpan},
         layer::{Layered, SubscriberExt},
         registry::LookupSpan,
     },
 };
 use anyhow::Context;
+
+use super::TraceFilter;
 
 /// One `--log-export` value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,7 +94,7 @@ impl FromStr for TraceOutputSpec {
         if filter.is_empty() {
             return Err(format!("log output `{spec}` is missing a filter after the first colon"));
         }
-        EnvFilter::try_new(filter).map_err(|err| format!("log output `{spec}` has an invalid filter: {err}"))?;
+        TraceFilter::try_new(filter).map_err(|err| format!("log output `{spec}` has an invalid filter: {err}"))?;
         Ok(Self { path: PathBuf::from(path), filter: filter.to_string(), json: path.ends_with(".ndjson") })
     }
 }
@@ -123,7 +125,7 @@ impl TraceOutputSpec {
         let file =
             File::create(&self.path).with_context(|| format!("failed to open log output {}", self.path.display()))?;
         let writer = TraceFileWriter { file: Arc::new(Mutex::new(file)) };
-        let filter = EnvFilter::try_new(&self.filter)
+        let filter = TraceFilter::try_new(&self.filter)
             .with_context(|| format!("invalid filter for log output {}", self.path.display()))?;
         // CLOSE emits one event per span with time.busy and time.idle.
         if self.json {

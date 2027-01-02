@@ -23,28 +23,30 @@ use opentelemetry_sdk::Resource;
 use tokio::task::JoinHandle;
 use tracing::Subscriber;
 use tracing_subscriber::{
-    EnvFilter, Layer,
+    Layer,
     fmt::{format::FmtSpan, writer::BoxMakeWriter},
     layer::SubscriberExt,
     registry::LookupSpan,
     util::SubscriberInitExt,
 };
 
-use super::{LogFormat, OpenTelemetryProviders, OtelSignals, TraceOutputSpec, file, filter::OtelErrorFilter};
+use super::{
+    LogFormat, OpenTelemetryProviders, OtelSignals, TraceFilter, TraceOutputSpec, file, filter::OtelErrorFilter,
+};
 use crate::system_metrics::{BuildIdentity, track_system_metrics};
 
 /// OTLP export and the filter applied independently to its trace and log layers.
 pub struct OtlpConfig {
     pub resource: Resource,
     pub signals: OtelSignals,
-    pub filter: EnvFilter,
+    pub filter: TraceFilter,
 }
 
 /// A local console or JSON sink. The caller chooses its writer and span lifecycle events.
 pub struct LogOutput {
     pub format: LogFormat,
     pub writer: BoxMakeWriter,
-    pub filter: EnvFilter,
+    pub filter: TraceFilter,
     pub span_events: FmtSpan,
 }
 
@@ -85,7 +87,7 @@ pub struct TelemetryConfig {
     pub otlp: Option<OtlpConfig>,
     pub output: Option<LogOutput>,
     pub local: LocalTelemetry,
-    pub capture_filter: EnvFilter,
+    pub capture_filter: TraceFilter,
     pub files: Vec<TraceOutputSpec>,
     /// Replace repeated SDK export errors with grouped failure and recovery notices.
     pub report_export_errors: bool,
@@ -98,7 +100,7 @@ impl Default for TelemetryConfig {
             otlp: None,
             output: None,
             local: LocalTelemetry::default(),
-            capture_filter: EnvFilter::new("info"),
+            capture_filter: TraceFilter::new("info"),
             files: Vec::new(),
             report_export_errors: false,
             existing_subscriber: ExistingSubscriber::Reject,
@@ -124,7 +126,7 @@ impl TelemetryConfig {
         let handle = TelemetryHandle { meter, teardown: TelemetryGuard { providers, system_metrics: None } };
         let providers = handle.teardown.providers.as_ref();
         let filter = |inner| OtelErrorFilter::wrap(inner, self.report_export_errors);
-        let otlp_filter = self.otlp.map(|config| config.filter).unwrap_or_else(|| EnvFilter::new("off"));
+        let otlp_filter = self.otlp.map(|config| config.filter).unwrap_or_else(|| TraceFilter::new("off"));
         let trace = providers
             .and_then(OpenTelemetryProviders::trace_layer)
             .map(|layer| layer.with_filter(filter(otlp_filter.clone())));

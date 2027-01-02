@@ -18,14 +18,11 @@ use std::{env::var, io::IsTerminal, str::FromStr};
 
 use amaru_node::telemetry::{
     LocalTelemetry, LogFormat, LogOutput, OtelSignal, OtelSignals, OtlpConfig, StartupNotice, TelemetryConfig,
-    TelemetryHandle, TraceOutputSpec, filter_from_env, resource,
+    TelemetryHandle, TraceFilter, TraceOutputSpec, filter_from_env, resource,
 };
 use amaru_observability::{
     info,
-    tracing_subscriber::{
-        EnvFilter,
-        fmt::{format::FmtSpan, writer::BoxMakeWriter},
-    },
+    tracing_subscriber::fmt::{format::FmtSpan, writer::BoxMakeWriter},
 };
 use amaru_progress_bar::{ProgressLogWriter, progress_log_writer};
 use opentelemetry_sdk::Resource;
@@ -131,12 +128,12 @@ fn observability_config(
         {
             trace_filter()
         } else {
-            EnvFilter::new("off")
+            TraceFilter::new("off")
         };
         OtlpConfig { resource: new_resource(hints), signals: open_telemetry_signals, filter }
     });
     let local = local.unwrap_or_default();
-    let capture_filter = if local.capture_layer.is_some() { trace_filter() } else { EnvFilter::new("off") };
+    let capture_filter = if local.capture_layer.is_some() { trace_filter() } else { TraceFilter::new("off") };
     let output = if with_json_traces {
         Some(LogOutput {
             format: LogFormat::Json,

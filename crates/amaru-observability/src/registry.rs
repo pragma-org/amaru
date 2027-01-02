@@ -17,6 +17,8 @@
 //! This module provides runtime access to schema definitions for debugging,
 //! JSON schema generation, and other introspection needs.
 
+use std::collections::BTreeSet;
+
 use inventory;
 use schemars::{JsonSchema, r#gen::SchemaSettings};
 use serde_json::Value;
@@ -95,11 +97,14 @@ pub struct SchemaEntry {
     pub path: &'static str,
     pub name: &'static str,
     pub target: &'static str,
+    pub emitted_target: &'static str,
+    pub emitted_name: &'static str,
     pub kind: SchemaKind,
     /// Tracing levels an event may be emitted at, from `trace` through `error`. Empty for a span.
     pub levels: &'static [&'static str],
     pub description: &'static str,
     pub public: bool,
+    pub tags: &'static [&'static str],
     pub required_fields: &'static [SchemaFieldEntry],
     pub optional_fields: &'static [SchemaFieldEntry],
 }
@@ -120,6 +125,13 @@ impl SchemaEntry {
     /// Get the number of registered schemas
     pub fn count() -> usize {
         inventory::iter::<SchemaEntry>().count()
+    }
+
+    pub fn events_tagged(tag: &str) -> BTreeSet<(&'static str, &'static str)> {
+        inventory::iter::<SchemaEntry>()
+            .filter(|entry| entry.kind == SchemaKind::Event && entry.tags.contains(&tag))
+            .map(|entry| (entry.emitted_target, entry.emitted_name))
+            .collect()
     }
 }
 

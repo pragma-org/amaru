@@ -84,6 +84,9 @@ fn generate_traces_json_schema(entries: &[SchemaEntry]) -> Value {
             if let SchemaKind::Event = entry.kind {
                 schema["levels"] = json!(entry.levels);
             }
+            if !entry.tags.is_empty() {
+                schema["tags"] = json!(entry.tags);
+            }
 
             (entry.path.to_string(), schema)
         })
@@ -124,5 +127,14 @@ mod tests {
         assert_eq!(definitions["amaru::consensus::perf::header::LIFECYCLE"]["kind"], "event");
         assert_eq!(definitions["amaru::consensus::perf::header::LIFECYCLE"]["levels"], json!(["debug", "error"]));
         assert_eq!(definitions["amaru::blockperf::header::ANNOUNCED"]["levels"], json!(["debug"]));
+    }
+
+    #[test]
+    fn dumped_schema_lists_tags_only_where_declared() {
+        let dump = generate_traces_json_schema(&SchemaEntry::all());
+        let definitions = &dump["definitions"];
+        assert_eq!(definitions["amaru::blockperf::header::ANNOUNCED"]["tags"], json!(["obpf"]));
+        assert_eq!(definitions["amaru::node::build::LEDGER_OPENED"]["tags"], json!(["setup"]));
+        assert!(definitions["amaru::protocols::manager::peer::CONNECT_FAILED"].get("tags").is_none());
     }
 }

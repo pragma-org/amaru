@@ -1674,6 +1674,9 @@ fn generate_inventory_submission(schema: &Schema, config: &GenerationConfig) -> 
     let schema_path = schema.full_path();
     let target_path = schema.target_path();
     let schema_name = schema.name_str();
+    let emitted_target = schema.event_target();
+    let emitted_name = schema.event_name();
+    let tag_names = schema.tags.iter().map(|tag| tag.to_string());
 
     let required_fields_array: Vec<_> = schema.required_fields.iter().map(field_entry_tokens).collect();
     let optional_fields_array: Vec<_> = schema.optional_fields.iter().map(field_entry_tokens).collect();
@@ -1737,10 +1740,13 @@ fn generate_inventory_submission(schema: &Schema, config: &GenerationConfig) -> 
                 path: #schema_path,
                 name: #schema_name,
                 target: #target_path,
+                emitted_target: #emitted_target,
+                emitted_name: #emitted_name,
                 kind: #kind_tokens,
                 levels: #levels_tokens,
                 description: #description,
                 public: #public,
+                tags: &[#(#tag_names),*],
                 required_fields: &[#(#required_fields_array),*],
                 optional_fields: &[#(#optional_fields_array),*],
             });

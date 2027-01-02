@@ -708,6 +708,7 @@ define_schemas! {
                 /// `mode` and `previous` ∈ {sync, live}.
                 public event MODE {
                     levels: info
+                    tags: obpf
                     required mode: String
                     required previous: String
                     required slot: amaru_kernel::Slot
@@ -718,6 +719,7 @@ define_schemas! {
                 /// counted in `suppressed`. While live, every new tip is info.
                 public event ADOPT {
                     levels: debug, info
+                    tags: obpf
                     required slot: amaru_kernel::Slot
                     required header_hash: amaru_kernel::HeaderHash
                     required block_height: u64
@@ -840,6 +842,7 @@ define_schemas! {
                 /// `slot_latency_ms` is milliseconds since the onset of this block's slot.
                 public event ANNOUNCED {
                     levels: debug
+                    tags: obpf
                     required peer: %amaru_kernel::Peer
                     required header_hash: amaru_kernel::HeaderHash
                     required rank: u64
@@ -856,6 +859,7 @@ define_schemas! {
                 /// `slot_latency_ms` is milliseconds since the onset of this block's slot.
                 public event REQUESTED {
                     levels: debug
+                    tags: obpf
                     required header_hash: amaru_kernel::HeaderHash
                     required peers: String
                     optional slot: u64
@@ -869,6 +873,7 @@ define_schemas! {
                 /// `fetch_latency_ms` is milliseconds since the request was sent to this peer.
                 public event RECEIVED {
                     levels: debug
+                    tags: obpf
                     required peer: %amaru_kernel::Peer
                     required header_hash: amaru_kernel::HeaderHash
                     required rank: u64
@@ -887,6 +892,7 @@ define_schemas! {
                 /// `consensus::tip::ADOPT`, which logs only the new tip.
                 public event ADOPTED {
                     levels: debug
+                    tags: obpf
                     required header_hash: amaru_kernel::HeaderHash
                     required slot: u64
                     required block_height: u64
@@ -2369,6 +2375,7 @@ define_schemas! {
                 /// A mini-protocol stage running on a connection died
                 public event CHILD_DIED {
                     levels: info
+                    tags: obpf
                     required peer: %amaru_kernel::Peer
                     required conn_id: u64
                     required child: String
@@ -2455,6 +2462,7 @@ define_schemas! {
                     /// An outbound connection to a peer was established
                     public event CONNECTED {
                         levels: info
+                        tags: obpf
                         required peer: %amaru_kernel::Peer
                         required conn_id: u64
                     }
@@ -2469,6 +2477,7 @@ define_schemas! {
                     /// `full_duplex` is the inverse of `initiator_only_diffusion_mode`.
                     public event HANDSHAKE_COMPLETED {
                         levels: info
+                        tags: obpf
                         required peer: %amaru_kernel::Peer
                         required conn_id: u64
                         required role: String
@@ -2501,6 +2510,7 @@ define_schemas! {
                     /// Direction ∈ {inbound, outbound}.
                     public event DISCONNECTING {
                         levels: debug, info
+                        tags: obpf
                         required peer: %amaru_kernel::Peer
                         required conn_id: u64
                         required direction: String
@@ -2518,6 +2528,7 @@ define_schemas! {
                     /// Outcome ∈ {peer_removed, kept_for_outbound, kept_for_inbound}.
                     public event CONNECTION_DIED_HANDLED {
                         levels: info
+                        tags: obpf
                         required peer: %amaru_kernel::Peer
                         required conn_id: u64
                         required outcome: String
@@ -2538,6 +2549,7 @@ define_schemas! {
                     /// The connection finished converging to this local use
                     public event LOCAL_USE_APPLIED {
                         levels: info
+                        tags: obpf
                         required peer: %amaru_kernel::Peer
                         required conn_id: u64
                         required local_use: String
@@ -2593,6 +2605,7 @@ define_schemas! {
                     /// remote_use ∈ {none, maintenance, diffusion}.
                     public event REMOTE_USE {
                         levels: info
+                        tags: obpf
                         required peer: %amaru_kernel::Peer
                         required conn_id: u64
                         required remote_use: String
@@ -2671,6 +2684,7 @@ define_schemas! {
                     /// Local use dropped to Maintenance. Reason ∈ {churn, uninteresting}.
                     public event DEMOTED {
                         levels: info
+                        tags: obpf
                         required peer: %amaru_kernel::Peer
                         required conn_id: u64
                         required reason: String
@@ -3115,6 +3129,7 @@ define_schemas! {
                 /// Operation ∈ {send, recv_header_leading_edge, recv_header_rest, decode_header, recv_data, muxing, after_done, first_segment, reset}.
                 public event FAILED {
                     levels: warn, error
+                    tags: obpf
                     required role: String
                     required peer: %amaru_kernel::Peer
                     required operation: String
@@ -3158,6 +3173,7 @@ define_schemas! {
                 /// restart of this process. `reason` ∈ {node_restart}.
                 public event SHUTDOWN {
                     levels: info
+                    tags: obpf
                     required reason: String
                 }
                 /// Ledger cleanup is still running after the soft shutdown timeout
@@ -3316,6 +3332,7 @@ define_schemas! {
             /// is disabled.
             public event RUN {
                 levels: info
+                tags: obpf
                 required version: String
                 required n2n_versions: &[u64]
                 required network: %amaru_kernel::NetworkName

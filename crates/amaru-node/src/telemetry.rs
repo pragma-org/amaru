@@ -41,7 +41,7 @@ mod otlp;
 mod subscriber;
 
 pub use file::TraceOutputSpec;
-pub use filter::{StartupNotice, filter_from_env};
+pub use filter::{StartupNotice, TraceFilter, filter_from_env};
 #[cfg(test)]
 pub(crate) use otlp::NotingSpanProcessor;
 pub use otlp::{
@@ -170,7 +170,7 @@ fn embedder_config(format: LogFormat, signals: Option<OtelSignals>) -> anyhow::R
             let filter = if signals.0.contains(&OtelSignal::Traces) || signals.0.contains(&OtelSignal::Logs) {
                 amaru_trace_filter()?
             } else {
-                EnvFilter::new("off")
+                TraceFilter::new("off")
             };
             Ok::<_, anyhow::Error>(OtlpConfig { resource: resource(None), signals, filter })
         })
@@ -200,16 +200,17 @@ pub fn resource(service_instance_id: Option<String>) -> Resource {
     Resource::builder().with_attributes(attributes).build()
 }
 
-fn amaru_trace_filter() -> anyhow::Result<EnvFilter> {
+fn amaru_trace_filter() -> anyhow::Result<TraceFilter> {
     let filter = env::var("AMARU_TRACE").unwrap_or_else(|_| DEFAULT_AMARU_TRACE.to_string());
-    EnvFilter::try_new(filter).context("parse AMARU_TRACE filter")
+    TraceFilter::try_new(filter).context("parse AMARU_TRACE filter")
 }
 
-fn rust_log_filter() -> EnvFilter {
-    if let Ok(filter) = env::var("AMARU_TRACE") {
-        return EnvFilter::try_new(filter).unwrap_or_else(|_| EnvFilter::new(DEFAULT_AMARU_TRACE));
-    }
-    EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_AMARU_TRACE))
+fn rust_log_filter() -> TraceFilter {
+    env::var("AMARU_TRACE")
+        .or_else(|_| env::var(EnvFilter::DEFAULT_ENV))
+        .ok()
+        .and_then(|filter| TraceFilter::try_new(filter).ok())
+        .unwrap_or_else(|| TraceFilter::new(DEFAULT_AMARU_TRACE))
 }
 
 fn env_flag(name: &str) -> bool {
@@ -267,7 +268,7 @@ mod tests {
             output: Some(LogOutput {
                 format,
                 writer: BoxMakeWriter::new(writer.clone()),
-                filter: EnvFilter::new("info"),
+                filter: TraceFilter::new("info"),
                 span_events: FmtSpan::NONE,
             }),
             ..TelemetryConfig::default()
